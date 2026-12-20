@@ -1045,8 +1045,8 @@ fn composite_curve_reverses_segment_with_same_sense_false() {
 }
 
 #[test]
-fn composite_curve_with_circle_segment_is_unsupported() {
-    // Only polyline parents are supported; a circle parent is Unsupported.
+fn composite_curve_with_circle_segment_is_the_full_circle() {
+    // v0.3: a full IFCCIRCLE is a valid composite parent; the profile is its 16-gon.
     let mut d = Doc::new();
     let pos = place2(&mut d, [0.0, 0.0], None);
     let circ = d.add(&format!("IFCCIRCLE(#{pos},1.0)"));
@@ -1056,8 +1056,9 @@ fn composite_curve_with_circle_segment_is_unsupported() {
     let cc = d.add(&format!("IFCCOMPOSITECURVE({},.F.)", l(&[seg])));
     let p = arbitrary_profile(&mut d, cc);
     let f = d.file();
-    let err = profile_polygon(&f, p, &opts()).expect_err("must fail");
-    assert!(matches!(err, GeomError::Unsupported(_, _)), "got {err:?}");
+    let poly = profile_polygon(&f, p, &opts()).expect("a full circle is a valid composite parent");
+    assert_eq!(poly.len(), 16);
+    assert_close(shoelace(&poly), circle_area(16.0, 1.0), "area");
 }
 
 #[test]

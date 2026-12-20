@@ -1,0 +1,633 @@
+//! `PlumbTools`: the MCP tool handler with four tools (query, clash, render, edit) over one
+//! open `Session`. Every tool returns its JSON as one text item; bad arguments are errors.
+
+use crate::{Changeset, ClashSpec, EditOp, Image, Query, RenderSpec, Session};
+use base64::Engine as _;
+use plumb_mcp::{Content, ToolDef, ToolHandler, ToolResult};
+use plumb_step::EntityId;
+use serde::Serialize;
+use serde_json::Value;
+
+/// Default maximum number of elements returned by a `query` filter.
+const DEFAULT_QUERY_LIMIT: usize = 100;
+/// Default maximum number of clashes returned by the `clash` tool.
+const DEFAULT_CLASH_LIMIT: usize = 100;
+/// Instructions returned from `initialize`.
+const INSTRUCTIONS: &str = "This server holds one open IFC building model. \
+Use query to summarise the model, look up one element by reference, or search for elements by \
+type, name, storey, GlobalId or property. Use clash to find hard clashes and clearance violations \
+between two sets of elements. Use render to draw the model as a PNG from a view, optionally \
+highlighting and focusing elements. Use edit to apply edit operations, undo or redo the last \
+edit, or save the model to a file; edits return a preview image unless preview is false.";
+
+/// The MCP tool handler: four tools over one open Session.
+pub struct PlumbTools {
+    session: Session,
+}
+
+impl PlumbTools {
+    /// Wraps an open session.
+    pub fn new(session: Session) -> PlumbTools {
+        PlumbTools { session }
+    }
+
+    /// Shared access to the session.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Mutable access to the session.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+
+impl ToolHandler for PlumbTools {
+    /// Name reported in serverInfo.
+    fn server_name(&self) -> String {
+        "plumb".to_string()
+    }
+
+    /// Version reported in serverInfo.
+    fn server_version(&self) -> String {
+        "0.1.0".to_string()
+    }
+
+    /// Instructions returned from `initialize`: one open IFC model and how the four tools relate.
+    fn instructions(&self) -> Option<String> {
+        Some(INSTRUCTIONS.to_string())
+    }
+
+    /// The four tools: query, clash, render and edit.
+    fn tools(&self) -> Vec<ToolDef> {
+        vec![
+            ToolDef {
+                name: "query".to_string(),
+                description: "Summarise the open IFC model, look up one element in detail, or search for elements.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "description": "Give nothing for the model summary, element for one element, or filter to search. Do not give both element and filter.",
+                    "properties": {
+                        "element": element_ref_schema(
+                            "Element reference: \"#<id>\", a bare id, or an IFC GlobalId. Returns the element's details."
+                        ),
+                        "filter": query_schema(),
+                        "properties": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "When true, each element in a filter result includes its property sets."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+            ToolDef {
+                name: "clash".to_string(),
+                description: "Find hard clashes and clearance violations between two sets of elements in the open model.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",
+                    "properties": {
+                        "a": query_schema(),
+                        "b": {
+                            "type": "object",
+                            "description": "Query for the second set. Omit it to test set a against itself.",
+                            "properties": query_schema()["properties"].clone()
+                        },
+                        "tolerance": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 0,
+                            "description": "Tolerance in metres."
+                        },
+                        "clearance": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "Clearance distance in metres. Omit it to test hard clashes only."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 100,
+                            "description": "Maximum number of clashes returned; the total is still reported."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+            ToolDef {
+                name: "render".to_string(),
+                description: "Render the open model to a PNG image from a chosen view, with optional highlighting and focus.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "description": "Render options. All properties are optional.",
+                    "properties": {
+                        "view": {
+                            "type": "string",
+                            "default": "iso",
+                            "description": "Camera view: \"top\", \"front\", \"right\" or \"iso\". Case-insensitive."
+                        },
+                        "width": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 4096,
+                            "default": 800,
+                            "description": "Image width in pixels."
+                        },
+                        "height": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 4096,
+                            "default": 600,
+                            "description": "Image height in pixels."
+                        },
+                        "highlight": {
+                            "type": "array",
+                            "items": element_ref_schema(
+                                "Element reference: \"#<id>\", a bare id, or an IFC GlobalId."
+                            ),
+                            "description": "Elements to draw highlighted in red."
+                        },
+                        "focus": {
+                            "type": "array",
+                            "items": element_ref_schema(
+                                "Element reference: \"#<id>\", a bare id, or an IFC GlobalId."
+                            ),
+                            "description": "Elements to frame the camera on. Empty means the whole model."
+                        },
+                        "dim_others": {
+                            "type": "boolean",
+                            "description": "Whether elements other than the highlighted ones are dimmed. Defaults to true when highlight is non-empty."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+            ToolDef {
+                name: "edit".to_string(),
+                description: "Apply edit operations to the open model, undo or redo the last edit, or save the model to a file.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "description": "Give exactly one of ops, undo, redo or save. Edits return a preview image unless preview is false.",
+                    "properties": {
+                        "ops": {
+                            "type": "array",
+                            "description": "Edit operations, applied atomically as one transaction.",
+                            "items": {
+                                "type": "object",
+                                "description": "One edit operation, tagged by op.",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "enum": [
+                                            "set_name",
+                                            "set_description",
+                                            "set_object_type",
+                                            "set_tag",
+                                            "move",
+                                            "set_property",
+                                            "remove_property",
+                                            "delete"
+                                        ],
+                                        "description": "Kind of edit."
+                                    },
+                                    "id": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Instance id of the element to edit."
+                                    },
+                                    "value": {
+                                        "description": "New value for set_name, set_description, set_object_type, set_tag, or set_property. A string or null for the set_* text ops."
+                                    },
+                                    "delta": {
+                                        "type": "array",
+                                        "items": { "type": "number" },
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "description": "Translation [x, y, z] in model units, in the element's parent frame, for move."
+                                    },
+                                    "pset": {
+                                        "type": "string",
+                                        "description": "Property set name, for set_property and remove_property."
+                                    },
+                                    "name": {
+                                        "type": "string",
+                                        "description": "Property name, for set_property and remove_property."
+                                    }
+                                },
+                                "required": ["op", "id"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "undo": {
+                            "type": "boolean",
+                            "description": "Set true to undo the last edit."
+                        },
+                        "redo": {
+                            "type": "boolean",
+                            "description": "Set true to redo the last undone edit."
+                        },
+                        "save": {
+                            "type": "string",
+                            "description": "File path to write the current model to."
+                        },
+                        "preview": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "When true, an edit, undo or redo also returns an iso preview image of the affected elements."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+        ]
+    }
+
+    /// Runs a tool by name.
+    fn call(&mut self, name: &str, arguments: Value) -> ToolResult {
+        if !arguments.is_object() {
+            return ToolResult::error("tool arguments must be a JSON object");
+        }
+        match name {
+            "query" => self.tool_query(&arguments),
+            "clash" => self.tool_clash(&arguments),
+            "render" => self.tool_render(&arguments),
+            "edit" => self.tool_edit(&arguments),
+            other => ToolResult::error(format!("unknown tool '{other}'")),
+        }
+    }
+}
+
+impl PlumbTools {
+    /// `query`: the model summary, one element's details, or a filtered element list.
+    fn tool_query(&mut self, arguments: &Value) -> ToolResult {
+        let element = present(arguments, "element");
+        let filter = present(arguments, "filter");
+        match (element, filter) {
+            (Some(_), Some(_)) => ToolResult::error("give either element or filter, not both"),
+            (Some(reference), None) => self.query_element(reference),
+            (None, Some(filter)) => self.query_filter(filter, arguments),
+            (None, None) => json_result(&self.session.summary()),
+        }
+    }
+
+    fn query_element(&mut self, reference: &Value) -> ToolResult {
+        let Some(text) = reference.as_str() else {
+            return ToolResult::error("element must be a string reference");
+        };
+        let Some(id) = self.session.resolve(text) else {
+            return ToolResult::error(format!("element reference '{text}' does not resolve"));
+        };
+        match self.session.details(id) {
+            Some(details) => json_result(&details),
+            None => ToolResult::error(format!("element '{text}' has no row")),
+        }
+    }
+
+    fn query_filter(&mut self, filter: &Value, arguments: &Value) -> ToolResult {
+        let mut query: Query = match serde_json::from_value(filter.clone()) {
+            Ok(query) => query,
+            Err(e) => return ToolResult::error(format!("invalid filter: {e}")),
+        };
+        let with_properties = match present(arguments, "properties") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return ToolResult::error("properties must be a boolean"),
+        };
+        let limit = query.limit.unwrap_or(DEFAULT_QUERY_LIMIT);
+        query.limit = None;
+        let matches = self.session.search(&query);
+        let count = matches.len();
+
+        let mut elements = Vec::with_capacity(limit.min(count));
+        for row in matches.iter().take(limit) {
+            let mut value = match serde_json::to_value(row) {
+                Ok(value) => value,
+                Err(e) => return ToolResult::error(format!("cannot encode row: {e}")),
+            };
+            if with_properties {
+                let sets = self
+                    .session
+                    .index()
+                    .property_sets(self.session.file(), row.id);
+                if let Some(object) = value.as_object_mut() {
+                    let encoded = serde_json::to_value(&sets).unwrap_or(Value::Null);
+                    object.insert("property_sets".to_string(), encoded);
+                }
+            }
+            elements.push(value);
+        }
+        json_result(&FilterReply {
+            count,
+            truncated: count > limit,
+            elements,
+        })
+    }
+
+    /// `clash`: a clash report for the two element sets.
+    fn tool_clash(&mut self, arguments: &Value) -> ToolResult {
+        let mut spec: ClashSpec = match serde_json::from_value(arguments.clone()) {
+            Ok(spec) => spec,
+            Err(e) => return ToolResult::error(format!("invalid clash arguments: {e}")),
+        };
+        if !spec.tolerance.is_finite() || spec.tolerance < 0.0 {
+            return ToolResult::error("tolerance must be a finite number of metres, 0 or more");
+        }
+        if let Some(clearance) = spec.clearance {
+            if !clearance.is_finite() || clearance < 0.0 {
+                return ToolResult::error("clearance must be a finite number of metres, 0 or more");
+            }
+        }
+        if spec.limit.is_none() {
+            spec.limit = Some(DEFAULT_CLASH_LIMIT);
+        }
+        json_result(&self.session.clash(&spec))
+    }
+
+    /// `render`: a PNG image and a one-line summary.
+    fn tool_render(&mut self, arguments: &Value) -> ToolResult {
+        let spec: RenderSpec = match serde_json::from_value(arguments.clone()) {
+            Ok(spec) => spec,
+            Err(e) => return ToolResult::error(format!("invalid render arguments: {e}")),
+        };
+        match self.session.render_detailed(&spec) {
+            Ok(rendered) => {
+                let summary = format!(
+                    "{} {}x{}, {} elements, {} highlighted",
+                    rendered.view,
+                    rendered.image.width,
+                    rendered.image.height,
+                    rendered.elements,
+                    rendered.highlighted
+                );
+                ToolResult {
+                    content: vec![image_content(&rendered.image), Content::Text(summary)],
+                    is_error: false,
+                }
+            }
+            Err(e) => ToolResult::error(e.to_string()),
+        }
+    }
+
+    /// `edit`: exactly one of ops, undo, redo or save.
+    fn tool_edit(&mut self, arguments: &Value) -> ToolResult {
+        let ops = present(arguments, "ops");
+        let undo = present(arguments, "undo");
+        let redo = present(arguments, "redo");
+        let save = present(arguments, "save");
+        let given = [ops, undo, redo, save]
+            .iter()
+            .filter(|value| value.is_some())
+            .count();
+        if given != 1 {
+            return ToolResult::error("give exactly one of ops, undo, redo or save");
+        }
+        let preview = match present(arguments, "preview") {
+            None => true,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return ToolResult::error("preview must be a boolean"),
+        };
+
+        if let Some(ops) = ops {
+            return self.edit_ops(ops, preview);
+        }
+        if let Some(flag) = undo.or(redo) {
+            if flag != &Value::Bool(true) {
+                return ToolResult::error("undo and redo must be true");
+            }
+            let (outcome, empty_message) = if undo.is_some() {
+                (self.session.undo(), "nothing to undo")
+            } else {
+                (self.session.redo(), "nothing to redo")
+            };
+            return match outcome {
+                Some(changeset) => {
+                    let ids = self.changed_elements(&changeset);
+                    self.edit_result(&changeset, ids, preview)
+                }
+                None => ToolResult::error(empty_message),
+            };
+        }
+        if let Some(path) = save {
+            return self.edit_save(path);
+        }
+        ToolResult::error("give exactly one of ops, undo, redo or save")
+    }
+
+    /// Applies the `ops` array as one transaction.
+    fn edit_ops(&mut self, ops_value: &Value, preview: bool) -> ToolResult {
+        let ops: Vec<EditOp> = match serde_json::from_value(ops_value.clone()) {
+            Ok(ops) => ops,
+            Err(e) => return ToolResult::error(format!("invalid ops: {e}")),
+        };
+        let changeset = match self.session.apply(&ops) {
+            Ok(changeset) => changeset,
+            Err(e) => return ToolResult::error(e.to_string()),
+        };
+        let mut ids: Vec<EntityId> = ops
+            .iter()
+            .map(op_id)
+            .filter(|&id| self.session.is_element(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        self.edit_result(&changeset, ids, preview)
+    }
+
+    /// Writes the model to a file and reports the size written.
+    fn edit_save(&mut self, path_value: &Value) -> ToolResult {
+        let Some(path) = path_value.as_str() else {
+            return ToolResult::error("save must be a file path string");
+        };
+        if let Err(e) = self.session.save(path) {
+            return ToolResult::error(e.to_string());
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) => json_result(&SaveReply {
+                saved: path,
+                bytes: metadata.len(),
+            }),
+            Err(e) => ToolResult::error(format!("cannot read back '{path}': {e}")),
+        }
+    }
+
+    /// The reply of an ops, undo or redo: the changeset, the depths and an optional preview.
+    fn edit_result(
+        &mut self,
+        changeset: &Changeset,
+        preview_ids: Vec<EntityId>,
+        preview: bool,
+    ) -> ToolResult {
+        let reply = EditReply {
+            changeset,
+            undo_depth: self.session.undo_depth(),
+            redo_depth: self.session.redo_depth(),
+        };
+        let mut content = Vec::new();
+        match serde_json::to_string(&reply) {
+            Ok(text) => content.push(Content::Text(text)),
+            Err(e) => return ToolResult::error(format!("cannot encode result: {e}")),
+        }
+        if preview {
+            if let Some(image) = self.preview_image(&preview_ids) {
+                content.push(image);
+            }
+        }
+        ToolResult {
+            content,
+            is_error: false,
+        }
+    }
+
+    /// An iso image highlighting and focusing the given elements that have geometry.
+    fn preview_image(&mut self, ids: &[EntityId]) -> Option<Content> {
+        let shown: Vec<EntityId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.session.mesh(id).is_some())
+            .collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let references: Vec<String> = shown.iter().map(|id| format!("#{id}")).collect();
+        let spec = RenderSpec {
+            view: Some("iso".to_string()),
+            width: None,
+            height: None,
+            highlight: references.clone(),
+            focus: references,
+            dim_others: None,
+        };
+        let rendered = self.session.render_detailed(&spec).ok()?;
+        Some(image_content(&rendered.image))
+    }
+
+    /// Elements among the added and modified ids of a changeset.
+    fn changed_elements(&self, changeset: &Changeset) -> Vec<EntityId> {
+        changeset
+            .added
+            .iter()
+            .chain(changeset.modified.iter())
+            .copied()
+            .filter(|&id| self.session.is_element(id))
+            .collect()
+    }
+}
+
+/// Reply of `query` with a filter.
+#[derive(Serialize)]
+struct FilterReply {
+    count: usize,
+    truncated: bool,
+    elements: Vec<Value>,
+}
+
+/// Reply of `edit` with ops, undo or redo.
+#[derive(Serialize)]
+struct EditReply<'a> {
+    changeset: &'a Changeset,
+    undo_depth: usize,
+    redo_depth: usize,
+}
+
+/// Reply of `edit` with save.
+#[derive(Serialize)]
+struct SaveReply<'a> {
+    saved: &'a str,
+    bytes: u64,
+}
+
+/// An argument that is present and not null.
+fn present<'a>(arguments: &'a Value, key: &str) -> Option<&'a Value> {
+    arguments.get(key).filter(|value| !value.is_null())
+}
+
+/// The target of an edit operation.
+fn op_id(op: &EditOp) -> EntityId {
+    match op {
+        EditOp::SetName { id, .. }
+        | EditOp::SetDescription { id, .. }
+        | EditOp::SetObjectType { id, .. }
+        | EditOp::SetTag { id, .. }
+        | EditOp::Move { id, .. }
+        | EditOp::SetProperty { id, .. }
+        | EditOp::RemoveProperty { id, .. }
+        | EditOp::Delete { id } => *id,
+    }
+}
+
+/// Compact JSON as one text item, or an error item if encoding fails.
+fn json_result<T: Serialize>(value: &T) -> ToolResult {
+    match serde_json::to_string(value) {
+        Ok(text) => ToolResult::text(text),
+        Err(e) => ToolResult::error(format!("cannot encode result: {e}")),
+    }
+}
+
+/// A PNG image item with standard base64.
+fn image_content(image: &Image) -> Content {
+    Content::Image {
+        data_base64: base64::engine::general_purpose::STANDARD.encode(image.to_png()),
+        mime_type: "image/png".to_string(),
+    }
+}
+
+/// JSON Schema of a `plumb_ifc::Query` argument.
+fn query_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "description": "Search filter. Absent or empty fields match everything.",
+        "properties": {
+            "types": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "IFC type names to match, e.g. \"IfcWall\" (subtypes included)."
+            },
+            "name": {
+                "type": "string",
+                "description": "Element name to match."
+            },
+            "global_ids": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "IFC GlobalIds to match."
+            },
+            "storey": {
+                "type": "string",
+                "description": "Name of the containing storey to match."
+            },
+            "property": {
+                "type": "object",
+                "description": "Property to match. Its name is required; pset and value are optional.",
+                "properties": {
+                    "pset": {
+                        "type": "string",
+                        "description": "Property set name to match."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Property name to match."
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "Property value to match, as text."
+                    }
+                },
+                "required": ["name"]
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Maximum number of elements returned."
+            }
+        }
+    })
+}
+
+/// JSON Schema of an element reference: `#<id>`, a bare id, or a GlobalId.
+fn element_ref_schema(description: &str) -> Value {
+    serde_json::json!({
+        "type": "string",
+        "description": description
+    })
+}

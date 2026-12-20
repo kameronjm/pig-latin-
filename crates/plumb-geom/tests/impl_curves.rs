@@ -1148,9 +1148,8 @@ fn composite_with_untrimmed_line_parent_is_unsupported_by_type_name() {
 }
 
 #[test]
-fn full_circle_as_composite_segment_is_unsupported() {
-    // A whole circle is a closed loop, not a path segment. This keeps the v0.2 expectation of
-    // the reserved suite (tests/spec.rs, composite_curve_with_circle_segment_is_unsupported).
+fn full_circle_as_composite_segment_gives_its_samples() {
+    // v0.3: a whole circle is a valid ParentCurve; its circle_segments points are concatenated.
     let mut m = Model::new();
     let pos = m.pos2(0.0, 0.0);
     let c = m.circle(pos, 1.0);
@@ -1158,10 +1157,10 @@ fn full_circle_as_composite_segment_is_unsupported() {
     let cc = m.composite(&[s]);
     let p = m.arbitrary(cc);
     let f = m.file();
-    assert_eq!(
-        unsupported(profile_polygon(&f, p, &rad())),
-        ("IFCCIRCLE".to_string(), c)
-    );
+    let poly = profile_polygon(&f, p, &rad()).expect("composite of one circle");
+    assert_eq!(poly.len(), 16);
+    assert_pt(poly[0], [1.0, 0.0], TOL);
+    close(shoelace(&poly), 8.0 * (PI / 8.0).sin(), 1e-9);
 }
 
 #[test]

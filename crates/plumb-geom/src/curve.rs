@@ -190,10 +190,6 @@ fn composite(
         let seg = target(file, owner, Some(s), "composite curve segment")?;
         let same_sense = seg.arg(1).and_then(Value::as_bool).unwrap_or(true);
         let parent = target(file, owner, seg.arg(2), "ParentCurve")?;
-        // A full circle or ellipse is a closed loop, not a continuous path segment.
-        if parent.is("IFCCIRCLE") || parent.is("IFCELLIPSE") {
-            return Err(GeomError::Unsupported(parent.type_name.clone(), parent.id));
-        }
         let mut pts = curve_at(file, parent.id, opts, st, levels + 1)?;
         if !same_sense {
             pts.reverse();

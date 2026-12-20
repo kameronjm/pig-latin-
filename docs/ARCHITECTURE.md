@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.3.1)
+# plumb: architecture and API contract (v0.3.2)
 
 plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -994,7 +994,7 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 - `bounds()`: the union of the AABBs of the meshes of every entry of `elements()` (not `spatial()`); `None` if there are none. Meshes for many elements are computed with `product_meshes` (parallel) and cached.
 - `summary()`: the fields as commented; `path` is `path()` as a lossy string.
 - `clash(spec)`:
-  - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh. `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test).
+  - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh. `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test). When `spec.b` is `Some` but its set is empty (nothing to test against), or `set_a` is empty, no test runs: `total` is 0 and `clashes` is empty. A `b` that matches nothing never turns into a single-set test of `a`.
   - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
   - `ClashReport`: `set_a`/`set_b` are the set sizes; `total` is the number of clashes; `clashes` is the engine's output in its order, truncated to `spec.limit` when given, each id turned into its `ElementRow`.
 - `render(spec)`:
@@ -1013,7 +1013,7 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 |---|---|---|
 | `query` | `{}`, or `{"element": ref}`, or `{"filter": Query, "properties": bool}` | `{}` -> `ModelSummary`. `element` -> `ElementDetails` (error if it does not resolve). `filter` -> `{"count": n, "truncated": bool, "elements": [...]}`, where `n` is the number of matches ignoring `filter.limit`, and `elements` holds the first `filter.limit` (default 100) `ElementRow`s, each with an extra `"property_sets"` member when `properties` is true. Giving both `element` and `filter` is an error. |
 | `clash` | `ClashSpec` (`limit` default 100) | `ClashReport` |
-| `render` | `RenderSpec` | Two items: an `Image` (`image/png`, standard base64 of `Image::to_png`) then a `Text` line `"<view> <width>x<height>, <n> elements, <h> highlighted"`. |
+| `render` | `RenderSpec` | Two items: an `Image` (`image/png`, standard base64 of `Image::to_png`) then a `Text` line `"<view> <width>x<height>, <n> elements, <h> highlighted"`, where `<view>` is the lowercase view name (`top`, `front`, `right` or `iso`), `<n>` the number of items drawn and `<h>` the number of them highlighted. |
 | `edit` | exactly one of `{"ops": [EditOp, ...]}`, `{"undo": true}`, `{"redo": true}`, `{"save": path}`; plus optional `"preview": bool` (default true) | `ops`/`undo`/`redo` -> `{"changeset": Changeset, "undo_depth": n, "redo_depth": m}`; nothing to undo or redo is an error. When `preview` is true and at least one preview element has a mesh, a second item: an `Image` rendered like `render` with `view: "iso"`, `highlight` and `focus` = the preview elements (those of them that have meshes). Preview elements: for `ops`, the distinct op `id`s that still exist in `elements()`; for `undo`/`redo`, the changeset's `added` and `modified` ids that are in `elements()`. `save` -> `{"saved": path, "bytes": n}`. |
 
 Input schemas (`inputSchema`) are JSON Schema objects (`"type": "object"`) describing the arguments above, with a `description` on every property.
