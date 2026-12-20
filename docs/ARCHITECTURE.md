@@ -1,0 +1,839 @@
+# plumb: architecture and API contract (v0.1)
+
+plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
+
+Revit's native `.rvt` format is proprietary. plumb does **not** read or write it; users export IFC from Revit.
+
+This document is the contract every crate is built against. Public items must match it exactly: names, signatures, derives and semantics. Anything not specified is an implementation detail.
+
+## Rules for every crate
+
+- Rust 2021. Put `#![forbid(unsafe_code)]` at the top of every `lib.rs`/`main.rs`.
+- Library code must not panic on malformed input; return errors. Use `unwrap`/`expect` only where an invariant makes failure impossible.
+- Do not add dependencies or edit any `Cargo.toml` or `Cargo.lock`. The skeleton declares every dependency a crate may use.
+- Geometry outputs are in metres. IFC files may use millimetres or feet; `plumb_ifc::length_unit_scale` gives metres per model unit.
+- Deterministic: the same input gives the same output (ordering, ids, GUIDs, pixels), whatever the thread count.
+- `crates/<name>/tests/spec.rs` is reserved for the independent acceptance suite. Implementers put their own tests in `src/` (`#[cfg(test)]`) or in `tests/impl_*.rs`.
+- `cargo build` must produce no warnings for the crate. Stub crates carry `#![allow(unused_variables, dead_code)]`; remove it when the crate is implemented.
+
+## Workspace
+
+```
+Cargo.toml              workspace (members = ["crates/*"], resolver = "2")
+crates/plumb-math       vectors, 4x4 matrices, AABBs, triangle meshes
+crates/plumb-step       STEP Part 21 parser and writer
+crates/plumb-ifc        IFC semantics: element index, spatial tree, properties, search, units, GUIDs
+crates/plumb-geom       IFC geometry -> world-space triangle meshes in metres
+crates/plumb-clash      hard-clash and clearance engine on meshes
+crates/plumb-render     software rasterizer -> RGB image -> PNG
+crates/plumb-edit       edit operations, atomic transactions, undo/redo
+crates/plumb-mcp        MCP (Model Context Protocol) stdio JSON-RPC server and tool-handler trait
+crates/plumb-gen        synthetic IFC4 building generator for tests and benchmarks
+crates/plumb-core       Session tying everything together (specified in v0.2 of this document)
+crates/plumb-cli        the `plumb` binary (specified in v0.2 of this document)
+fixtures/               small hand-written IFC files with documented expected facts
+docs/                   this document
+```
+
+| Crate | Dependencies (exact list) |
+|---|---|
+| plumb-math | serde (derive) |
+| plumb-step | thiserror, rustc-hash, memchr, rayon |
+| plumb-ifc | plumb-step, rustc-hash, serde (derive) |
+| plumb-geom | plumb-step, plumb-math, thiserror, rayon, rustc-hash |
+| plumb-clash | plumb-math, rayon, rustc-hash, serde (derive) |
+| plumb-render | plumb-math, png |
+| plumb-edit | plumb-step, plumb-ifc, rustc-hash, serde (derive), thiserror; dev: serde_json |
+| plumb-mcp | serde (derive), serde_json |
+| plumb-gen | plumb-ifc |
+| plumb-core | every plumb crate above, serde (derive), serde_json, rustc-hash, thiserror, anyhow, base64 |
+| plumb-cli | plumb-core, plumb-gen, plumb-mcp, plumb-ifc, clap (derive), serde_json, anyhow |
+
+Versions, declared once in `[workspace.dependencies]`: serde 1 (features derive), serde_json 1, thiserror 2, rustc-hash 2, memchr 2, rayon 1, png 0.17, base64 0.22, anyhow 1, clap 4 (features derive). `[workspace.package]`: version 0.1.0, edition 2021.
+
+`plumb-edit` and `plumb-gen` may use only `plumb_ifc::new_global_id` (and the two GUID helpers) from plumb-ifc. The skeleton implements those three functions, so they work before the rest of plumb-ifc exists.
+
+---
+
+## plumb-math (fully implemented in the skeleton)
+
+```rust
+pub type Vec3 = [f64; 3];
+
+pub fn add(a: Vec3, b: Vec3) -> Vec3;
+pub fn sub(a: Vec3, b: Vec3) -> Vec3;
+pub fn scale(a: Vec3, s: f64) -> Vec3;
+pub fn dot(a: Vec3, b: Vec3) -> f64;
+pub fn cross(a: Vec3, b: Vec3) -> Vec3;
+pub fn length(a: Vec3) -> f64;
+pub fn distance(a: Vec3, b: Vec3) -> f64;
+pub fn normalize(a: Vec3) -> Vec3;           // [0,0,0] if length(a) < 1e-15
+pub fn lerp(a: Vec3, b: Vec3, t: f64) -> Vec3;
+
+/// Row-major 4x4 matrix, m.0[row][col]. Points are column vectors: p' = M * [x, y, z, 1]^T.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mat4(pub [[f64; 4]; 4]);
+impl Default for Mat4 { /* identity */ }
+impl Mat4 {
+    pub fn identity() -> Mat4;
+    pub fn translation(t: Vec3) -> Mat4;
+    pub fn scaling(s: Vec3) -> Mat4;
+    /// Columns 0, 1, 2 are the x, y, z axes; column 3 is the origin.
+    pub fn from_axes(origin: Vec3, x: Vec3, y: Vec3, z: Vec3) -> Mat4;
+    pub fn mul(&self, rhs: &Mat4) -> Mat4;             // self * rhs
+    pub fn transform_point(&self, p: Vec3) -> Vec3;
+    pub fn transform_vector(&self, v: Vec3) -> Vec3;   // ignores translation
+    pub fn determinant(&self) -> f64;
+    pub fn inverse(&self) -> Option<Mat4>;             // None if |det| < 1e-12
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Aabb { pub min: Vec3, pub max: Vec3 }
+impl Aabb {
+    pub fn empty() -> Aabb;                            // min = +inf, max = -inf
+    pub fn from_points(points: &[Vec3]) -> Aabb;       // empty() for no points
+    pub fn is_empty(&self) -> bool;                    // any min[i] > max[i]
+    pub fn expand(&mut self, p: Vec3);
+    pub fn union(&self, other: &Aabb) -> Aabb;
+    pub fn intersects(&self, other: &Aabb) -> bool;    // closed boxes, touching counts; false if either is empty
+    pub fn intersection(&self, other: &Aabb) -> Aabb;  // componentwise max of mins / min of maxes; may be empty
+    pub fn inflate(&self, d: f64) -> Aabb;             // empty stays empty
+    pub fn center(&self) -> Vec3;
+    pub fn size(&self) -> Vec3;                        // [0,0,0] for empty
+    pub fn contains_point(&self, p: Vec3) -> bool;     // closed
+    pub fn distance(&self, other: &Aabb) -> f64;       // 0 if intersecting, Euclidean gap otherwise, +inf if either is empty
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mesh { pub positions: Vec<Vec3>, pub triangles: Vec<[u32; 3]> }
+impl Mesh {
+    pub fn new() -> Mesh;
+    pub fn is_empty(&self) -> bool;                    // no triangles
+    pub fn aabb(&self) -> Aabb;                        // over all positions
+    pub fn append(&mut self, other: &Mesh);            // re-bases other's indices
+    /// Transforms positions. If m.determinant() < 0 it also reverses each triangle's
+    /// winding, so outward orientation is preserved under mirroring.
+    pub fn transform(&mut self, m: &Mat4);
+    pub fn transformed(&self, m: &Mat4) -> Mesh;
+    pub fn triangle(&self, i: usize) -> [Vec3; 3];
+    pub fn signed_volume(&self) -> f64;                // sum over triangles of dot(a, cross(b, c)) / 6
+    pub fn volume(&self) -> f64;                       // |signed_volume|
+    pub fn surface_area(&self) -> f64;
+    /// 8 vertices, 12 triangles, outward-oriented (counter-clockwise seen from outside).
+    pub fn box_mesh(b: &Aabb) -> Mesh;
+}
+```
+
+Orientation convention used across plumb: a closed mesh is **outward-oriented** when every triangle is counter-clockwise seen from outside, which makes `signed_volume() > 0`.
+
+---
+
+## plumb-step: STEP Part 21 (ISO 10303-21) parser and writer
+
+```rust
+pub type EntityId = u64;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,                       // $
+    Derived,                    // *
+    Integer(i64),
+    Real(f64),
+    String(String),             // decoded text
+    Enum(String),               // .ELEMENT. -> "ELEMENT" (uppercase, no dots); booleans are Enum("T") / Enum("F")
+    Ref(EntityId),              // #12
+    Binary(String),             // "0FF" -> "0FF" (the text between the double quotes)
+    List(Vec<Value>),
+    Typed(String, Box<Value>),  // IFCLABEL('x') -> Typed("IFCLABEL", String("x")); name uppercase
+}
+impl Value {
+    pub fn as_ref_id(&self) -> Option<EntityId>;   // Ref
+    pub fn as_f64(&self) -> Option<f64>;           // Real, or Integer as f64; looks through Typed
+    pub fn as_i64(&self) -> Option<i64>;           // Integer; looks through Typed
+    pub fn as_str(&self) -> Option<&str>;          // String; looks through Typed
+    pub fn as_enum(&self) -> Option<&str>;         // Enum; looks through Typed
+    pub fn as_bool(&self) -> Option<bool>;         // Enum "T" -> true, "F" -> false; looks through Typed
+    pub fn as_list(&self) -> Option<&[Value]>;     // List (does not look through Typed)
+    pub fn is_null(&self) -> bool;                 // Null or Derived
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entity {
+    pub id: EntityId,                              // 0 for header entities
+    pub type_name: String,                         // uppercase, e.g. "IFCWALL"
+    pub args: Vec<Value>,
+    pub extra_parts: Vec<(String, Vec<Value>)>,    // complex instances only: the parts after the first
+}
+impl Entity {
+    pub fn new(id: EntityId, type_name: &str, args: Vec<Value>) -> Entity; // uppercases type_name; extra_parts empty
+    pub fn arg(&self, i: usize) -> Option<&Value>;
+    pub fn ref_at(&self, i: usize) -> Option<EntityId>;
+    pub fn f64_at(&self, i: usize) -> Option<f64>;
+    pub fn str_at(&self, i: usize) -> Option<&str>;
+    pub fn list_at(&self, i: usize) -> Option<&[Value]>;
+    pub fn is(&self, type_name: &str) -> bool;     // ASCII case-insensitive equality with self.type_name
+    pub fn refs(&self) -> Vec<EntityId>;           // every Ref in args then extra_parts, depth-first, in order, duplicates kept
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StepError {
+    #[error("line {line}: {msg}")]
+    Parse { line: usize, msg: String },
+    #[error("duplicate entity id #{0}")]
+    DuplicateId(EntityId),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StepFile { /* private */ }
+impl PartialEq for StepFile { /* equal iff header() equal and iter() yields equal entities in the same order */ }
+impl StepFile {
+    pub fn new(schema: &str) -> StepFile;
+    pub fn parse(input: &[u8]) -> Result<StepFile, StepError>;
+    pub fn read(path: impl AsRef<std::path::Path>) -> Result<StepFile, StepError>;
+    pub fn header(&self) -> &[Entity];
+    pub fn schema(&self) -> Option<String>;
+    pub fn len(&self) -> usize;                    // number of DATA entities
+    pub fn is_empty(&self) -> bool;
+    pub fn get(&self, id: EntityId) -> Option<&Entity>;
+    pub fn get_mut(&mut self, id: EntityId) -> Option<&mut Entity>;
+    pub fn contains(&self, id: EntityId) -> bool;
+    pub fn iter(&self) -> impl Iterator<Item = &Entity> + '_;
+    pub fn of_type(&self, type_name: &str) -> Vec<&Entity>;
+    pub fn max_id(&self) -> EntityId;
+    pub fn next_id(&self) -> EntityId;
+    pub fn insert(&mut self, entity: Entity) -> Result<(), StepError>;
+    pub fn add(&mut self, type_name: &str, args: Vec<Value>) -> EntityId;
+    pub fn remove(&mut self, id: EntityId) -> Option<Entity>;
+    pub fn replace(&mut self, entity: Entity) -> Option<Entity>;
+    pub fn inverse_refs(&self) -> rustc_hash::FxHashMap<EntityId, Vec<EntityId>>;
+    pub fn write_to<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()>;
+    pub fn to_step_string(&self) -> String;
+    pub fn write(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()>;
+}
+pub fn format_real(x: f64) -> String;
+pub fn encode_string(s: &str) -> String;
+pub fn decode_string(raw: &str) -> String;
+```
+
+### StepFile semantics
+
+- `new(schema)` makes an empty file whose header is exactly three entities, all id 0:
+  `FILE_DESCRIPTION((''),'2;1')`, `FILE_NAME('','',(''),(''),'','','')`, `FILE_SCHEMA(('<SCHEMA>'))`, where `<SCHEMA>` is `schema` uppercased.
+- `header()` returns the header entities in file order (id 0).
+- `schema()` returns the first string inside the first argument (a list) of `FILE_SCHEMA`, uppercased; `None` if there is no `FILE_SCHEMA` or no string.
+- `iter()` yields DATA entities in insertion order: file order first, then entities added with `insert`/`add`/`replace` (of a new id) in call order. `remove` takes an entity out of the sequence. `replace` of an existing id keeps its position.
+- `of_type(t)` returns entities whose `type_name` equals `t` ASCII-case-insensitively, in `iter()` order.
+- `max_id()` is the largest id currently present (0 if none). `next_id()` is 1 + the largest id ever present in this `StepFile`, including removed ones (1 for an empty file). `add` creates `Entity::new(next_id(), type_name, args)` and returns its id.
+- `insert` returns `Err(StepError::DuplicateId(id))` if the id is present, and `Err(StepError::Parse { line: 0, msg })` for id 0.
+- `get_mut` callers must not change `id`.
+- `inverse_refs()` maps each referenced id (present or dangling) to the ids of the entities that reference it, each referencing id listed once, in `iter()` order.
+- `read` reads the file into memory and calls `parse`.
+
+### Parsing rules
+
+- Structure: `ISO-10303-21;` `HEADER;` header entities `ENDSEC;` then one or more `DATA;` ... `ENDSEC;` sections (merged in order), then `END-ISO-10303-21;`. Keywords are case-insensitive. Whitespace (space, tab, CR, LF) and comments `/* ... */` may appear between any two tokens. Text after `END-ISO-10303-21;` is ignored.
+- Header entity: `NAME(params);`. Data instance: `#<id>=NAME(params);` or a complex instance `#<id>=(NAME1(params)NAME2(params)...);`. For complex instances `type_name`/`args` hold the first part and `extra_parts` the rest.
+- Parameters:
+  - `$` -> `Null`; `*` -> `Derived`.
+  - Integer `12`, `-3`, `+7` -> `Integer`.
+  - Real: digits with a `.` and/or an exponent (`1.`, `-0.5`, `1.E-05`, `2.5e3`, `1E5`) -> `Real`. A leading `.` (`.5`) is accepted.
+  - `'...'` -> `String(decode_string(body))`.
+  - `.ABC.` -> `Enum("ABC")`, uppercased.
+  - `#123` -> `Ref(123)`.
+  - `"0FF"` -> `Binary("0FF")`.
+  - `( ... )` -> `List` (may be empty or nested).
+  - `NAME( param )` -> `Typed("NAME", Box(param))`.
+- `decode_string(raw)` decodes the body of a string literal (without the surrounding quotes):
+  - `''` -> `'`; `\\` -> `\`;
+  - `\X2\` followed by groups of 4 hex digits (UTF-16 code units, surrogate pairs combined) up to `\X0\`;
+  - `\X4\` followed by groups of 8 hex digits (Unicode code points) up to `\X0\`;
+  - `\X\HH` -> the character U+00HH;
+  - `\S\c` -> the character with code (c as u8 + 128) in ISO-8859-1;
+  - `\P<letter>\` code-page switches are removed;
+  - any other backslash sequence is kept literally. Invalid hex is kept literally.
+- Errors: unterminated string, missing `;`, an unexpected token, an id that is not a positive integer, a missing `DATA;` section -> `StepError::Parse` with the 1-based line number where the offending instance starts. A repeated id -> `StepError::DuplicateId`.
+- Must handle CRLF, very long lines and files over 100 MB in a single pass over the bytes (no regex). Target: at least 50 MB/s in a release build.
+
+### Writing rules
+
+```
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+...
+ENDSEC;
+DATA;
+#1=IFCPERSON($,$,'Doe',$,$,$,$,$);
+#2=(A(1)B(2));
+ENDSEC;
+END-ISO-10303-21;
+```
+
+- Every line ends with `\n`. One instance per line in `iter()` order. Arguments are comma-separated with no spaces.
+- `Null` -> `$`, `Derived` -> `*`, `Integer` -> decimal, `Real` -> `format_real`, `String` -> `encode_string`, `Enum` -> `.X.`, `Ref` -> `#n`, `Binary` -> `"..."`, `List` -> `(a,b)`, `Typed` -> `NAME(v)`.
+- `format_real(x)`: let `s = format!("{:?}", x)` (Rust Debug formatting, which round-trips exactly).
+  - If `s` contains `e`: split it into mantissa and exponent at the `e`. Add a `.` to the mantissa if it has none. The result is `mantissa + "E" + exponent`: `1e-5` -> `1.E-5`, `1e21` -> `1.E21`, `1.5e-7` -> `1.5E-7`.
+  - Otherwise, if `s` ends with `.0`, drop the final `0`: `1.0` -> `1.`, `0.0` -> `0.`, `-0.0` -> `-0.`, `123456789.0` -> `123456789.`. Any other `s` is kept: `0.1`, `-2.5`.
+  - NaN and infinities are written as `0.`.
+  - Guarantee: parsing `format_real(x)` gives back exactly `x` for every finite `x`.
+- `encode_string(s)` returns the full literal including the quotes: `'` becomes `''`, `\` becomes `\\`, ASCII 0x20..=0x7E is copied, and every maximal run of other characters becomes `\X2\` + its UTF-16 code units as 4 uppercase hex digits each + `\X0\`. Example: `Gr\u{f6}\u{df}e` -> `'Gr\X2\00F600DF\X0\e'`.
+- Round trip: `StepFile::parse(f.to_step_string().as_bytes())` equals `f`.
+
+### Acceptance checklist (plumb-step)
+
+Every `Value` variant parsed and written; nested and empty lists; typed parameters including nested typed values; complex instances; comments and whitespace everywhere; CRLF; header entities and `schema()`; every string escape listed; errors and line numbers (unterminated string, duplicate id, missing semicolon); the `format_real` examples and random round trips; `encode_string`/`decode_string` inverse on Unicode; `insert`/`add`/`remove`/`replace`/`next_id` (never reuses an id, even after removing the largest); `of_type` case-insensitivity; `inverse_refs`; `get_mut`; iteration order; write -> parse round trip of a realistic IFC snippet; `Value` accessors including looking through `Typed`.
+
+---
+
+## plumb-ifc: IFC semantics
+
+```rust
+use plumb_step::{EntityId, StepFile};
+
+pub fn canonical_type_name(type_name: &str) -> String;
+pub fn is_product_type(type_name: &str) -> bool;
+pub fn is_spatial_type(type_name: &str) -> bool;
+pub fn is_opening_type(type_name: &str) -> bool;
+pub fn type_matches(query: &str, type_name: &str) -> bool;
+pub fn length_unit_scale(file: &StepFile) -> f64;
+pub fn new_global_id(seed: u64) -> String;             // skeleton implements
+pub fn global_id_to_u128(global_id: &str) -> Option<u128>; // skeleton implements
+pub fn u128_to_global_id(v: u128) -> String;           // skeleton implements
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ElementInfo {
+    pub id: EntityId,
+    pub global_id: String,
+    pub ifc_type: String,              // canonical, e.g. "IfcWallStandardCase"
+    pub name: Option<String>,
+    pub object_type: Option<String>,
+    pub tag: Option<String>,
+    pub container: Option<EntityId>,
+    pub storey: Option<EntityId>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct StoreyInfo { pub id: EntityId, pub global_id: String, pub name: Option<String>, pub elevation: Option<f64> }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum PropValue { Bool(bool), Int(i64), Real(f64), Text(String), Null }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PropertySet { pub id: EntityId, pub name: String, pub properties: Vec<(String, PropValue)>, pub from_type: bool }
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Query {
+    #[serde(default)] pub types: Vec<String>,
+    #[serde(default)] pub name: Option<String>,
+    #[serde(default)] pub global_ids: Vec<String>,
+    #[serde(default)] pub storey: Option<String>,
+    #[serde(default)] pub property: Option<PropertyFilter>,
+    #[serde(default)] pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PropertyFilter {
+    #[serde(default)] pub pset: Option<String>,
+    pub name: String,
+    #[serde(default)] pub value: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IfcIndex { /* private */ }
+impl IfcIndex {
+    pub fn build(file: &StepFile) -> IfcIndex;
+    pub fn schema(&self) -> &str;                       // file.schema(), or "" if missing
+    pub fn length_scale(&self) -> f64;                  // length_unit_scale(file)
+    pub fn elements(&self) -> &[ElementInfo];
+    pub fn spatial(&self) -> &[ElementInfo];
+    pub fn storeys(&self) -> Vec<StoreyInfo>;
+    pub fn element(&self, id: EntityId) -> Option<&ElementInfo>;            // elements or spatial
+    pub fn by_global_id(&self, global_id: &str) -> Option<&ElementInfo>;    // elements or spatial
+    pub fn property_sets(&self, file: &StepFile, id: EntityId) -> Vec<PropertySet>;
+    pub fn search(&self, file: &StepFile, query: &Query) -> Vec<&ElementInfo>;
+    pub fn fills_pairs(&self) -> &[(EntityId, EntityId)];
+    pub fn counts_by_type(&self) -> Vec<(String, usize)>;
+}
+```
+
+All type-name arguments are ASCII case-insensitive.
+
+### Attribute positions (0-based)
+
+IfcRoot: 0 GlobalId, 1 OwnerHistory, 2 Name, 3 Description. IfcObject: 4 ObjectType. IfcProduct: 5 ObjectPlacement, 6 Representation. IfcElement: 7 Tag. IfcSpatialStructureElement: 7 LongName, 8 CompositionType. IfcBuildingStorey: 9 Elevation. These positions are the same in IFC2X3 and IFC4.
+
+### Type tables
+
+- `is_spatial_type`: IFCSITE, IFCBUILDING, IFCBUILDINGSTOREY, IFCSPACE, IFCEXTERNALSPATIALELEMENT, IFCSPATIALZONE, IFCFACILITY, IFCFACILITYPART, IFCBRIDGE, IFCBRIDGEPART, IFCROAD, IFCROADPART, IFCRAILWAY, IFCRAILWAYPART, IFCMARINEFACILITY.
+- `is_opening_type`: IFCOPENINGELEMENT, IFCOPENINGSTANDARDCASE, IFCVOIDINGFEATURE.
+- `is_product_type`: true for every spatial and opening type, and for at least: IFCWALL, IFCWALLSTANDARDCASE, IFCWALLELEMENTEDCASE, IFCCURTAINWALL, IFCSLAB, IFCSLABSTANDARDCASE, IFCSLABELEMENTEDCASE, IFCROOF, IFCCOLUMN, IFCCOLUMNSTANDARDCASE, IFCBEAM, IFCBEAMSTANDARDCASE, IFCMEMBER, IFCMEMBERSTANDARDCASE, IFCPLATE, IFCPLATESTANDARDCASE, IFCDOOR, IFCDOORSTANDARDCASE, IFCWINDOW, IFCWINDOWSTANDARDCASE, IFCSTAIR, IFCSTAIRFLIGHT, IFCRAMP, IFCRAMPFLIGHT, IFCRAILING, IFCCOVERING, IFCFOOTING, IFCPILE, IFCCHIMNEY, IFCSHADINGDEVICE, IFCBUILDINGELEMENTPROXY, IFCBUILDINGELEMENTPART, IFCELEMENTASSEMBLY, IFCFURNISHINGELEMENT, IFCFURNITURE, IFCSYSTEMFURNITUREELEMENT, IFCTRANSPORTELEMENT, IFCDISCRETEACCESSORY, IFCFASTENER, IFCMECHANICALFASTENER, IFCREINFORCINGBAR, IFCREINFORCINGMESH, IFCTENDON, IFCDISTRIBUTIONELEMENT, IFCDISTRIBUTIONFLOWELEMENT, IFCDISTRIBUTIONCONTROLELEMENT, IFCFLOWSEGMENT, IFCFLOWFITTING, IFCFLOWTERMINAL, IFCFLOWCONTROLLER, IFCFLOWMOVINGDEVICE, IFCFLOWSTORAGEDEVICE, IFCFLOWTREATMENTDEVICE, IFCENERGYCONVERSIONDEVICE, IFCDUCTSEGMENT, IFCDUCTFITTING, IFCDUCTSILENCER, IFCAIRTERMINAL, IFCAIRTERMINALBOX, IFCDAMPER, IFCFAN, IFCPIPESEGMENT, IFCPIPEFITTING, IFCVALVE, IFCPUMP, IFCTANK, IFCSANITARYTERMINAL, IFCWASTETERMINAL, IFCFIRESUPPRESSIONTERMINAL, IFCCABLECARRIERSEGMENT, IFCCABLECARRIERFITTING, IFCCABLESEGMENT, IFCCABLEFITTING, IFCLIGHTFIXTURE, IFCLAMP, IFCOUTLET, IFCSWITCHINGDEVICE, IFCELECTRICAPPLIANCE, IFCSENSOR, IFCALARM, IFCCONTROLLER, IFCACTUATOR, IFCUNITARYEQUIPMENT, IFCBOILER, IFCCHILLER, IFCCOIL, IFCHEATEXCHANGER, IFCSPACEHEATER, IFCELEMENTCOMPONENT, IFCGEOGRAPHICELEMENT, IFCCIVILELEMENT, IFCVIRTUALELEMENT, IFCANNOTATION, IFCGRID, IFCPROXY.
+  It is false for non-products, including IFCPROJECT, IFCPROPERTYSET, IFCRELAGGREGATES, IFCCARTESIANPOINT, IFCWALLTYPE, IFCOWNERHISTORY, IFCEXTRUDEDAREASOLID.
+- `canonical_type_name`: a table covering at least every name above plus IFCPROJECT -> `IfcProject`, using IFC's CamelCase (`IFCWALLSTANDARDCASE` -> `IfcWallStandardCase`, `IFCBUILDINGELEMENTPROXY` -> `IfcBuildingElementProxy`, `IFCDUCTSEGMENT` -> `IfcDuctSegment`, `IFCCABLECARRIERSEGMENT` -> `IfcCableCarrierSegment`, `IFCAIRTERMINALBOX` -> `IfcAirTerminalBox`, `IFCBUILDINGSTOREY` -> `IfcBuildingStorey`). Unknown names that start with `IFC` -> `"Ifc"` + the next character uppercase + the rest lowercase (`IFCFOOBAR` -> `IfcFoobar`). Other unknown names -> first character uppercase, rest lowercase.
+- `type_matches(query, type_name)`: true if they are equal, or if `query` names one of these groups and `type_name` is a member:
+  - IFCWALL: IFCWALLSTANDARDCASE, IFCWALLELEMENTEDCASE. IFCSLAB: IFCSLABSTANDARDCASE, IFCSLABELEMENTEDCASE. IFCBEAM, IFCCOLUMN, IFCMEMBER, IFCPLATE, IFCDOOR, IFCWINDOW: their `...STANDARDCASE`. IFCOPENINGELEMENT: IFCOPENINGSTANDARDCASE.
+  - IFCFURNISHINGELEMENT: IFCFURNITURE, IFCSYSTEMFURNITUREELEMENT.
+  - IFCFLOWSEGMENT: IFCDUCTSEGMENT, IFCPIPESEGMENT, IFCCABLECARRIERSEGMENT, IFCCABLESEGMENT.
+  - IFCFLOWFITTING: IFCDUCTFITTING, IFCPIPEFITTING, IFCCABLECARRIERFITTING, IFCCABLEFITTING.
+  - IFCFLOWTERMINAL: IFCAIRTERMINAL, IFCSANITARYTERMINAL, IFCWASTETERMINAL, IFCFIRESUPPRESSIONTERMINAL, IFCLIGHTFIXTURE, IFCLAMP, IFCOUTLET, IFCELECTRICAPPLIANCE.
+  - IFCDISTRIBUTIONELEMENT: IFCDISTRIBUTIONFLOWELEMENT, IFCDISTRIBUTIONCONTROLELEMENT, every member of the three flow groups above (including the group names themselves), and IFCFLOWCONTROLLER, IFCFLOWMOVINGDEVICE, IFCFLOWSTORAGEDEVICE, IFCFLOWTREATMENTDEVICE, IFCENERGYCONVERSIONDEVICE, IFCDUCTSILENCER, IFCAIRTERMINALBOX, IFCDAMPER, IFCFAN, IFCVALVE, IFCPUMP, IFCTANK, IFCSWITCHINGDEVICE, IFCSENSOR, IFCALARM, IFCCONTROLLER, IFCACTUATOR, IFCUNITARYEQUIPMENT, IFCBOILER, IFCCHILLER, IFCCOIL, IFCHEATEXCHANGER, IFCSPACEHEATER.
+  - IFCBUILDINGELEMENT: every member of the wall, slab, beam, column, member, plate, door and window groups, and IFCROOF, IFCSTAIR, IFCSTAIRFLIGHT, IFCRAMP, IFCRAMPFLIGHT, IFCRAILING, IFCCOVERING, IFCCURTAINWALL, IFCFOOTING, IFCPILE, IFCCHIMNEY, IFCSHADINGDEVICE, IFCBUILDINGELEMENTPROXY.
+  - IFCELEMENT: any type with `is_product_type && !is_spatial_type`, except IFCANNOTATION, IFCGRID and IFCPROXY.
+  - IFCPRODUCT: any type with `is_product_type`.
+  - IFCSPATIALELEMENT and IFCSPATIALSTRUCTUREELEMENT: any type with `is_spatial_type`.
+
+### Units
+
+`length_unit_scale(file)` returns metres per model length unit:
+1. Use the IFCUNITASSIGNMENT referenced by the first IFCPROJECT's argument 8 (UnitsInContext); otherwise the first IFCUNITASSIGNMENT in the file; otherwise return 1.0.
+2. Take the first unit in its list (argument 0) whose UnitType is `LENGTHUNIT`:
+   - IFCSIUNIT (0 Dimensions, 1 UnitType, 2 Prefix, 3 Name): Name must be `METRE` (otherwise 1.0). Prefix `$` -> 1.0; EXA 1e18, PETA 1e15, TERA 1e12, GIGA 1e9, MEGA 1e6, KILO 1e3, HECTO 1e2, DECA 1e1, DECI 1e-1, CENTI 1e-2, MILLI 1e-3, MICRO 1e-6, NANO 1e-9, PICO 1e-12, FEMTO 1e-15, ATTO 1e-18.
+   - IFCCONVERSIONBASEDUNIT (0 Dimensions, 1 UnitType, 2 Name, 3 ConversionFactor): ConversionFactor is an IFCMEASUREWITHUNIT (0 ValueComponent, 1 UnitComponent). Result = ValueComponent as f64 x the scale of UnitComponent, evaluated by these same rules (recursion depth at most 8). A foot is `IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(0.3048),#si_metre)` -> 0.3048.
+3. If nothing applies, 1.0.
+
+### GUIDs (implemented in the skeleton)
+
+IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$`, encoding a 128-bit number: the first character holds the top 2 bits (value 0 to 3), then 21 characters hold 6 bits each, most significant first.
+- `u128_to_global_id(v)` encodes; `global_id_to_u128(s)` decodes (None unless `s` is 22 alphabet characters with a first character of value 0 to 3).
+- `new_global_id(seed)`: splitmix64 with state `s = seed`; each step does `s = s.wrapping_add(0x9E3779B97F4A7C15); z = s; z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9); z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB); z ^ (z >> 31)`. Take `hi` = first output, `lo` = second output, and return `u128_to_global_id(((hi as u128) << 64) | lo as u128)`.
+
+### Index semantics
+
+- `elements()`: every DATA entity, in `iter()` order, with `is_product_type && !is_spatial_type && !is_opening_type` and a String at argument 0.
+- `spatial()`: every entity with `is_spatial_type` and a String at argument 0, in `iter()` order.
+- `ElementInfo`: `global_id` = arg 0; `ifc_type` = `canonical_type_name(type_name)`; `name` = arg 2 if a String; `object_type` = arg 4 if a String; `tag` = arg 7 if a String (for elements only; spatial entries have `tag: None`).
+- `container`:
+  - For an element: the RelatingStructure (arg 5) of the first IFCRELCONTAINEDINSPATIALSTRUCTURE whose RelatedElements (arg 4) list contains it. If none: when it is in the RelatedObjects (arg 5) of an IFCRELAGGREGATES whose RelatingObject (arg 4) is spatial, that parent; when the parent is a non-spatial product, the parent's container (recursively). If still none and it fills an opening (see `fills_pairs`), the host's container. Otherwise `None`. Cycle-safe.
+  - For a spatial entry: its IFCRELAGGREGATES parent, or `None`.
+- `storey`: the entity itself if it is an IFCBUILDINGSTOREY; otherwise follow `container`, then aggregate parents, up to the first IFCBUILDINGSTOREY (at most 64 steps; `None` if none).
+- `storeys()`: every IFCBUILDINGSTOREY in `spatial()`, with `elevation` = arg 9 as f64 (model units), sorted by elevation ascending (missing elevations last), ties in file order.
+- `fills_pairs()`: for each IFCRELFILLSELEMENT (4 RelatingOpeningElement, 5 RelatedBuildingElement), in file order, find an IFCRELVOIDSELEMENT (4 RelatingBuildingElement, 5 RelatedOpeningElement) with the same opening and emit `(filler, host)`, for example `(door, wall)`.
+- `counts_by_type()`: counts of `elements()` by canonical type, sorted by count descending, then name ascending.
+- `property_sets(file, id)`:
+  1. Occurrence sets: for each IFCRELDEFINESBYPROPERTIES (4 RelatedObjects, 5 RelatingPropertyDefinition) whose RelatedObjects contains `id`, in file order. RelatingPropertyDefinition may be a single Ref or a List of Refs (IFC4 property set definition sets). Each IFCPROPERTYSET or IFCELEMENTQUANTITY becomes a `PropertySet` with `from_type: false`.
+  2. Type sets: for each IFCRELDEFINESBYTYPE (4 RelatedObjects, 5 RelatingType) containing `id`, the type object's argument 5 (HasPropertySets, a list of Refs or `$`). Each IFCPROPERTYSET or IFCELEMENTQUANTITY becomes a `PropertySet` with `from_type: true`.
+  - IFCPROPERTYSET: `id` = its id, `name` = arg 2 (empty string if missing), properties from arg 4 (HasProperties) in list order:
+    - IFCPROPERTYSINGLEVALUE (0 Name, 1 Description, 2 NominalValue, 3 Unit): Enum T/F -> Bool; Enum U or other enum -> Null for U, Text for other enums; Integer -> Int; Real -> Real; String -> Text; `$` -> Null. Typed and untyped values are both accepted.
+    - IFCPROPERTYENUMERATEDVALUE (0 Name, 1 Description, 2 EnumerationValues): Text of the values joined with `", "` (each as its string, integer or real form), or Null if empty or `$`.
+    - Any other property entity with a String Name at arg 0 -> (Name, Null). Properties without a Name are skipped.
+  - IFCELEMENTQUANTITY (0..3 root, 4 MethodOfMeasurement, 5 Quantities): each IFCQUANTITYLENGTH, IFCQUANTITYAREA, IFCQUANTITYVOLUME, IFCQUANTITYCOUNT, IFCQUANTITYWEIGHT or IFCQUANTITYTIME (0 Name, 1 Description, 2 Unit, 3 Value) -> (Name, Real(value as f64)).
+- `search(file, query)`: candidates are `elements()` and `spatial()`, returned ordered by entity id ascending. All given filters must match:
+  - `types` (if non-empty): `type_matches(q, entity type)` for at least one `q`;
+  - `name`: case-insensitive substring of the element's name (no name never matches);
+  - `global_ids` (if non-empty): exact match with one of them;
+  - `storey`: case-insensitive substring of the name of the element's `storey`;
+  - `property`: some property set (with a case-insensitively equal name, if `pset` is given) has a property with a case-insensitively equal name and, if `value` is given, a matching value. Bool matches "true"/"false"; Int matches its decimal form; Real matches numerically when `value` parses as f64 (`|a - b| <= 1e-9 * max(1, |a|)`); Text matches case-insensitively; Null matches no value.
+  - `limit`: keep at most this many results, applied last.
+
+### Acceptance checklist (plumb-ifc)
+
+Canonical names (table and fallback); product, spatial and opening tables; `type_matches` including every group; unit scale for metres, millimetres, centimetres, feet (conversion-based) and the default; elements and spatial lists; container and storey resolution including aggregated sub-elements, spaces and doors that fill openings; storey sorting; occurrence and type property sets, quantities, enumerated values; each search filter alone and combined, limit, ordering; `fills_pairs`; `counts_by_type` ordering; `by_global_id`; IFC2X3 and IFC4 input.
+
+---
+
+## plumb-geom: IFC geometry to meshes
+
+```rust
+use plumb_step::{EntityId, StepFile};
+pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeomOptions { pub length_scale: f64, pub circle_segments: u32 }
+impl Default for GeomOptions { /* length_scale: 1.0, circle_segments: 16 */ }
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum GeomError {
+    #[error("entity #{0} not found")]
+    Missing(EntityId),
+    #[error("unsupported {0} at #{1}")]
+    Unsupported(String, EntityId),
+    #[error("invalid geometry at #{0}: {1}")]
+    Invalid(EntityId, String),
+}
+
+pub fn placement_transform(file: &StepFile, placement: EntityId, opts: &GeomOptions) -> Result<Mat4, GeomError>;
+pub fn axis2_placement(file: &StepFile, id: EntityId, opts: &GeomOptions) -> Result<Mat4, GeomError>;
+pub fn profile_polygon(file: &StepFile, profile: EntityId, opts: &GeomOptions) -> Result<Vec<[f64; 2]>, GeomError>;
+pub fn triangulate_polygon(points: &[[f64; 2]]) -> Vec<[u32; 3]>;
+pub fn item_mesh(file: &StepFile, item: EntityId, opts: &GeomOptions) -> Result<Mesh, GeomError>;
+pub fn product_mesh(file: &StepFile, product: EntityId, opts: &GeomOptions) -> Result<Option<Mesh>, GeomError>;
+pub fn product_meshes(file: &StepFile, products: &[EntityId], opts: &GeomOptions) -> Vec<(EntityId, Result<Option<Mesh>, GeomError>)>;
+```
+
+### Scaling
+
+All outputs are metres: multiply every length from the file (coordinates, depths, radii, profile dimensions, placement translations) by `opts.length_scale`. Directions, ratios and the `Scale` of transformation operators are unitless.
+
+### Placements
+
+- `axis2_placement(id)`:
+  - IFCAXIS2PLACEMENT3D (0 Location IFCCARTESIANPOINT, 1 Axis IFCDIRECTION or `$`, 2 RefDirection IFCDIRECTION or `$`): `z = normalize(Axis or [0,0,1])`; `x0 = RefDirection or [1,0,0]`; `x = normalize(x0 - dot(x0, z) * z)` (if that is degenerate, use any unit vector perpendicular to z); `y = cross(z, x)`. Result `Mat4::from_axes(location * scale, x, y, z)`.
+  - IFCAXIS2PLACEMENT2D (0 Location, 1 RefDirection): the same with `z = [0,0,1]` and 2D directions extended with z = 0.
+  - IFCCARTESIANPOINT (0 Coordinates): 2 or 3 numbers; a missing z is 0. IFCDIRECTION (0 DirectionRatios): 2 or 3 numbers.
+- `placement_transform(id)`: IFCLOCALPLACEMENT (0 PlacementRelTo `$` or Ref, 1 RelativePlacement) = `parent * axis2_placement(RelativePlacement)` where the parent is `placement_transform(PlacementRelTo)` or identity. A chain deeper than 64 -> `Invalid`. IFCGRIDPLACEMENT -> `Unsupported`. Missing entities -> `Missing`.
+
+### Representation choice for `product_mesh(product)`
+
+- Product arg 5 (ObjectPlacement: Ref or `$` = identity) and arg 6 (Representation: IFCPRODUCTDEFINITIONSHAPE (0 Name, 1 Description, 2 Representations) or `$`).
+- `$` representation -> `Ok(None)`. A missing product -> `Err(Missing)`.
+- Each IFCSHAPEREPRESENTATION has (0 ContextOfItems, 1 RepresentationIdentifier, 2 RepresentationType, 3 Items). Choose the first representation whose identifier is `Body` (case-insensitive); else the first `Facetation`; else the first whose identifier is not one of Axis, FootPrint, Annotation, Profile, Reference, Clearance, CoG, Box, Lighting, Survey; else the first `Box`; else `Ok(None)`.
+- Mesh every item of the chosen representation with `item_mesh` and append them. Items that fail are skipped if at least one item succeeds; if every item fails, return the first error. An empty result -> `Ok(None)`.
+- Apply `placement_transform` and return world coordinates in metres.
+- `product_meshes` computes the same thing in parallel (rayon) and returns results in input order.
+
+### Representation items (`item_mesh`, coordinates in the item's representation space, metres)
+
+- IFCEXTRUDEDAREASOLID (0 SweptArea, 1 Position IFCAXIS2PLACEMENT3D or `$`, 2 ExtrudedDirection, 3 Depth): the profile polygon at z = 0 swept along `normalize(ExtrudedDirection) * Depth`, then transformed by Position. The mesh is closed: both caps triangulated with `triangulate_polygon`, sides as two triangles per edge, outward-oriented (`signed_volume() > 0`). IFCEXTRUDEDAREASOLIDTAPERED: the same, using SweptArea.
+- Profiles (`profile_polygon`): the outer boundary as a counter-clockwise polygon in metres, after the profile's Position (IFCAXIS2PLACEMENT2D at arg 2, or `$`) where the type has one:
+  - IFCRECTANGLEPROFILEDEF (0 ProfileType, 1 ProfileName, 2 Position, 3 XDim, 4 YDim): centred rectangle. IFCROUNDEDRECTANGLEPROFILEDEF and IFCRECTANGLEHOLLOWPROFILEDEF: the outer rectangle (the hollow is ignored).
+  - IFCCIRCLEPROFILEDEF (3 Radius) and IFCCIRCLEHOLLOWPROFILEDEF (3 Radius, outer only): a regular polygon with `circle_segments` vertices, the first at angle 0 (on +x). IFCELLIPSEPROFILEDEF (3 SemiAxis1 along x, 4 SemiAxis2 along y): the same sampling.
+  - IFCISHAPEPROFILEDEF (3 OverallWidth, 4 OverallDepth, 5 WebThickness, 6 FlangeThickness): the 12-vertex I outline centred on its bounding box. IFCLSHAPEPROFILEDEF (3 Depth, 4 Width or `$` = Depth, 5 Thickness), IFCTSHAPEPROFILEDEF (3 Depth, 4 FlangeWidth, 5 WebThickness, 6 FlangeThickness), IFCUSHAPEPROFILEDEF (3 Depth, 4 FlangeWidth, 5 WebThickness, 6 FlangeThickness) and IFCCSHAPEPROFILEDEF (3 Depth, 4 Width, 5 WallThickness, 6 Girth): their straight-edged outlines (fillets ignored), centred on their bounding boxes.
+  - IFCARBITRARYCLOSEDPROFILEDEF (0 ProfileType, 1 ProfileName, 2 OuterCurve) and IFCARBITRARYPROFILEDEFWITHVOIDS (outer curve only; voids ignored). OuterCurve:
+    - IFCPOLYLINE (0 Points): a repeated closing point is dropped.
+    - IFCINDEXEDPOLYCURVE (0 Points IFCCARTESIANPOINTLIST2D (0 CoordList), 1 Segments `$` or a list of IFCLINEINDEX((i, j, ...)) / IFCARCINDEX((i, j, k)) typed lists with 1-based indices, 2 SelfIntersect): `$` segments means all points in order; arcs become the arc through the three points sampled with about `circle_segments / 4` segments.
+    - IFCCOMPOSITECURVE (0 Segments: IFCCOMPOSITECURVESEGMENT (0 Transition, 1 SameSense, 2 ParentCurve)) whose parent curves are IFCPOLYLINE: concatenated, with SameSense `.F.` reversing a segment. Other curves -> `Unsupported`.
+  - IFCDERIVEDPROFILEDEF (0 ProfileType, 1 ProfileName, 2 ParentProfile, 3 Operator IFCCARTESIANTRANSFORMATIONOPERATOR2D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale)): the parent polygon transformed.
+- IFCFACETEDBREP (0 Outer IFCCLOSEDSHELL (0 CfsFaces)) and IFCFACETEDBREPWITHVOIDS (outer shell only): each IFCFACE (0 Bounds) uses its IFCFACEOUTERBOUND, or its first bound if none is outer (0 Bound IFCPOLYLOOP (0 Polygon), 1 Orientation). Reverse the loop if Orientation is `.F.`. Triangulate the 3D polygon by projecting it onto the axis plane most perpendicular to its Newell normal; output triangles keep the loop's winding. Inner bounds are ignored.
+- IFCSHELLBASEDSURFACEMODEL (0 SbsmBoundary: IFCOPENSHELL / IFCCLOSEDSHELL) and IFCFACEBASEDSURFACEMODEL (0 FbsmFaces: IFCCONNECTEDFACESET (0 CfsFaces)): all faces as above.
+- IFCTRIANGULATEDFACESET (0 Coordinates IFCCARTESIANPOINTLIST3D (0 CoordList), 1 Normals, 2 Closed, 3 CoordIndex: list of (i, j, k), 1-based, 4 PnIndex `$` or list): if PnIndex is present, a CoordIndex value n refers to point PnIndex[n - 1] (1-based) in CoordList.
+- IFCPOLYGONALFACESET (0 Coordinates, 1 Closed, 2 Faces: IFCINDEXEDPOLYGONALFACE (0 CoordIndex) or IFCINDEXEDPOLYGONALFACEWITHVOIDS (0 CoordIndex, 1 InnerCoordIndices, ignored), 3 PnIndex): each face triangulated like a brep face.
+- IFCMAPPEDITEM (0 MappingSource IFCREPRESENTATIONMAP (0 MappingOrigin, 1 MappedRepresentation), 1 MappingTarget): the items of MappedRepresentation (all of them) meshed and transformed by `Target * Origin`. MappingOrigin is an IFCAXIS2PLACEMENT3D/2D. MappingTarget is IFCCARTESIANTRANSFORMATIONOPERATOR3D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale `$` = 1, 4 Axis3) or IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM (5 Scale2, 6 Scale3; `$` = Scale): axes built like IFCAXIS2PLACEMENT3D (z from Axis3, x from Axis1), columns scaled by Scale, Scale2, Scale3, translation = LocalOrigin x length_scale.
+- IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT (0 Operator, 1 FirstOperand, 2 SecondOperand): DIFFERENCE and INTERSECTION -> the FirstOperand mesh only (the subtraction is not computed); UNION -> both operands appended.
+- IFCBOUNDINGBOX (0 Corner, 1 XDim, 2 YDim, 3 ZDim): the box from Corner. IFCBLOCK (0 Position, 1 XLength, 2 YLength, 3 ZLength): a box from the Position origin along +x, +y, +z. IFCRIGHTCIRCULARCYLINDER (0 Position, 1 Height, 2 Radius): z from 0 to Height, `circle_segments` sides.
+- IFCSWEPTDISKSOLID (0 Directrix IFCPOLYLINE or IFCINDEXEDPOLYCURVE in 3D, 1 Radius, 2 InnerRadius, 3 StartParam, 4 EndParam): one closed `circle_segments`-sided prism per directrix segment (joints may overlap); InnerRadius and the parameters are ignored.
+- Anything else -> `Err(Unsupported(type_name, id))`. Degenerate faces or caps (fewer than 3 distinct points, zero area) are skipped without error. Non-finite numbers -> `Invalid`.
+
+`triangulate_polygon(points)`: ear clipping for simple polygons (convex or concave), either input orientation. Returned triangles are counter-clockwise in the xy plane. Duplicate and collinear points are tolerated. Fewer than 3 points or zero area -> empty.
+
+### Acceptance checklist (plumb-geom)
+
+Placement chains with a 90 degree rotation about z and a millimetre scale; every item type above; profile areas (rectangle exactly XDim x YDim; circle equals `n/2 * r^2 * sin(2pi/n)`; I-shape exactly `2*B*tf + (D - 2*tf)*tw`); a concave L-shaped polyline extrusion with exact volume; a faceted-brep cube's volume; a triangulated face set with PnIndex; a mapped item with scale and translation; boolean clipping uses the first operand; representation choice (Body preferred over Axis and Box); outward orientation (`signed_volume() > 0` for extrusions and closed breps); `Ok(None)` without a representation; `Unsupported` carrying the type name; `product_meshes` order.
+
+---
+
+## plumb-clash: clash and clearance engine
+
+```rust
+pub use plumb_math::{Aabb, Mesh, Vec3};
+pub type ElemId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClashKind { Hard, Clearance }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Clash { pub a: ElemId, pub b: ElemId, pub kind: ClashKind, pub distance: f64, pub point: Vec3 }
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClashTest {
+    pub name: String,
+    pub set_a: Vec<ElemId>,
+    pub set_b: Vec<ElemId>,
+    pub tolerance: f64,
+    pub clearance: Option<f64>,
+    pub ignore_pairs: Vec<(ElemId, ElemId)>,
+}
+
+pub struct ClashEngine<'a> { /* private */ }
+impl<'a> ClashEngine<'a> {
+    pub fn new<I: IntoIterator<Item = (ElemId, &'a Mesh)>>(meshes: I) -> ClashEngine<'a>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn aabb(&self, id: ElemId) -> Option<Aabb>;
+    pub fn run(&self, test: &ClashTest) -> Vec<Clash>;
+}
+
+pub fn triangles_intersect(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> bool;
+pub fn triangle_distance(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3);
+pub fn point_in_mesh(p: Vec3, mesh: &Mesh) -> bool;
+pub fn meshes_intersect(a: &Mesh, b: &Mesh) -> bool;
+pub fn mesh_distance(a: &Mesh, b: &Mesh, max_distance: f64) -> Option<(f64, Vec3, Vec3)>;
+```
+
+### Semantics
+
+- `new`: empty meshes are ignored; for a repeated id the last mesh wins. `len()` counts the meshes kept. `aabb(id)` is the mesh's AABB.
+- Candidate pairs in `run`: if `set_b` is empty, every unordered pair of distinct ids in `set_a`; otherwise every pair `(a, b)` with `a` in `set_a`, `b` in `set_b`, `a != b`. Each unordered pair is tested at most once. Pairs in `ignore_pairs` (either order) are skipped. Ids without a mesh in the engine are ignored.
+- **Hard**: `meshes_intersect(a, b)` is true. If `tolerance > 0`, it is reported only when the intersection of the two AABBs has all three extents `>= tolerance`. Hard clashes have `distance = 0.0` and `point` = centre of the AABB intersection.
+- **Clearance**: only if `clearance` is `Some(c)` with `c > 0`, and only for pairs where `meshes_intersect` is false. Report when `mesh_distance(a, b, c)` returns `Some((d, pa, pb))`: `distance = d`, `point` = midpoint of `pa` and `pb`.
+- Pairs that intersect but are filtered out by the tolerance are not reported at all.
+- Output: for two-set tests, `a` is the element taken from `set_a` (if both elements are in both sets, `a` is the smaller id); for single-set tests, `a < b`. Sorted by `(a, b)`. Identical results whatever the thread count.
+- `triangles_intersect`: true if the two closed triangles share at least one point (touching counts). Handles coplanar triangles (2D overlap test) and degenerate triangles (segments or points) without panicking. Geometric epsilon 1e-9.
+- `triangle_distance`: the minimum distance between two triangles and a closest point on each (`0.0` if they intersect).
+- `point_in_mesh`: parity of ray crossings from `p` along a fixed non-axis-aligned direction (for example `normalize([1.0, 0.3713, 0.1927])`), for closed meshes. Points on the surface may give either answer.
+- `meshes_intersect(a, b)`: some triangle of `a` intersects some triangle of `b`, or a vertex of `a` is inside `b`, or a vertex of `b` is inside `a` (containment). False if either mesh is empty.
+- `mesh_distance(a, b, max)`: the minimum distance between the two surfaces and a closest point on each, if it is `< max`; otherwise `None`. Containment is not considered.
+- Performance target: 20,000 axis-aligned boxes (12 triangles each) on a grid where about 5% touch or overlap a neighbour, single-set test, under 2 s in a release build on 4 cores. Use a broad phase (sort-and-sweep or a BVH on AABBs) and per-mesh triangle acceleration for large meshes.
+
+### Acceptance checklist (plumb-clash)
+
+Overlapping boxes -> Hard; boxes sharing a face -> Hard with tolerance 0 and nothing with tolerance 0.01; a box inside another without surface contact -> Hard (containment); boxes 0.03 apart with clearance 0.05 -> Clearance with distance about 0.03, and nothing at 0.06; two-set and single-set semantics; pairs reported once; `ignore_pairs`; output order; `triangles_intersect` cases (crossing, coplanar overlapping, coplanar disjoint, touching at a vertex, parallel apart, degenerate); `triangle_distance` values; `point_in_mesh` inside and outside a box and a concave L-shaped prism; determinism.
+
+---
+
+## plumb-render: software rasterizer
+
+```rust
+pub use plumb_math::{Aabb, Mesh, Vec3};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View { Top, Front, Right, Iso }
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderItem<'a> { pub mesh: &'a Mesh, pub color: [u8; 3], pub highlight: bool }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderOptions {
+    pub view: View,
+    pub width: u32,
+    pub height: u32,
+    pub focus: Option<Aabb>,
+    pub margin: f64,
+    pub background: [u8; 3],
+    pub edges: bool,
+    pub dim_others: bool,
+}
+impl Default for RenderOptions { /* view: Iso, width: 800, height: 600, focus: None, margin: 0.1, background: [255,255,255], edges: true, dim_others: false */ }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image { pub width: u32, pub height: u32, pub pixels: Vec<u8> }  // RGB, row-major, top row first
+impl Image {
+    pub fn new(width: u32, height: u32, background: [u8; 3]) -> Image;
+    pub fn get(&self, x: u32, y: u32) -> [u8; 3];
+    pub fn put(&mut self, x: u32, y: u32, c: [u8; 3]);
+    pub fn to_png(&self) -> Vec<u8>;              // 8-bit RGB PNG
+}
+
+pub const HIGHLIGHT: [u8; 3] = [230, 40, 40];
+pub const LIGHT: Vec3 = [0.4, -0.5, 0.75];         // normalised before use
+
+pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image;
+pub fn color_for_type(ifc_type: &str) -> [u8; 3];
+```
+
+### Camera (orthographic, right-handed world, z up)
+
+| View | view direction d | screen right r | screen up u |
+|---|---|---|---|
+| Top | (0, 0, -1) | (1, 0, 0) | (0, 1, 0) |
+| Front | (0, 1, 0) | (1, 0, 0) | (0, 0, 1) |
+| Right | (-1, 0, 0) | (0, 1, 0) | (0, 0, 1) |
+| Iso | normalize(-1, 1, -1) | normalize(1, 1, 0) | normalize(cross(r, d)) = normalize(-1, 1, 2) |
+
+- Region R = `focus` if given, else the union of the AABBs of all non-empty item meshes. If R is empty, return a background-filled image.
+- Project R's 8 corners: `pu = dot(p, r)`, `pv = dot(p, u)`. Let `w = max pu - min pu`, `h = max pv - min pv`, `s = max(w, h, 1e-9)`. Expand the rectangle by `margin * s` on every side. Uniform scale `k = min(width / (w + 2*margin*s), height / (h + 2*margin*s))`. With `(cu, cv)` the rectangle centre, a point maps to screen `x = (pu - cu) * k + width / 2`, `y = height / 2 - (pv - cv) * k`.
+- A pixel (px, py) is covered by a triangle if its centre `(px + 0.5, py + 0.5)` lies inside or on the edge of the projected triangle. Depth = `dot(p, d)` (smaller is nearer), interpolated; a z-buffer keeps the nearest surface.
+- Flat shading: with `n = normalize(triangle normal)` and `L = normalize(LIGHT)`, each channel is `round(c * (0.35 + 0.65 * |dot(n, L)|))` (two-sided), clamped to 0..=255, where `c` is the item colour, or `HIGHLIGHT` when `highlight` is true.
+- `dim_others`: if true, every non-highlighted item's shaded colour is blended as `round(0.3 * shaded + 0.7 * background)` per channel.
+- `edges`: if true, draw crease edges (edges whose two triangles' normals differ by more than 30 degrees, or edges used by one triangle) in the shaded colour x 0.5, depth-tested with a small bias. With `edges: false` every covered pixel has exactly its fill colour.
+- Degenerate triangles are skipped. Output is deterministic.
+- `color_for_type` (canonical IFC names): IfcWall and IfcWallStandardCase (200,200,200); IfcSlab (170,170,170); IfcColumn (210,180,140); IfcBeam (205,170,125); IfcDoor (139,90,43); IfcWindow (135,206,235); IfcRoof (160,82,45); IfcStair and IfcStairFlight (190,190,160); IfcRailing (120,120,120); IfcDuctSegment and IfcDuctFitting (255,165,0); IfcPipeSegment and IfcPipeFitting (60,179,113); IfcCableCarrierSegment (218,112,214); IfcFurnishingElement and IfcFurniture (222,184,135); IfcSpace (173,216,230); IfcBuildingElementProxy (147,112,219); IfcCovering (220,220,200); IfcPlate (176,196,222); IfcMember (205,133,63). Any other name: FNV-1a 64-bit hash `h` of its bytes, colour `[80 + (h % 121), 80 + ((h >> 8) % 121), 80 + ((h >> 16) % 121)]`.
+
+### Acceptance checklist (plumb-render)
+
+Image size and background-only output for no items; a box seen from Top fills a centred region with the shaded colour of its top face; occlusion (the nearer of two boxes wins); view conventions (a box at +x shows on the right in Top and Front; at +z, higher in Front; at +y, higher in Top and right in Right); `focus` zooms in; highlight colour; `dim_others`; margin; PNG output decodes (png crate) to identical pixels; the `color_for_type` table and fallback; determinism.
+
+---
+
+## plumb-edit: edits, transactions, undo
+
+```rust
+use plumb_step::{Entity, EntityId, StepFile};
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum PropertyValue { Bool(bool), Int(i64), Real(f64), Text(String) }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EditOp {
+    SetName { id: EntityId, value: Option<String> },
+    SetDescription { id: EntityId, value: Option<String> },
+    SetObjectType { id: EntityId, value: Option<String> },
+    SetTag { id: EntityId, value: Option<String> },
+    Move { id: EntityId, delta: [f64; 3] },
+    SetProperty { id: EntityId, pset: String, name: String, value: PropertyValue },
+    RemoveProperty { id: EntityId, pset: String, name: String },
+    Delete { id: EntityId },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct Changeset { pub added: Vec<EntityId>, pub modified: Vec<EntityId>, pub removed: Vec<EntityId> }
+
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    #[error("entity #{0} not found")]
+    NotFound(EntityId),
+    #[error("entity #{0} has no GlobalId")]
+    NotRooted(EntityId),
+    #[error("entity #{0} has no editable placement")]
+    NoPlacement(EntityId),
+    #[error("invalid edit: {0}")]
+    Invalid(String),
+}
+
+pub struct Editor { /* private */ }
+impl Editor {
+    pub fn new(file: StepFile) -> Editor;
+    pub fn file(&self) -> &StepFile;
+    pub fn into_file(self) -> StepFile;
+    pub fn apply(&mut self, ops: &[EditOp]) -> Result<Changeset, EditError>;
+    pub fn undo(&mut self) -> Option<Changeset>;
+    pub fn redo(&mut self) -> Option<Changeset>;
+    pub fn can_undo(&self) -> bool;
+    pub fn can_redo(&self) -> bool;
+    pub fn undo_len(&self) -> usize;
+    pub fn redo_len(&self) -> usize;
+}
+```
+
+JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property","id":12,"pset":"Pset_WallCommon","name":"FireRating","value":"90"}`, `{"op":"set_name","id":12,"value":null}`. `PropertyValue` is untagged: JSON `true` -> Bool, `3` -> Int, `3.5` -> Real, `"x"` -> Text.
+
+### Semantics
+
+- An op's target `id` must exist (`NotFound`) and have a 22-character String at argument 0 (`NotRooted`).
+- `apply` is atomic: on `Err` the file and the history are unchanged. On `Ok` the transaction is pushed onto the undo stack and the redo stack is cleared. An empty `ops` slice returns an empty `Changeset` and records nothing.
+- `Changeset`: `added` = ids that did not exist before and exist after; `removed` = ids that existed before and not after; `modified` = ids that exist in both with different content. Each list sorted ascending; the lists are disjoint.
+- `undo()` restores the state before the last transaction and returns the `Changeset` of that restoration (ids the transaction added appear in `removed`, and so on); `None` if nothing to undo. `redo()` re-applies the last undone transaction and returns its `Changeset`. After `undo` then `redo`, the file equals the state after the original `apply`.
+- `SetName`/`SetDescription`/`SetObjectType`/`SetTag` write argument 2/3/4/7: `Some(s)` -> `String(s)`, `None` -> `Null`. `Invalid` if the entity has too few arguments.
+- `Move { delta }`: P = the product's ObjectPlacement (arg 5), which must be an IFCLOCALPLACEMENT whose RelativePlacement (arg 1) is an IFCAXIS2PLACEMENT3D or IFCAXIS2PLACEMENT2D whose Location (arg 0) is an IFCCARTESIANPOINT; otherwise `NoPlacement`. If P is also the ObjectPlacement of another entity, first give this product its own copy of P (a new id). Then point P's RelativePlacement at a new axis placement (a copy of the old one) whose Location is a new IFCCARTESIANPOINT with coordinates = old + delta. Shared points and axis placements are never mutated. Entities placed relative to P (PlacementRelTo = P) move with the product. `delta` is in model units, in P's parent frame. For a 2D location, `delta[2]` must be 0 (`Invalid` otherwise) and the new point has 2 coordinates.
+- `SetProperty { pset, name, value }`: find the first IFCRELDEFINESBYPROPERTIES whose RelatedObjects contains `id` and whose RelatingPropertyDefinition is an IFCPROPERTYSET with Name == `pset` (exact).
+  - If that relationship relates other objects too, first move this element onto a private copy: remove `id` from the old relationship's list, then create a copy of the property set (new GlobalId; its properties copied as new IFCPROPERTYSINGLEVALUE entities) and a new IFCRELDEFINESBYPROPERTIES relating only `id`.
+  - In the (now private) set, find the IFCPROPERTYSINGLEVALUE with Name == `name` and replace its NominalValue (create a new property entity instead if that property is shared with another set). If absent, add a new IFCPROPERTYSINGLEVALUE(`name`, `$`, value, `$`) to HasProperties.
+  - If no set matches, create IFCPROPERTYSET(new GlobalId, OwnerHistory = the element's arg 1, `pset`, `$`, (new property)) and IFCRELDEFINESBYPROPERTIES(new GlobalId, the same OwnerHistory, `$`, `$`, (#id), #set).
+  - Value encoding: Bool -> `IFCBOOLEAN(.T.)`/`IFCBOOLEAN(.F.)`, Int -> `IFCINTEGER(n)`, Real -> `IFCREAL(x)`, Text -> `IFCLABEL('s')`. When replacing an existing typed value of the same kind (boolean enum, integer, real, or string), keep its type name, for example `IFCLENGTHMEASURE(2.5)` stays an IFCLENGTHMEASURE. An Int written over a real-valued type is stored as a Real.
+  - New GlobalIds come from `plumb_ifc::new_global_id(seed)` with a seed derived deterministically from the file state (for example `next_id()` and a per-editor counter).
+- `RemoveProperty`: like `SetProperty` (including the private copy) but removes the named property from the set; `Invalid` if the set or property does not exist.
+- `Delete { id }`: remove the entity. Then for every entity that referenced it: remove the reference from any list argument that contains it; if that entity's type starts with `IFCREL` and one of those lists became empty, or if it referenced `id` directly (not inside a list), delete that relationship too (applying the same rule recursively); in a non-relationship entity, a direct reference becomes `$`. Placement and representation entities used only by the deleted element are left in place.
+
+### Acceptance checklist (plumb-edit)
+
+Each op; atomic rollback (a failing second op leaves the first unapplied); undo/redo exactness (entity equality) and redo cleared by a new apply; `Move` with a shared placement (copy-on-write), with child placements following, and with shared points never mutated; `SetProperty` creating a set, updating, adding a property, copy-on-write of a shared set, keeping an existing value type; `RemoveProperty`; `Delete` cleaning lists and relationships; `Changeset` contents; JSON forms of `EditOp` and `PropertyValue`; errors (`NotFound`, `NotRooted`, `NoPlacement`, `Invalid`).
+
+---
+
+## plumb-mcp: MCP stdio server
+
+```rust
+pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Content { Text(String), Image { data_base64: String, mime_type: String } }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult { pub content: Vec<Content>, pub is_error: bool }
+impl ToolResult {
+    pub fn text(s: impl Into<String>) -> ToolResult;   // one Text item, is_error false
+    pub fn error(s: impl Into<String>) -> ToolResult;  // one Text item, is_error true
+    pub fn to_json(&self) -> serde_json::Value;
+}
+
+pub trait ToolHandler {
+    fn server_name(&self) -> String;
+    fn server_version(&self) -> String;
+    fn instructions(&self) -> Option<String> { None }
+    fn tools(&self) -> Vec<ToolDef>;
+    fn call(&mut self, name: &str, arguments: serde_json::Value) -> ToolResult;
+}
+
+pub struct Server<H: ToolHandler> { /* private */ }
+impl<H: ToolHandler> Server<H> {
+    pub fn new(handler: H) -> Server<H>;
+    pub fn handler(&self) -> &H;
+    pub fn handler_mut(&mut self) -> &mut H;
+    pub fn handle_message(&mut self, line: &str) -> Option<String>;
+    pub fn serve<R: std::io::BufRead, W: std::io::Write>(&mut self, reader: R, writer: W) -> std::io::Result<()>;
+}
+```
+
+### Protocol
+
+- Transport: newline-delimited JSON-RPC 2.0 messages. Responses are compact single-line JSON (`serde_json::to_string`).
+- `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response.
+- Response shapes: `{"jsonrpc":"2.0","id":<id>,"result":<value>}` and `{"jsonrpc":"2.0","id":<id>,"error":{"code":<int>,"message":<string>}}`.
+- Methods:
+  - `initialize`: result `{"protocolVersion": v, "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": server_name(), "version": server_version()}}`, plus `"instructions"` when `instructions()` is `Some`. `v` = the client's `params.protocolVersion` if it is in `SUPPORTED_PROTOCOL_VERSIONS`, else `LATEST_PROTOCOL_VERSION`.
+  - `ping`: result `{}`.
+  - `tools/list`: result `{"tools": [ToolDef as JSON, ...]}` (no pagination).
+  - `tools/call`: `params.name` (string, required) and `params.arguments` (object, optional, default `{}`). A missing or non-string name, or a name not in `tools()` -> error -32602. Otherwise the result is `handler.call(name, arguments).to_json()`.
+  - Any other method -> error -32601.
+- `ToolResult::to_json()`: `{"content": [...], "isError": bool}`, where `Text(s)` -> `{"type":"text","text":s}` and `Image{..}` -> `{"type":"image","data":data_base64,"mimeType":mime_type}`.
+- `serve`: read lines until EOF, skip blank lines, write each response followed by `\n`, and flush after each response.
+
+### Acceptance checklist (plumb-mcp)
+
+`initialize` fields and version negotiation (supported and unsupported versions); notifications give no output (including unknown methods); `ping`; `tools/list`; `tools/call` success, tool error result, unknown tool (-32602), missing name (-32602), default arguments; invalid JSON (-32700, id null); invalid request (-32600); unknown method (-32601); string and number ids echoed; `serve` over several lines including blank lines; content JSON shapes.
+
+---
+
+## plumb-gen: synthetic IFC4 building
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenOptions {
+    pub storeys: u32,
+    pub bays_x: u32,
+    pub bays_y: u32,
+    pub bay_size: f64,
+    pub storey_height: f64,
+    pub ducts_per_storey: u32,
+    pub clash_ducts: bool,
+    pub millimetres: bool,
+    pub seed: u64,
+}
+impl Default for GenOptions { /* storeys 3, bays_x 4, bays_y 3, bay_size 6.0, storey_height 3.5, ducts_per_storey 2, clash_ducts true, millimetres true, seed 1 */ }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenSummary {
+    pub storeys: usize,
+    pub columns: usize,
+    pub beams: usize,
+    pub slabs: usize,
+    pub walls: usize,
+    pub doors: usize,
+    pub ducts: usize,
+    pub expected_duct_beam_clashes: usize,
+    pub entities: usize,
+}
+
+pub fn generate(opts: &GenOptions) -> (String, GenSummary);
+```
+
+### Model (lengths in metres; written x1000 when `millimetres` is true)
+
+Let `X = bays_x * bay_size`, `Y = bays_y * bay_size`, `H = storey_height`, grid lines `x_i = i * bay_size` (i = 0..=bays_x) and `y_j = j * bay_size` (j = 0..=bays_y). Storey k (0-based) has elevation `z_k = k * H`. Element boxes below are given as world-space ranges.
+
+- Spatial structure: one IfcProject (units: length METRE, with prefix MILLI when `millimetres`, plus SQUARE_METRE area and CUBIC_METRE volume units; a 3D IfcGeometricRepresentationContext 'Model' with precision 1.E-5 and a 'Body' IfcGeometricRepresentationSubContext); one IfcSite; one IfcBuilding; one IfcBuildingStorey per storey named `Level {k+1}` with Elevation `z_k` (model units). IfcRelAggregates project->site, site->building, building->storeys. One IfcRelContainedInSpatialStructure per storey listing every element of that storey.
+- Slab (one per storey, IfcSlab, PredefinedType .FLOOR., Name `Slab L{k+1}`): x in [-0.4, X+0.4], y in [-0.4, Y+0.4], z in [z_k - 0.25, z_k].
+- Columns (IfcColumn, Name `C-L{k+1}-{i}-{j}`) at every grid intersection: x in [x_i - 0.2, x_i + 0.2], y in [y_j - 0.2, y_j + 0.2], z in [z_k, z_k + H - 0.75].
+- Beams (IfcBeam, Name `B-L{k+1}-{n}` with n counting from 1 per storey) on every grid segment between adjacent intersections, between column faces. Along x on line y_j: x in [x_i + 0.2, x_{i+1} - 0.2], y in [y_j - 0.15, y_j + 0.15]. Along y on line x_i: x in [x_i - 0.15, x_i + 0.15], y in [y_j + 0.2, y_{j+1} - 0.2]. All beams: z in [z_k + H - 0.75, z_k + H - 0.25].
+- Walls (IfcWall, PredefinedType .STANDARD., Names `W-L{k+1}-S`, `-N`, `-W`, `-E`), z in [z_k, z_k + H - 0.25]: S: x in [-0.4, X+0.4], y in [-0.4, -0.2]; N: x in [-0.4, X+0.4], y in [Y+0.2, Y+0.4]; W: x in [-0.4, -0.2], y in [-0.2, Y+0.2]; E: x in [X+0.2, X+0.4], y in [-0.2, Y+0.2].
+- Door (IfcDoor, Name `D-L{k+1}`, OverallHeight 2.1, OverallWidth 0.9, PredefinedType .DOOR., OperationType .SINGLE_SWING_LEFT.) in the south wall: x in [bay_size/2 - 0.45, bay_size/2 + 0.45], y in [-0.4, -0.2], z in [z_k, z_k + 2.1]. An IfcOpeningElement (PredefinedType .OPENING.) with the same box, IfcRelVoidsElement(wall S, opening) and IfcRelFillsElement(opening, door).
+- Ducts (IfcDuctSegment, PredefinedType .RIGIDSEGMENT., Name `Duct L{k+1}-{d+1}`), d = 0..ducts_per_storey: x in [0.5, X - 0.5], y centre `y_d = (j + 0.5) * bay_size + 0.6 * (d / bays_y)` (integer division) where `j = d % bays_y`, y in [y_d - 0.2, y_d + 0.2]. If `clash_ducts` and d is even: z in [z_k + H - 0.65, z_k + H - 0.35] (inside the beam depth, so the duct hits every y-direction beam on the inner lines x_1..x_{bays_x-1}). Otherwise z in [z_k + H - 1.15, z_k + H - 0.85] (0.10 below the beams).
+- Geometry: each element has an IfcLocalPlacement relative to its storey's placement (storey -> building -> site, all at the origin except the storey at z_k), located at the box's minimum corner relative to the storey, with a 'Body' IfcShapeRepresentation (RepresentationType 'SweptSolid') holding one IfcExtrudedAreaSolid: an IfcRectangleProfileDef (.AREA.) of the box's x and y size, its Position centring it at (dx/2, dy/2), extruded along (0,0,1) by the box's z size.
+- Property sets (one IfcRelDefinesByProperties per element): walls `Pset_WallCommon` {IsExternal: IFCBOOLEAN(.T.), FireRating: IFCLABEL('60')}; columns `Pset_ColumnCommon` {LoadBearing: IFCBOOLEAN(.T.)}; ducts `Pset_DuctSegmentCommon` {Reference: IFCIDENTIFIER('DUCT-L{k+1}-{d+1}')}.
+- OwnerHistory is `$` on every rooted entity (allowed in IFC4). GlobalIds: `plumb_ifc::new_global_id(seed * 1_000_003 + entity_id)`. Entity ids are sequential from 1. Header: FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1'), FILE_NAME with name 'plumb-gen.ifc' and originating system 'plumb-gen', FILE_SCHEMA(('IFC4')).
+- `GenSummary`: storeys = storeys; columns = storeys x (bays_x+1)(bays_y+1); beams = storeys x (bays_x(bays_y+1) + bays_y(bays_x+1)); slabs = storeys; walls = 4 x storeys; doors = storeys; ducts = storeys x ducts_per_storey; expected_duct_beam_clashes = storeys x ceil(ducts_per_storey / 2) x (bays_x - 1) if `clash_ducts`, else 0; entities = the number of DATA instances written.
+- IFC4 attribute counts that must be respected: IfcProject 9; IfcSite 14; IfcBuilding 12; IfcBuildingStorey 10; IfcWall, IfcSlab, IfcColumn, IfcBeam, IfcDuctSegment, IfcOpeningElement 9; IfcDoor 13 (GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, Tag, OverallHeight, OverallWidth, PredefinedType, OperationType, UserDefinedOperationType); IfcRelAggregates, IfcRelContainedInSpatialStructure, IfcRelVoidsElement, IfcRelFillsElement, IfcRelDefinesByProperties 6; IfcPropertySet 5; IfcPropertySingleValue 4; IfcUnitAssignment 1; IfcSIUnit 4; IfcGeometricRepresentationContext 6; IfcGeometricRepresentationSubContext 10; IfcLocalPlacement 2; IfcAxis2Placement3D 3; IfcAxis2Placement2D 2; IfcCartesianPoint 1; IfcDirection 1; IfcProductDefinitionShape 3; IfcShapeRepresentation 4; IfcExtrudedAreaSolid 4; IfcRectangleProfileDef 5.
+- Performance: 100 storeys of 10 x 10 bays in under 2 s (release).
+
+### Acceptance checklist (plumb-gen)
+
+Header and schema; `GenSummary` counts for several option sets; the number of `=IFCCOLUMN(` (etc.) instances matches the summary; attribute counts of each entity type; metres vs millimetres unit and coordinate scaling; determinism and seed dependence of GlobalIds; every GlobalId unique and 22 characters; ids sequential; the `clash_ducts` z ranges; `entities` equals the number of `#n=` lines.
+
+---
+
+## plumb-core and plumb-cli
+
+Specified in v0.2 of this document, after the crates above exist. The skeleton creates `plumb-core` as a library with no public items and `plumb-cli` as a binary named `plumb` that prints `plumb 0.1.0` and exits 0.
