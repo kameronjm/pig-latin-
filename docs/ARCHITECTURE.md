@@ -253,6 +253,7 @@ pub fn decode_string(raw: &str) -> String;
   - `\S\c` -> the character with code (c as u8 + 128) in ISO-8859-1;
   - `\P<letter>\` code-page switches are removed;
   - any other backslash sequence is kept literally. Invalid hex is kept literally.
+  - Bytes 0x80 and above inside a string literal (files written without `\X2\` escapes) are decoded as UTF-8 where they form valid UTF-8, and each remaining byte as the ISO-8859-1 character with that code. This is never an error.
 - Errors: unterminated string, missing `;`, an unexpected token, an id that is not a positive integer, a missing `DATA;` section -> `StepError::Parse` with the 1-based line number where the offending instance starts. A repeated id -> `StepError::DuplicateId`.
 - Must handle CRLF, very long lines and files over 100 MB in a single pass over the bytes (no regex). Target: at least 50 MB/s in a release build.
 
@@ -768,6 +769,7 @@ impl<H: ToolHandler> Server<H> {
   - `tools/list`: result `{"tools": [ToolDef as JSON, ...]}` (no pagination).
   - `tools/call`: `params.name` (string, required) and `params.arguments` (object, optional, default `{}`). A missing or non-string name, or a name not in `tools()` -> error -32602. Otherwise the result is `handler.call(name, arguments).to_json()`.
   - Any other method -> error -32601.
+  - Order of checks: -32700 and -32600 come first and are answered even when the message has no `id` (with `id: null`); the notification rule applies to valid messages only. In `tools/call`, `arguments` present but not an object -> -32602.
 - `ToolResult::to_json()`: `{"content": [...], "isError": bool}`, where `Text(s)` -> `{"type":"text","text":s}` and `Image{..}` -> `{"type":"image","data":data_base64,"mimeType":mime_type}`.
 - `serve`: read lines until EOF, skip blank lines, write each response followed by `\n`, and flush after each response.
 
@@ -814,7 +816,7 @@ pub fn generate(opts: &GenOptions) -> (String, GenSummary);
 
 Let `X = bays_x * bay_size`, `Y = bays_y * bay_size`, `H = storey_height`, grid lines `x_i = i * bay_size` (i = 0..=bays_x) and `y_j = j * bay_size` (j = 0..=bays_y). Storey k (0-based) has elevation `z_k = k * H`. Element boxes below are given as world-space ranges.
 
-- Spatial structure: one IfcProject (units: length METRE, with prefix MILLI when `millimetres`, plus SQUARE_METRE area and CUBIC_METRE volume units; a 3D IfcGeometricRepresentationContext 'Model' with precision 1.E-5 and a 'Body' IfcGeometricRepresentationSubContext); one IfcSite; one IfcBuilding; one IfcBuildingStorey per storey named `Level {k+1}` with Elevation `z_k` (model units). IfcRelAggregates project->site, site->building, building->storeys. One IfcRelContainedInSpatialStructure per storey listing every element of that storey.
+- Spatial structure: one IfcProject (units: length METRE, with prefix MILLI when `millimetres`, plus SQUARE_METRE area and CUBIC_METRE volume units; a 3D IfcGeometricRepresentationContext 'Model' with precision 1.E-5 and a 'Body' IfcGeometricRepresentationSubContext); one IfcSite; one IfcBuilding; one IfcBuildingStorey per storey named `Level {k+1}` with Elevation `z_k` (model units). IfcRelAggregates project->site, site->building, building->storeys. One IfcRelContainedInSpatialStructure per storey listing every element of that storey. Opening elements are not listed there: each is related to its wall only through IfcRelVoidsElement (its placement is relative to the storey, like every element's).
 - Slab (one per storey, IfcSlab, PredefinedType .FLOOR., Name `Slab L{k+1}`): x in [-0.4, X+0.4], y in [-0.4, Y+0.4], z in [z_k - 0.25, z_k].
 - Columns (IfcColumn, Name `C-L{k+1}-{i}-{j}`) at every grid intersection: x in [x_i - 0.2, x_i + 0.2], y in [y_j - 0.2, y_j + 0.2], z in [z_k, z_k + H - 0.75].
 - Beams (IfcBeam, Name `B-L{k+1}-{n}` with n counting from 1 per storey) on every grid segment between adjacent intersections, between column faces. Along x on line y_j: x in [x_i + 0.2, x_{i+1} - 0.2], y in [y_j - 0.15, y_j + 0.15]. Along y on line x_i: x in [x_i - 0.15, x_i + 0.15], y in [y_j + 0.2, y_{j+1} - 0.2]. All beams: z in [z_k + H - 0.75, z_k + H - 0.25].
