@@ -3,7 +3,8 @@
 //!
 //! Orthographic views of triangle meshes with flat two-sided shading, a
 //! z-buffer, optional crease-edge lines and a dim-others blend. Output is
-//! deterministic and single-threaded.
+//! deterministic: rows are rasterized in parallel bands, but every pixel sees
+//! the same sequence of operations regardless of the thread count.
 
 mod camera;
 mod color;
@@ -12,7 +13,7 @@ mod raster;
 pub use color::color_for_type;
 pub use plumb_math::{Aabb, Mesh, Vec3};
 
-use raster::{Canvas, Ctx, ScreenEdge};
+use raster::{Canvas, Ctx};
 
 /// Camera view direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,14 +257,6 @@ pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
         zbuf: &mut zbuf,
     };
 
-    let mut edges: Vec<ScreenEdge> = Vec::new();
-    for item in items {
-        raster::draw_faces(&mut canvas, &ctx, item, opts.edges, &mut edges);
-    }
-    if opts.edges {
-        for edge in &edges {
-            raster::draw_edge(&mut canvas, &ctx, edge);
-        }
-    }
+    raster::draw_items(&mut canvas, &ctx, items, opts.edges);
     img
 }
