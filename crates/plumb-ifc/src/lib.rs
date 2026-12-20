@@ -153,13 +153,14 @@ fn prefix_scale(prefix: &str) -> Option<f64> {
     })
 }
 
-/// Metres per unit of a length unit entity (IFCSIUNIT or IFCCONVERSIONBASEDUNIT).
-fn unit_scale(file: &StepFile, unit: &Entity, depth: u32) -> f64 {
+/// Base units per unit of a unit entity (IFCSIUNIT or IFCCONVERSIONBASEDUNIT).
+/// `si_name` is the SI base name the unit must carry (`METRE` or `RADIAN`).
+fn unit_scale(file: &StepFile, unit: &Entity, si_name: &str, depth: u32) -> f64 {
     if depth > MAX_UNIT_DEPTH {
         return 1.0;
     }
     if unit.is("IFCSIUNIT") {
-        if unit.arg(3).and_then(Value::as_enum) != Some("METRE") {
+        if unit.arg(3).and_then(Value::as_enum) != Some(si_name) {
             return 1.0;
         }
         return match unit.arg(2).and_then(Value::as_enum) {
@@ -178,7 +179,7 @@ fn unit_scale(file: &StepFile, unit: &Entity, depth: u32) -> f64 {
             return 1.0;
         };
         let component = match measure.ref_at(1).and_then(|id| file.get(id)) {
-            Some(component) => unit_scale(file, component, depth + 1),
+            Some(component) => unit_scale(file, component, si_name, depth + 1),
             None => 1.0,
         };
         let factor = value * component;
@@ -193,6 +194,20 @@ fn unit_scale(file: &StepFile, unit: &Entity, depth: u32) -> f64 {
 
 /// Metres per model length unit of the file (1.0 if unknown).
 pub fn length_unit_scale(file: &StepFile) -> f64 {
+    assigned_unit_scale(file, "LENGTHUNIT", "METRE")
+}
+
+/// Radians per model plane-angle unit of the file (1.0 if unknown).
+///
+/// Same rules as [`length_unit_scale`], for `PLANEANGLEUNIT` units and the SI name `RADIAN`.
+/// Revit and ArchiCAD declare degrees, which gives `0.0174532925199433`.
+pub fn plane_angle_unit_scale(file: &StepFile) -> f64 {
+    assigned_unit_scale(file, "PLANEANGLEUNIT", "RADIAN")
+}
+
+/// Base units per model unit of `unit_type` (e.g. `LENGTHUNIT`) under the file's
+/// unit assignment: the project's assignment, else the first one, else 1.0.
+fn assigned_unit_scale(file: &StepFile, unit_type: &str, si_name: &str) -> f64 {
     let assignment = file
         .iter()
         .find(|e| e.is("IFCPROJECT"))
@@ -210,8 +225,8 @@ pub fn length_unit_scale(file: &StepFile) -> f64 {
         let Some(unit) = unit_ref.as_ref_id().and_then(|id| file.get(id)) else {
             continue;
         };
-        if unit.arg(1).and_then(Value::as_enum) == Some("LENGTHUNIT") {
-            return unit_scale(file, unit, 0);
+        if unit.arg(1).and_then(Value::as_enum) == Some(unit_type) {
+            return unit_scale(file, unit, si_name, 0);
         }
     }
     1.0
@@ -314,6 +329,7 @@ struct Links {
 pub struct IfcIndex {
     schema: String,
     length_scale: f64,
+    angle_scale: f64,
     elements: Vec<ElementInfo>,
     spatial: Vec<ElementInfo>,
     fills: Vec<(EntityId, EntityId)>,
@@ -670,6 +686,7 @@ impl IfcIndex {
         IfcIndex {
             schema: file.schema().unwrap_or_default(),
             length_scale: length_unit_scale(file),
+            angle_scale: plane_angle_unit_scale(file),
             elements,
             spatial,
             fills: fills_pairs,
@@ -689,6 +706,11 @@ impl IfcIndex {
     /// Metres per model unit.
     pub fn length_scale(&self) -> f64 {
         self.length_scale
+    }
+
+    /// Radians per model plane-angle unit (1.0 if unknown).
+    pub fn angle_scale(&self) -> f64 {
+        self.angle_scale
     }
 
     /// Product elements (not spatial, not openings), in file order.

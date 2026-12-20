@@ -127,9 +127,21 @@ fn project(view: View, region: &Aabb, w: u32, h: u32, margin: f64, p: Vec3) -> (
     let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
     for i in 0..8u32 {
         let c = [
-            if i & 1 == 0 { region.min[0] } else { region.max[0] },
-            if i & 2 == 0 { region.min[1] } else { region.max[1] },
-            if i & 4 == 0 { region.min[2] } else { region.max[2] },
+            if i & 1 == 0 {
+                region.min[0]
+            } else {
+                region.max[0]
+            },
+            if i & 2 == 0 {
+                region.min[1]
+            } else {
+                region.max[1]
+            },
+            if i & 4 == 0 {
+                region.min[2]
+            } else {
+                region.max[2]
+            },
         ];
         let (pu, pv) = (dot(c, r), dot(c, u));
         min_u = min_u.min(pu);
@@ -144,7 +156,10 @@ fn project(view: View, region: &Aabb, w: u32, h: u32, margin: f64, p: Vec3) -> (
     let k = (w as f64 / (wd + 2.0 * m)).min(h as f64 / (ht + 2.0 * m));
     let (cu, cv) = ((min_u + max_u) / 2.0, (min_v + max_v) / 2.0);
     let (pu, pv) = (dot(p, r), dot(p, u));
-    ((pu - cu) * k + w as f64 / 2.0, h as f64 / 2.0 - (pv - cv) * k)
+    (
+        (pu - cu) * k + w as f64 / 2.0,
+        h as f64 / 2.0 - (pv - cv) * k,
+    )
 }
 
 /// Renders one MID box at 300x300 and checks the pixel under each listed
@@ -172,7 +187,13 @@ fn decode_png(bytes: &[u8]) -> (u32, u32, png::ColorType, png::BitDepth, Vec<u8>
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).expect("valid PNG frame");
     buf.truncate(info.buffer_size());
-    (info.width, info.height, info.color_type, info.bit_depth, buf)
+    (
+        info.width,
+        info.height,
+        info.color_type,
+        info.bit_depth,
+        buf,
+    )
 }
 
 /// Blend used by dim_others: round(0.3 * shaded + 0.7 * background).
@@ -250,7 +271,7 @@ fn image_pixel_layout_is_row_major_top_row_first() {
     // index of (x, y) is (y * width + x) * 3
     let mut img = Image::new(4, 3, [0, 0, 0]);
     img.put(2, 1, [5, 6, 7]);
-    let i = (1 * 4 + 2) * 3;
+    let i = (4 + 2) * 3;
     assert_eq!(&img.pixels[i..i + 3], &[5, 6, 7]);
 }
 
@@ -272,7 +293,10 @@ fn image_put_bottom_right_writes_last_three_bytes() {
 #[test]
 fn image_to_png_starts_with_png_signature() {
     let png_bytes = Image::new(2, 2, [0, 0, 0]).to_png();
-    assert_eq!(&png_bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(
+        &png_bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
 }
 
 #[test]
@@ -295,7 +319,15 @@ fn image_to_png_round_trips_patterned_pixels() {
     let mut img = Image::new(7, 5, [0, 0, 0]);
     for y in 0..5u32 {
         for x in 0..7u32 {
-            img.put(x, y, [(x * 37 % 256) as u8, (y * 71 % 256) as u8, ((x + y) * 13 % 256) as u8]);
+            img.put(
+                x,
+                y,
+                [
+                    (x * 37 % 256) as u8,
+                    (y * 71 % 256) as u8,
+                    ((x + y) * 13 % 256) as u8,
+                ],
+            );
         }
     }
     let (_, _, _, _, px) = decode_png(&img.to_png());
@@ -484,7 +516,10 @@ fn top_view_two_boxes_exact_screen_placement() {
     // A maps to x in [30,130], y in [130,230]; B maps to x in [230,330].
     let a = boxed([0.0; 3], [1.0; 3]);
     let b = boxed([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]);
-    let img = render(&[item(&a, RED), item(&b, BLUE)], &opts(View::Top, 360, 360, BLACK));
+    let img = render(
+        &[item(&a, RED), item(&b, BLUE)],
+        &opts(View::Top, 360, 360, BLACK),
+    );
     let top_red = shade(RED, [0.0, 0.0, 1.0]);
     let top_blue = shade(BLUE, [0.0, 0.0, 1.0]);
     assert_eq!(img.get(32, 180), top_red);
@@ -719,7 +754,10 @@ fn top_nearer_box_above_occludes_lower_box() {
     // Same footprint; B at z in [2,3] is nearer to the top camera and fully hides A.
     let a = boxed([0.0; 3], [1.0; 3]);
     let b = boxed([0.0, 0.0, 2.0], [1.0, 1.0, 3.0]);
-    let img = render(&[item(&a, RED), item(&b, BLUE)], &opts(View::Top, 120, 120, BLACK));
+    let img = render(
+        &[item(&a, RED), item(&b, BLUE)],
+        &opts(View::Top, 120, 120, BLACK),
+    );
     assert_eq!(img.get(60, 60), shade(BLUE, [0.0, 0.0, 1.0]));
     assert_eq!(count(&img, is_red), 0);
 }
@@ -739,7 +777,10 @@ fn front_nearer_box_at_minus_y_occludes() {
     // Front camera sits at -y, so B at y in [-2,-1] is nearer and fully hides A.
     let a = boxed([0.0; 3], [1.0; 3]);
     let b = boxed([0.0, -2.0, 0.0], [1.0, -1.0, 1.0]);
-    let img = render(&[item(&a, RED), item(&b, BLUE)], &opts(View::Front, 120, 120, BLACK));
+    let img = render(
+        &[item(&a, RED), item(&b, BLUE)],
+        &opts(View::Front, 120, 120, BLACK),
+    );
     assert_eq!(count(&img, is_red), 0);
     assert!(count(&img, is_blue) > 0);
 }
@@ -749,7 +790,10 @@ fn right_nearer_box_at_plus_x_occludes() {
     // Right camera sits at +x, so B at x in [2,3] is nearer and hides A.
     let a = boxed([0.0; 3], [1.0; 3]);
     let b = boxed([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]);
-    let img = render(&[item(&a, RED), item(&b, BLUE)], &opts(View::Right, 120, 120, BLACK));
+    let img = render(
+        &[item(&a, RED), item(&b, BLUE)],
+        &opts(View::Right, 120, 120, BLACK),
+    );
     assert_eq!(count(&img, is_red), 0);
     assert!(count(&img, is_blue) > 0);
 }
@@ -866,7 +910,10 @@ fn shading_is_two_sided_reversed_winding_same_image() {
         t.swap(1, 2);
     }
     let o = opts(View::Iso, 160, 140, BLACK);
-    assert_eq!(render(&[item(&a, MID)], &o), render(&[item(&flipped, MID)], &o));
+    assert_eq!(
+        render(&[item(&a, MID)], &o),
+        render(&[item(&flipped, MID)], &o)
+    );
 }
 
 #[test]
@@ -993,10 +1040,15 @@ fn edges_true_iso_adds_dark_crease_pixels() {
         .into_iter()
         .filter(|c| *c != BLACK && !faces.contains(c))
         .collect();
-    assert!(colours(&plain).iter().all(|c| *c == BLACK || faces.contains(c)));
+    assert!(colours(&plain)
+        .iter()
+        .all(|c| *c == BLACK || faces.contains(c)));
     assert!(!extra.is_empty(), "crease edges should add pixels");
     for c in extra {
-        assert!((0..3).all(|i| c[i] <= max_ch[i]), "edge colour {c:?} is not darker");
+        assert!(
+            (0..3).all(|i| c[i] <= max_ch[i]),
+            "edge colour {c:?} is not darker"
+        );
     }
 }
 
@@ -1004,7 +1056,12 @@ fn edges_true_iso_adds_dark_crease_pixels() {
 fn edges_flat_square_diagonal_is_not_drawn() {
     // Two coplanar triangles share the diagonal; it is not a crease, so pixels along it keep the fill colour.
     let square = Mesh {
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
     };
     let o = RenderOptions {
@@ -1028,7 +1085,12 @@ fn edges_flat_square_diagonal_is_not_drawn() {
 fn edges_flat_square_outline_drawn_near_outline_only() {
     // Outline edges are used by one triangle, so they are drawn. Every darkened pixel must lie near the outline.
     let square = Mesh {
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
     };
     let o = RenderOptions {
@@ -1046,10 +1108,18 @@ fn edges_flat_square_outline_drawn_near_outline_only() {
             }
             darkened += 1;
             let (cx, cy) = (px as f64 + 0.5, py as f64 + 0.5);
-            let d = [(cx - 10.0).abs(), (cx - 110.0).abs(), (cy - 10.0).abs(), (cy - 110.0).abs()]
-                .into_iter()
-                .fold(f64::INFINITY, f64::min);
-            assert!(d <= 2.0, "edge pixel ({px},{py}) is {d} px from the outline");
+            let d = [
+                (cx - 10.0).abs(),
+                (cx - 110.0).abs(),
+                (cy - 10.0).abs(),
+                (cy - 110.0).abs(),
+            ]
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= 2.0,
+                "edge pixel ({px},{py}) is {d} px from the outline"
+            );
         }
     }
     assert!(darkened > 0, "outline should be drawn");
@@ -1079,7 +1149,10 @@ fn degenerate_triangle_inside_box_does_not_change_image() {
         .extend([[0.2, 0.2, 0.2], [0.5, 0.5, 0.5], [0.8, 0.8, 0.8]]);
     with_degen.triangles.push([base, base + 1, base + 2]);
     let o = opts(View::Iso, 160, 140, BLACK);
-    assert_eq!(render(&[item(&plain, MID)], &o), render(&[item(&with_degen, MID)], &o));
+    assert_eq!(
+        render(&[item(&plain, MID)], &o),
+        render(&[item(&with_degen, MID)], &o)
+    );
 }
 
 // ---------------------------------------------------------------- color_for_type table
@@ -1094,7 +1167,11 @@ macro_rules! table_test {
 }
 
 table_test!(colour_ifc_wall, "IfcWall", [200, 200, 200]);
-table_test!(colour_ifc_wall_standard_case, "IfcWallStandardCase", [200, 200, 200]);
+table_test!(
+    colour_ifc_wall_standard_case,
+    "IfcWallStandardCase",
+    [200, 200, 200]
+);
 table_test!(colour_ifc_slab, "IfcSlab", [170, 170, 170]);
 table_test!(colour_ifc_column, "IfcColumn", [210, 180, 140]);
 table_test!(colour_ifc_beam, "IfcBeam", [205, 170, 125]);
@@ -1108,11 +1185,23 @@ table_test!(colour_ifc_duct_segment, "IfcDuctSegment", [255, 165, 0]);
 table_test!(colour_ifc_duct_fitting, "IfcDuctFitting", [255, 165, 0]);
 table_test!(colour_ifc_pipe_segment, "IfcPipeSegment", [60, 179, 113]);
 table_test!(colour_ifc_pipe_fitting, "IfcPipeFitting", [60, 179, 113]);
-table_test!(colour_ifc_cable_carrier_segment, "IfcCableCarrierSegment", [218, 112, 214]);
-table_test!(colour_ifc_furnishing_element, "IfcFurnishingElement", [222, 184, 135]);
+table_test!(
+    colour_ifc_cable_carrier_segment,
+    "IfcCableCarrierSegment",
+    [218, 112, 214]
+);
+table_test!(
+    colour_ifc_furnishing_element,
+    "IfcFurnishingElement",
+    [222, 184, 135]
+);
 table_test!(colour_ifc_furniture, "IfcFurniture", [222, 184, 135]);
 table_test!(colour_ifc_space, "IfcSpace", [173, 216, 230]);
-table_test!(colour_ifc_building_element_proxy, "IfcBuildingElementProxy", [147, 112, 219]);
+table_test!(
+    colour_ifc_building_element_proxy,
+    "IfcBuildingElementProxy",
+    [147, 112, 219]
+);
 table_test!(colour_ifc_covering, "IfcCovering", [220, 220, 200]);
 table_test!(colour_ifc_plate, "IfcPlate", [176, 196, 222]);
 table_test!(colour_ifc_member, "IfcMember", [205, 133, 63]);
@@ -1125,7 +1214,10 @@ fn fnv1a_helper_matches_published_vector() {
 
 #[test]
 fn fallback_unknown_type_uses_fnv1a_formula() {
-    assert_eq!(color_for_type("IfcSomethingElse"), fallback("IfcSomethingElse"));
+    assert_eq!(
+        color_for_type("IfcSomethingElse"),
+        fallback("IfcSomethingElse")
+    );
     assert_eq!(color_for_type("IfcSomethingElse"), [135, 97, 116]);
 }
 
@@ -1153,7 +1245,15 @@ fn fallback_trailing_space_is_not_canonical() {
 
 #[test]
 fn fallback_components_lie_in_80_to_200() {
-    for name in ["IfcFoo", "IfcBar", "IfcX", "IfcSomethingElse", "", "zzz", "IfcBuildingElementProxyType"] {
+    for name in [
+        "IfcFoo",
+        "IfcBar",
+        "IfcX",
+        "IfcSomethingElse",
+        "",
+        "zzz",
+        "IfcBuildingElementProxyType",
+    ] {
         let c = color_for_type(name);
         for v in c {
             assert!((80..=200).contains(&v), "{name}: component {v}");

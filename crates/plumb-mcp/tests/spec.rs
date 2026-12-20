@@ -447,7 +447,10 @@ fn initialize_unsupported_future_version_falls_back_to_latest() {
         &mut srv,
         &req(json!(1), "initialize", Some(init_params("2999-01-01"))),
     );
-    assert_eq!(v["result"]["protocolVersion"], json!(LATEST_PROTOCOL_VERSION));
+    assert_eq!(
+        v["result"]["protocolVersion"],
+        json!(LATEST_PROTOCOL_VERSION)
+    );
 }
 
 #[test]
@@ -554,7 +557,10 @@ fn tools_list_entries_have_exactly_name_description_input_schema() {
     let mut srv = server();
     let v = reply(&mut srv, &req(json!(3), "tools/list", None));
     let first = &v["result"]["tools"][0];
-    assert_eq!(sorted_keys(first), vec!["description", "inputSchema", "name"]);
+    assert_eq!(
+        sorted_keys(first),
+        vec!["description", "inputSchema", "name"]
+    );
     assert_eq!(first["description"], json!("Echoes its arguments"));
 }
 
@@ -652,7 +658,10 @@ fn tools_call_error_tool_yields_result_with_is_error_not_jsonrpc_error() {
         &mut srv,
         &req(json!(6), "tools/call", Some(json!({"name": "fail"}))),
     );
-    assert!(v.get("error").is_none(), "tool error must not be a JSON-RPC error");
+    assert!(
+        v.get("error").is_none(),
+        "tool error must not be a JSON-RPC error"
+    );
     assert_eq!(v["result"]["isError"], json!(true));
     assert_eq!(
         v["result"]["content"],
@@ -988,10 +997,7 @@ fn invalid_request_without_id_is_answered_not_silenced() {
 #[test]
 fn non_string_method_is_minus_32600_echoing_string_id() {
     let mut srv = server();
-    let v = reply(
-        &mut srv,
-        r#"{"jsonrpc": "2.0", "id": "abc", "method": 7}"#,
-    );
+    let v = reply(&mut srv, r#"{"jsonrpc": "2.0", "id": "abc", "method": 7}"#);
     assert_eq!(err_code(&v), -32600);
     assert_eq!(v["id"], json!("abc"));
 }
@@ -1126,7 +1132,10 @@ fn id_is_echoed_on_initialize_response() {
 #[test]
 fn id_is_echoed_on_error_response_for_invalid_request() {
     let mut srv = server();
-    let v = reply(&mut srv, r#"{"id": "bad-version", "jsonrpc": "9", "method": "ping"}"#);
+    let v = reply(
+        &mut srv,
+        r#"{"id": "bad-version", "jsonrpc": "9", "method": "ping"}"#,
+    );
     assert_eq!(v["id"], json!("bad-version"));
 }
 
@@ -1204,7 +1213,11 @@ fn serve_writes_each_response_followed_by_newline() {
     let mut srv = server();
     let input = format!("{}\n", req(json!(1), "ping", None));
     let out = run_serve(&mut srv, &input);
-    assert!(out.ends_with('\n'), "output {:?} must end with newline", out);
+    assert!(
+        out.ends_with('\n'),
+        "output {:?} must end with newline",
+        out
+    );
     assert_eq!(out.matches('\n').count(), 1);
 }
 
@@ -1229,10 +1242,7 @@ fn serve_output_lines_match_handle_message_outputs() {
 #[test]
 fn serve_continues_after_invalid_json_line() {
     let mut srv = server();
-    let input = format!(
-        "not json\n{}\n",
-        req(json!(21), "ping", None)
-    );
+    let input = format!("not json\n{}\n", req(json!(21), "ping", None));
     let out = run_serve(&mut srv, &input);
     let lines: Vec<&str> = out.split('\n').filter(|l| !l.is_empty()).collect();
     assert_eq!(lines.len(), 2);
@@ -1281,7 +1291,11 @@ fn serve_handles_tool_call_then_tool_error_in_sequence() {
     let mut srv = server();
     let input = format!(
         "{}\n{}\n",
-        req(json!(1), "tools/call", Some(json!({"name": "echo", "arguments": {"k": "v"}}))),
+        req(
+            json!(1),
+            "tools/call",
+            Some(json!({"name": "echo", "arguments": {"k": "v"}}))
+        ),
         req(json!(2), "tools/call", Some(json!({"name": "fail"})))
     );
     let out = run_serve(&mut srv, &input);

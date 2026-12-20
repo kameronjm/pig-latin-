@@ -34,7 +34,7 @@ fn build(schema: &str, data: &str) -> (StepFile, IfcIndex) {
     (file, index)
 }
 
-fn element<'a>(index: &'a IfcIndex, id: EntityId) -> &'a ElementInfo {
+fn element(index: &IfcIndex, id: EntityId) -> &ElementInfo {
     index
         .element(id)
         .unwrap_or_else(|| panic!("no element or spatial entry #{id}"))
@@ -276,7 +276,10 @@ fn canonical_names_mep_devices_controls_and_electrical() {
         ("IFCENERGYCONVERSIONDEVICE", "IfcEnergyConversionDevice"),
         ("IFCDISTRIBUTIONELEMENT", "IfcDistributionElement"),
         ("IFCDISTRIBUTIONFLOWELEMENT", "IfcDistributionFlowElement"),
-        ("IFCDISTRIBUTIONCONTROLELEMENT", "IfcDistributionControlElement"),
+        (
+            "IFCDISTRIBUTIONCONTROLELEMENT",
+            "IfcDistributionControlElement",
+        ),
         ("IFCDAMPER", "IfcDamper"),
         ("IFCFAN", "IfcFan"),
         ("IFCVALVE", "IfcValve"),
@@ -354,11 +357,26 @@ fn product_table_walls_slabs_structure_and_envelope() {
     assert_all(
         is_product_type,
         &[
-            "IFCWALL", "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE", "IFCCURTAINWALL", "IFCSLAB",
-            "IFCSLABSTANDARDCASE", "IFCSLABELEMENTEDCASE", "IFCROOF", "IFCCOLUMN",
-            "IFCCOLUMNSTANDARDCASE", "IFCBEAM", "IFCBEAMSTANDARDCASE", "IFCMEMBER",
-            "IFCMEMBERSTANDARDCASE", "IFCPLATE", "IFCPLATESTANDARDCASE", "IFCDOOR",
-            "IFCDOORSTANDARDCASE", "IFCWINDOW", "IFCWINDOWSTANDARDCASE",
+            "IFCWALL",
+            "IFCWALLSTANDARDCASE",
+            "IFCWALLELEMENTEDCASE",
+            "IFCCURTAINWALL",
+            "IFCSLAB",
+            "IFCSLABSTANDARDCASE",
+            "IFCSLABELEMENTEDCASE",
+            "IFCROOF",
+            "IFCCOLUMN",
+            "IFCCOLUMNSTANDARDCASE",
+            "IFCBEAM",
+            "IFCBEAMSTANDARDCASE",
+            "IFCMEMBER",
+            "IFCMEMBERSTANDARDCASE",
+            "IFCPLATE",
+            "IFCPLATESTANDARDCASE",
+            "IFCDOOR",
+            "IFCDOORSTANDARDCASE",
+            "IFCWINDOW",
+            "IFCWINDOWSTANDARDCASE",
         ],
         "product",
     );
@@ -369,11 +387,28 @@ fn product_table_stairs_ramps_coverings_and_foundations() {
     assert_all(
         is_product_type,
         &[
-            "IFCSTAIR", "IFCSTAIRFLIGHT", "IFCRAMP", "IFCRAMPFLIGHT", "IFCRAILING", "IFCCOVERING",
-            "IFCFOOTING", "IFCPILE", "IFCCHIMNEY", "IFCSHADINGDEVICE", "IFCBUILDINGELEMENTPROXY",
-            "IFCBUILDINGELEMENTPART", "IFCELEMENTASSEMBLY", "IFCFURNISHINGELEMENT", "IFCFURNITURE",
-            "IFCSYSTEMFURNITUREELEMENT", "IFCTRANSPORTELEMENT", "IFCDISCRETEACCESSORY",
-            "IFCFASTENER", "IFCMECHANICALFASTENER", "IFCREINFORCINGBAR", "IFCREINFORCINGMESH",
+            "IFCSTAIR",
+            "IFCSTAIRFLIGHT",
+            "IFCRAMP",
+            "IFCRAMPFLIGHT",
+            "IFCRAILING",
+            "IFCCOVERING",
+            "IFCFOOTING",
+            "IFCPILE",
+            "IFCCHIMNEY",
+            "IFCSHADINGDEVICE",
+            "IFCBUILDINGELEMENTPROXY",
+            "IFCBUILDINGELEMENTPART",
+            "IFCELEMENTASSEMBLY",
+            "IFCFURNISHINGELEMENT",
+            "IFCFURNITURE",
+            "IFCSYSTEMFURNITUREELEMENT",
+            "IFCTRANSPORTELEMENT",
+            "IFCDISCRETEACCESSORY",
+            "IFCFASTENER",
+            "IFCMECHANICALFASTENER",
+            "IFCREINFORCINGBAR",
+            "IFCREINFORCINGMESH",
             "IFCTENDON",
         ],
         "product",
@@ -385,14 +420,36 @@ fn product_table_distribution_flow_and_duct_pipe_cable_families() {
     assert_all(
         is_product_type,
         &[
-            "IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONFLOWELEMENT", "IFCDISTRIBUTIONCONTROLELEMENT",
-            "IFCFLOWSEGMENT", "IFCFLOWFITTING", "IFCFLOWTERMINAL", "IFCFLOWCONTROLLER",
-            "IFCFLOWMOVINGDEVICE", "IFCFLOWSTORAGEDEVICE", "IFCFLOWTREATMENTDEVICE",
-            "IFCENERGYCONVERSIONDEVICE", "IFCDUCTSEGMENT", "IFCDUCTFITTING", "IFCDUCTSILENCER",
-            "IFCAIRTERMINAL", "IFCAIRTERMINALBOX", "IFCDAMPER", "IFCFAN", "IFCPIPESEGMENT",
-            "IFCPIPEFITTING", "IFCVALVE", "IFCPUMP", "IFCTANK", "IFCSANITARYTERMINAL",
-            "IFCWASTETERMINAL", "IFCFIRESUPPRESSIONTERMINAL", "IFCCABLECARRIERSEGMENT",
-            "IFCCABLECARRIERFITTING", "IFCCABLESEGMENT", "IFCCABLEFITTING",
+            "IFCDISTRIBUTIONELEMENT",
+            "IFCDISTRIBUTIONFLOWELEMENT",
+            "IFCDISTRIBUTIONCONTROLELEMENT",
+            "IFCFLOWSEGMENT",
+            "IFCFLOWFITTING",
+            "IFCFLOWTERMINAL",
+            "IFCFLOWCONTROLLER",
+            "IFCFLOWMOVINGDEVICE",
+            "IFCFLOWSTORAGEDEVICE",
+            "IFCFLOWTREATMENTDEVICE",
+            "IFCENERGYCONVERSIONDEVICE",
+            "IFCDUCTSEGMENT",
+            "IFCDUCTFITTING",
+            "IFCDUCTSILENCER",
+            "IFCAIRTERMINAL",
+            "IFCAIRTERMINALBOX",
+            "IFCDAMPER",
+            "IFCFAN",
+            "IFCPIPESEGMENT",
+            "IFCPIPEFITTING",
+            "IFCVALVE",
+            "IFCPUMP",
+            "IFCTANK",
+            "IFCSANITARYTERMINAL",
+            "IFCWASTETERMINAL",
+            "IFCFIRESUPPRESSIONTERMINAL",
+            "IFCCABLECARRIERSEGMENT",
+            "IFCCABLECARRIERFITTING",
+            "IFCCABLESEGMENT",
+            "IFCCABLEFITTING",
         ],
         "product",
     );
@@ -403,11 +460,28 @@ fn product_table_electrical_hvac_generic_and_annotation() {
     assert_all(
         is_product_type,
         &[
-            "IFCLIGHTFIXTURE", "IFCLAMP", "IFCOUTLET", "IFCSWITCHINGDEVICE", "IFCELECTRICAPPLIANCE",
-            "IFCSENSOR", "IFCALARM", "IFCCONTROLLER", "IFCACTUATOR", "IFCUNITARYEQUIPMENT",
-            "IFCBOILER", "IFCCHILLER", "IFCCOIL", "IFCHEATEXCHANGER", "IFCSPACEHEATER",
-            "IFCELEMENTCOMPONENT", "IFCGEOGRAPHICELEMENT", "IFCCIVILELEMENT", "IFCVIRTUALELEMENT",
-            "IFCANNOTATION", "IFCGRID", "IFCPROXY",
+            "IFCLIGHTFIXTURE",
+            "IFCLAMP",
+            "IFCOUTLET",
+            "IFCSWITCHINGDEVICE",
+            "IFCELECTRICAPPLIANCE",
+            "IFCSENSOR",
+            "IFCALARM",
+            "IFCCONTROLLER",
+            "IFCACTUATOR",
+            "IFCUNITARYEQUIPMENT",
+            "IFCBOILER",
+            "IFCCHILLER",
+            "IFCCOIL",
+            "IFCHEATEXCHANGER",
+            "IFCSPACEHEATER",
+            "IFCELEMENTCOMPONENT",
+            "IFCGEOGRAPHICELEMENT",
+            "IFCCIVILELEMENT",
+            "IFCVIRTUALELEMENT",
+            "IFCANNOTATION",
+            "IFCGRID",
+            "IFCPROXY",
         ],
         "product",
     );
@@ -418,8 +492,14 @@ fn non_product_types_are_rejected() {
     assert_none(
         is_product_type,
         &[
-            "IFCPROJECT", "IFCPROPERTYSET", "IFCRELAGGREGATES", "IFCCARTESIANPOINT", "IFCWALLTYPE",
-            "IFCOWNERHISTORY", "IFCEXTRUDEDAREASOLID", "IFCUNITASSIGNMENT",
+            "IFCPROJECT",
+            "IFCPROPERTYSET",
+            "IFCRELAGGREGATES",
+            "IFCCARTESIANPOINT",
+            "IFCWALLTYPE",
+            "IFCOWNERHISTORY",
+            "IFCEXTRUDEDAREASOLID",
+            "IFCUNITASSIGNMENT",
         ],
         "non-product",
     );
@@ -428,9 +508,21 @@ fn non_product_types_are_rejected() {
 #[test]
 fn spatial_table_is_recognised_and_each_spatial_type_is_a_product() {
     let names = [
-        "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY", "IFCSPACE", "IFCEXTERNALSPATIALELEMENT",
-        "IFCSPATIALZONE", "IFCFACILITY", "IFCFACILITYPART", "IFCBRIDGE", "IFCBRIDGEPART", "IFCROAD",
-        "IFCROADPART", "IFCRAILWAY", "IFCRAILWAYPART", "IFCMARINEFACILITY",
+        "IFCSITE",
+        "IFCBUILDING",
+        "IFCBUILDINGSTOREY",
+        "IFCSPACE",
+        "IFCEXTERNALSPATIALELEMENT",
+        "IFCSPATIALZONE",
+        "IFCFACILITY",
+        "IFCFACILITYPART",
+        "IFCBRIDGE",
+        "IFCBRIDGEPART",
+        "IFCROAD",
+        "IFCROADPART",
+        "IFCRAILWAY",
+        "IFCRAILWAYPART",
+        "IFCMARINEFACILITY",
     ];
     assert_all(is_spatial_type, &names, "spatial");
     assert_all(is_product_type, &names, "product");
@@ -441,8 +533,13 @@ fn spatial_predicate_rejects_elements_openings_and_projects() {
     assert_none(
         is_spatial_type,
         &[
-            "IFCWALL", "IFCDOOR", "IFCBUILDINGELEMENTPROXY", "IFCFURNITURE", "IFCOPENINGELEMENT",
-            "IFCPROJECT", "IFCPROPERTYSET",
+            "IFCWALL",
+            "IFCDOOR",
+            "IFCBUILDINGELEMENTPROXY",
+            "IFCFURNITURE",
+            "IFCOPENINGELEMENT",
+            "IFCPROJECT",
+            "IFCPROPERTYSET",
         ],
         "spatial",
     );
@@ -450,7 +547,11 @@ fn spatial_predicate_rejects_elements_openings_and_projects() {
 
 #[test]
 fn opening_table_is_recognised_and_is_a_product_but_not_spatial() {
-    let names = ["IFCOPENINGELEMENT", "IFCOPENINGSTANDARDCASE", "IFCVOIDINGFEATURE"];
+    let names = [
+        "IFCOPENINGELEMENT",
+        "IFCOPENINGSTANDARDCASE",
+        "IFCVOIDINGFEATURE",
+    ];
     assert_all(is_opening_type, &names, "opening");
     assert_all(is_product_type, &names, "product");
     assert_none(is_spatial_type, &names, "spatial");
@@ -509,11 +610,24 @@ fn type_matches_standard_case_groups_for_slab_beam_column_member_plate_door_wind
 #[test]
 fn type_matches_furnishing_and_flow_groups() {
     assert!(type_matches("IFCFURNISHINGELEMENT", "IFCFURNITURE"));
-    assert!(type_matches("IFCFURNISHINGELEMENT", "IFCSYSTEMFURNITUREELEMENT"));
-    for member in ["IFCDUCTSEGMENT", "IFCPIPESEGMENT", "IFCCABLECARRIERSEGMENT", "IFCCABLESEGMENT"] {
+    assert!(type_matches(
+        "IFCFURNISHINGELEMENT",
+        "IFCSYSTEMFURNITUREELEMENT"
+    ));
+    for member in [
+        "IFCDUCTSEGMENT",
+        "IFCPIPESEGMENT",
+        "IFCCABLECARRIERSEGMENT",
+        "IFCCABLESEGMENT",
+    ] {
         assert!(type_matches("IFCFLOWSEGMENT", member), "segment {member}");
     }
-    for member in ["IFCDUCTFITTING", "IFCPIPEFITTING", "IFCCABLECARRIERFITTING", "IFCCABLEFITTING"] {
+    for member in [
+        "IFCDUCTFITTING",
+        "IFCPIPEFITTING",
+        "IFCCABLECARRIERFITTING",
+        "IFCCABLEFITTING",
+    ] {
         assert!(type_matches("IFCFLOWFITTING", member), "fitting {member}");
     }
     assert!(!type_matches("IFCFLOWSEGMENT", "IFCDUCTFITTING"));
@@ -523,8 +637,14 @@ fn type_matches_furnishing_and_flow_groups() {
 #[test]
 fn type_matches_flow_terminal_group_members() {
     for member in [
-        "IFCAIRTERMINAL", "IFCSANITARYTERMINAL", "IFCWASTETERMINAL", "IFCFIRESUPPRESSIONTERMINAL",
-        "IFCLIGHTFIXTURE", "IFCLAMP", "IFCOUTLET", "IFCELECTRICAPPLIANCE",
+        "IFCAIRTERMINAL",
+        "IFCSANITARYTERMINAL",
+        "IFCWASTETERMINAL",
+        "IFCFIRESUPPRESSIONTERMINAL",
+        "IFCLIGHTFIXTURE",
+        "IFCLAMP",
+        "IFCOUTLET",
+        "IFCELECTRICAPPLIANCE",
     ] {
         assert!(type_matches("IFCFLOWTERMINAL", member), "terminal {member}");
     }
@@ -535,14 +655,36 @@ fn type_matches_flow_terminal_group_members() {
 #[test]
 fn type_matches_distribution_element_group_and_its_members() {
     for member in [
-        "IFCDISTRIBUTIONFLOWELEMENT", "IFCDISTRIBUTIONCONTROLELEMENT", "IFCFLOWCONTROLLER",
-        "IFCFLOWMOVINGDEVICE", "IFCFLOWSTORAGEDEVICE", "IFCFLOWTREATMENTDEVICE",
-        "IFCENERGYCONVERSIONDEVICE", "IFCDUCTSILENCER", "IFCAIRTERMINALBOX", "IFCDAMPER", "IFCFAN",
-        "IFCVALVE", "IFCPUMP", "IFCTANK", "IFCSWITCHINGDEVICE", "IFCSENSOR", "IFCALARM",
-        "IFCCONTROLLER", "IFCACTUATOR", "IFCUNITARYEQUIPMENT", "IFCBOILER", "IFCCHILLER", "IFCCOIL",
-        "IFCHEATEXCHANGER", "IFCSPACEHEATER",
+        "IFCDISTRIBUTIONFLOWELEMENT",
+        "IFCDISTRIBUTIONCONTROLELEMENT",
+        "IFCFLOWCONTROLLER",
+        "IFCFLOWMOVINGDEVICE",
+        "IFCFLOWSTORAGEDEVICE",
+        "IFCFLOWTREATMENTDEVICE",
+        "IFCENERGYCONVERSIONDEVICE",
+        "IFCDUCTSILENCER",
+        "IFCAIRTERMINALBOX",
+        "IFCDAMPER",
+        "IFCFAN",
+        "IFCVALVE",
+        "IFCPUMP",
+        "IFCTANK",
+        "IFCSWITCHINGDEVICE",
+        "IFCSENSOR",
+        "IFCALARM",
+        "IFCCONTROLLER",
+        "IFCACTUATOR",
+        "IFCUNITARYEQUIPMENT",
+        "IFCBOILER",
+        "IFCCHILLER",
+        "IFCCOIL",
+        "IFCHEATEXCHANGER",
+        "IFCSPACEHEATER",
     ] {
-        assert!(type_matches("IFCDISTRIBUTIONELEMENT", member), "distribution {member}");
+        assert!(
+            type_matches("IFCDISTRIBUTIONELEMENT", member),
+            "distribution {member}"
+        );
     }
     assert!(!type_matches("IFCDISTRIBUTIONELEMENT", "IFCWALL"));
     assert!(!type_matches("IFCDISTRIBUTIONELEMENT", "IFCSPACE"));
@@ -556,18 +698,36 @@ fn type_matches_distribution_element_includes_flow_group_names_and_their_members
     assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCFLOWTERMINAL"));
     assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCDUCTSEGMENT"));
     assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCAIRTERMINAL"));
-    assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONFLOWELEMENT"));
+    assert!(type_matches(
+        "IFCDISTRIBUTIONELEMENT",
+        "IFCDISTRIBUTIONFLOWELEMENT"
+    ));
 }
 
 #[test]
 fn type_matches_building_element_group() {
     for member in [
-        "IFCWALLSTANDARDCASE", "IFCDOORSTANDARDCASE", "IFCSLABSTANDARDCASE", "IFCSTAIR",
-        "IFCSTAIRFLIGHT", "IFCRAMP", "IFCRAMPFLIGHT", "IFCRAILING", "IFCCOVERING", "IFCCURTAINWALL",
-        "IFCFOOTING", "IFCPILE", "IFCCHIMNEY", "IFCSHADINGDEVICE", "IFCBUILDINGELEMENTPROXY",
+        "IFCWALLSTANDARDCASE",
+        "IFCDOORSTANDARDCASE",
+        "IFCSLABSTANDARDCASE",
+        "IFCSTAIR",
+        "IFCSTAIRFLIGHT",
+        "IFCRAMP",
+        "IFCRAMPFLIGHT",
+        "IFCRAILING",
+        "IFCCOVERING",
+        "IFCCURTAINWALL",
+        "IFCFOOTING",
+        "IFCPILE",
+        "IFCCHIMNEY",
+        "IFCSHADINGDEVICE",
+        "IFCBUILDINGELEMENTPROXY",
         "IFCROOF",
     ] {
-        assert!(type_matches("IFCBUILDINGELEMENT", member), "building element {member}");
+        assert!(
+            type_matches("IFCBUILDINGELEMENT", member),
+            "building element {member}"
+        );
     }
     assert!(!type_matches("IFCBUILDINGELEMENT", "IFCFURNITURE"));
     assert!(!type_matches("IFCBUILDINGELEMENT", "IFCDUCTSEGMENT"));
@@ -576,11 +736,27 @@ fn type_matches_building_element_group() {
 
 #[test]
 fn type_matches_element_rule_is_product_non_spatial_minus_three_exceptions() {
-    for member in ["IFCWALL", "IFCWALLSTANDARDCASE", "IFCFURNITURE", "IFCDUCTSEGMENT", "IFCBUILDINGELEMENTPROXY", "IFCDOOR"] {
+    for member in [
+        "IFCWALL",
+        "IFCWALLSTANDARDCASE",
+        "IFCFURNITURE",
+        "IFCDUCTSEGMENT",
+        "IFCBUILDINGELEMENTPROXY",
+        "IFCDOOR",
+    ] {
         assert!(type_matches("IFCELEMENT", member), "element {member}");
     }
-    for non_member in ["IFCSPACE", "IFCBUILDINGSTOREY", "IFCSITE", "IFCPROJECT", "IFCWALLTYPE"] {
-        assert!(!type_matches("IFCELEMENT", non_member), "not element {non_member}");
+    for non_member in [
+        "IFCSPACE",
+        "IFCBUILDINGSTOREY",
+        "IFCSITE",
+        "IFCPROJECT",
+        "IFCWALLTYPE",
+    ] {
+        assert!(
+            !type_matches("IFCELEMENT", non_member),
+            "not element {non_member}"
+        );
     }
     // Exceptions named by the contract.
     for excluded in ["IFCANNOTATION", "IFCGRID", "IFCPROXY"] {
@@ -590,7 +766,14 @@ fn type_matches_element_rule_is_product_non_spatial_minus_three_exceptions() {
 
 #[test]
 fn type_matches_product_rule_covers_spatial_opening_and_annotation() {
-    for member in ["IFCWALL", "IFCSPACE", "IFCANNOTATION", "IFCGRID", "IFCPROXY", "IFCOPENINGELEMENT"] {
+    for member in [
+        "IFCWALL",
+        "IFCSPACE",
+        "IFCANNOTATION",
+        "IFCGRID",
+        "IFCPROXY",
+        "IFCOPENINGELEMENT",
+    ] {
         assert!(type_matches("IFCPRODUCT", member), "product {member}");
     }
     assert!(!type_matches("IFCPRODUCT", "IFCPROJECT"));
@@ -630,25 +813,50 @@ fn unit_si_metre_without_prefix_is_one() {
 #[test]
 fn unit_millimetres_and_centimetres_ifc4_and_ifc2x3() {
     for schema in ["IFC4", "IFC2X3"] {
-        let mm = scale_of(schema, "#10=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);", "(#10)");
+        let mm = scale_of(
+            schema,
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+            "(#10)",
+        );
         assert_close(mm, 0.001);
-        let cm = scale_of(schema, "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);", "(#10)");
+        let cm = scale_of(
+            schema,
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);",
+            "(#10)",
+        );
         assert_close(cm, 0.01);
     }
 }
 
 #[test]
 fn unit_kilometre_is_one_thousand_metres() {
-    let s = scale_of("IFC4", "#10=IFCSIUNIT(*,.LENGTHUNIT.,.KILO.,.METRE.);", "(#10)");
+    let s = scale_of(
+        "IFC4",
+        "#10=IFCSIUNIT(*,.LENGTHUNIT.,.KILO.,.METRE.);",
+        "(#10)",
+    );
     assert_close(s, 1000.0);
 }
 
 #[test]
 fn unit_all_si_prefixes_match_the_table() {
     let table = [
-        ("EXA", 1e18), ("PETA", 1e15), ("TERA", 1e12), ("GIGA", 1e9), ("MEGA", 1e6), ("KILO", 1e3),
-        ("HECTO", 1e2), ("DECA", 1e1), ("DECI", 1e-1), ("CENTI", 1e-2), ("MILLI", 1e-3),
-        ("MICRO", 1e-6), ("NANO", 1e-9), ("PICO", 1e-12), ("FEMTO", 1e-15), ("ATTO", 1e-18),
+        ("EXA", 1e18),
+        ("PETA", 1e15),
+        ("TERA", 1e12),
+        ("GIGA", 1e9),
+        ("MEGA", 1e6),
+        ("KILO", 1e3),
+        ("HECTO", 1e2),
+        ("DECA", 1e1),
+        ("DECI", 1e-1),
+        ("CENTI", 1e-2),
+        ("MILLI", 1e-3),
+        ("MICRO", 1e-6),
+        ("NANO", 1e-9),
+        ("PICO", 1e-12),
+        ("FEMTO", 1e-15),
+        ("ATTO", 1e-18),
     ];
     for (prefix, want) in table {
         let defs = format!("#10=IFCSIUNIT(*,.LENGTHUNIT.,.{prefix}.,.METRE.);");
@@ -774,7 +982,11 @@ fn global_id_new_is_22_alphabet_characters_with_leading_digit_0_to_3() {
         let g = new_global_id(seed);
         assert_eq!(g.len(), 22, "{g}");
         assert!(matches!(g.as_bytes()[0], b'0'..=b'3'), "{g}");
-        assert!(g.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$'), "{g}");
+        assert!(
+            g.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$'),
+            "{g}"
+        );
     }
 }
 
@@ -813,12 +1025,19 @@ fn global_id_encodes_small_values_in_the_last_characters() {
 #[test]
 fn global_id_round_trips_zero_max_and_pseudo_random_values() {
     assert_eq!(global_id_to_u128(&u128_to_global_id(0)), Some(0));
-    assert_eq!(global_id_to_u128(&u128_to_global_id(u128::MAX)), Some(u128::MAX));
+    assert_eq!(
+        global_id_to_u128(&u128_to_global_id(u128::MAX)),
+        Some(u128::MAX)
+    );
     let mut state = 0x1234_5678u64;
     for _ in 0..2_000 {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let hi = state as u128;
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let v = (hi << 64) | state as u128;
         let s = u128_to_global_id(v);
         assert_eq!(s.len(), 22);
@@ -833,7 +1052,10 @@ fn global_id_decode_rejects_wrong_length_bad_characters_and_first_digit_above_3(
     assert_eq!(global_id_to_u128(&format!("{g}0")), None);
     assert_eq!(global_id_to_u128(""), None);
     assert_eq!(global_id_to_u128(&format!("!{}", &g[1..])), None);
-    assert_eq!(global_id_to_u128(&format!("{} {}", &g[..10], &g[11..])), None);
+    assert_eq!(
+        global_id_to_u128(&format!("{} {}", &g[..10], &g[11..])),
+        None
+    );
     for bad in ['4', '9', 'A', 'Z', '_', '$'] {
         let s = format!("{bad}{}", &g[1..]);
         assert_eq!(global_id_to_u128(&s), None, "{s}");
@@ -949,7 +1171,14 @@ fn short_attribute_list_is_tolerated_and_optional_fields_are_none() {
     let wall = element(&index, 10);
     assert_eq!(wall.global_id, "GW");
     assert_eq!(wall.ifc_type, "IfcWall");
-    assert_eq!((wall.name.clone(), wall.object_type.clone(), wall.tag.clone()), (None, None, None));
+    assert_eq!(
+        (
+            wall.name.clone(),
+            wall.object_type.clone(),
+            wall.tag.clone()
+        ),
+        (None, None, None)
+    );
 }
 
 #[test]
@@ -1098,7 +1327,11 @@ fn container_door_filling_an_opening_takes_the_host_wall_container() {
                 #32=IFCRELFILLSELEMENT('F1',$,$,$,#21,#22);";
     let (file, index) = build("IFC4", data);
     let door = element(&index, 22);
-    assert_eq!(door.container, Some(10), "door takes the wall's container, not the wall");
+    assert_eq!(
+        door.container,
+        Some(10),
+        "door takes the wall's container, not the wall"
+    );
     assert_eq!(door.storey, Some(10));
     assert_eq!(index.fills_pairs(), &[(22, 20)]);
     assert!(file.contains(21));
@@ -1158,16 +1391,32 @@ fn container_unrelated_element_has_no_container_and_no_storey() {
 #[test]
 fn container_of_spatial_entries_is_the_aggregate_parent() {
     let (_, index) = office();
-    assert_eq!(element(&index, 12).container, Some(11), "storey under building");
-    assert_eq!(element(&index, 11).container, Some(10), "building under site");
+    assert_eq!(
+        element(&index, 12).container,
+        Some(11),
+        "storey under building"
+    );
+    assert_eq!(
+        element(&index, 11).container,
+        Some(10),
+        "building under site"
+    );
     assert_eq!(element(&index, 10).container, None, "site has no parent");
-    assert_eq!(element(&index, 14).container, Some(12), "space under storey");
+    assert_eq!(
+        element(&index, 14).container,
+        Some(12),
+        "space under storey"
+    );
 }
 
 #[test]
 fn storey_of_spatial_entries_follows_the_chain_to_the_storey() {
     let (_, index) = office();
-    assert_eq!(element(&index, 12).storey, Some(12), "a storey is its own storey");
+    assert_eq!(
+        element(&index, 12).storey,
+        Some(12),
+        "a storey is its own storey"
+    );
     assert_eq!(element(&index, 14).storey, Some(12), "space under storey");
     assert_eq!(element(&index, 11).storey, None, "building above storeys");
     assert_eq!(element(&index, 10).storey, None, "site");
@@ -1211,7 +1460,11 @@ fn cycle_in_spatial_aggregates_terminates_and_storey_is_none() {
     let index = build_bounded(ifc("IFC4", data));
     assert_eq!(spatial_ids(&index), vec![10, 11]);
     assert_eq!(element(&index, 20).container, Some(10));
-    assert_eq!(element(&index, 20).storey, None, "no storey exists in the cycle");
+    assert_eq!(
+        element(&index, 20).storey,
+        None,
+        "no storey exists in the cycle"
+    );
     assert_eq!(element(&index, 10).container, Some(11));
     assert_eq!(element(&index, 11).container, Some(10));
 }
@@ -1326,7 +1579,9 @@ fn counts_by_type_counts_only_elements_not_spatial_or_openings() {
     let total: usize = counts.iter().map(|(_, n)| n).sum();
     assert_eq!(total, index.elements().len());
     assert_eq!(total, 5);
-    assert!(counts.iter().all(|(name, _)| name != "IfcSpace" && name != "IfcBuildingStorey"));
+    assert!(counts
+        .iter()
+        .all(|(name, _)| name != "IfcSpace" && name != "IfcBuildingStorey"));
     // IfcWall and IfcWallStandardCase are different canonical types.
     assert!(counts.contains(&("IfcWall".to_string(), 1)));
     assert!(counts.contains(&("IfcWallStandardCase".to_string(), 1)));
@@ -1380,9 +1635,21 @@ fn property_sets_occurrence_come_before_type_sets_regardless_of_file_order() {
     let (file, index) = build("IFC4", data);
     let sets = index.property_sets(&file, 10);
     assert_eq!(sets.len(), 2);
-    assert_eq!((sets[0].name.as_str(), sets[0].from_type), ("Pset_Occ", false));
-    assert_eq!((sets[1].name.as_str(), sets[1].from_type), ("Pset_Type", true));
-    assert_eq!(sets[1].properties, vec![("FireRating".to_string(), PropValue::Text("60MIN".to_string()))]);
+    assert_eq!(
+        (sets[0].name.as_str(), sets[0].from_type),
+        ("Pset_Occ", false)
+    );
+    assert_eq!(
+        (sets[1].name.as_str(), sets[1].from_type),
+        ("Pset_Type", true)
+    );
+    assert_eq!(
+        sets[1].properties,
+        vec![(
+            "FireRating".to_string(),
+            PropValue::Text("60MIN".to_string())
+        )]
+    );
 }
 
 #[test]
@@ -1402,8 +1669,14 @@ fn property_sets_from_type_object_only_are_flagged_from_type() {
 #[test]
 fn property_sets_do_not_leak_to_unrelated_objects() {
     let (file, index) = build("IFC4", VALUES);
-    assert!(index.property_sets(&file, 12).is_empty(), "wall C has no sets");
-    assert!(index.property_sets(&file, 999).is_empty(), "unknown id has no sets");
+    assert!(
+        index.property_sets(&file, 12).is_empty(),
+        "wall C has no sets"
+    );
+    assert!(
+        index.property_sets(&file, 999).is_empty(),
+        "unknown id has no sets"
+    );
 }
 
 #[test]
@@ -1421,10 +1694,16 @@ fn property_set_without_name_gets_empty_string_name() {
 fn quantity_set_reports_each_quantity_as_a_real() {
     let (file, index) = office();
     let sets = index.property_sets(&file, 20);
-    let quantities = sets.iter().find(|s| s.name == "Qto_WallBaseQuantities").expect("quantity set");
+    let quantities = sets
+        .iter()
+        .find(|s| s.name == "Qto_WallBaseQuantities")
+        .expect("quantity set");
     assert_eq!(quantities.id, 47);
     assert!(!quantities.from_type);
-    assert_eq!(quantities.properties, vec![("Length".to_string(), PropValue::Real(4.5))]);
+    assert_eq!(
+        quantities.properties,
+        vec![("Length".to_string(), PropValue::Real(4.5))]
+    );
 }
 
 #[test]
@@ -1513,7 +1792,10 @@ fn single_value_typed_and_untyped_bool_int_real_text_and_null() {
             ("TypedReal".to_string(), PropValue::Real(2.5)),
             ("UntypedExpReal".to_string(), PropValue::Real(0.0015)),
             ("TypedText".to_string(), PropValue::Text("abc".to_string())),
-            ("UntypedText".to_string(), PropValue::Text("xyz".to_string())),
+            (
+                "UntypedText".to_string(),
+                PropValue::Text("xyz".to_string())
+            ),
             ("NoValue".to_string(), PropValue::Null),
             ("Undefined".to_string(), PropValue::Null),
         ]
@@ -1531,8 +1813,14 @@ fn single_value_other_enum_is_text_and_text_quotes_are_decoded() {
     assert_eq!(
         index.property_sets(&file, 10)[0].properties,
         vec![
-            ("Kind".to_string(), PropValue::Text("LOADBEARING".to_string())),
-            ("Owner".to_string(), PropValue::Text("It's mine".to_string())),
+            (
+                "Kind".to_string(),
+                PropValue::Text("LOADBEARING".to_string())
+            ),
+            (
+                "Owner".to_string(),
+                PropValue::Text("It's mine".to_string())
+            ),
         ]
     );
 }
@@ -1588,7 +1876,10 @@ fn property_sets_keep_property_order_from_the_list() {
 #[test]
 fn search_default_query_returns_every_element_and_spatial_entry_by_id() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &Query::default()), vec![10, 11, 12, 13, 14, 20, 21, 22, 23, 24]);
+    assert_eq!(
+        hits(&file, &index, &Query::default()),
+        vec![10, 11, 12, 13, 14, 20, 21, 22, 23, 24]
+    );
 }
 
 #[test]
@@ -1604,32 +1895,80 @@ fn search_results_are_ordered_by_id_not_by_file_order() {
 #[test]
 fn search_type_filter_uses_type_matches_groups_and_exact_names() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &types(&["IFCWALL"])), vec![20, 21], "group includes standard case");
-    assert_eq!(hits(&file, &index, &types(&["IFCWALLSTANDARDCASE"])), vec![20]);
-    assert_eq!(hits(&file, &index, &types(&["IFCDOOR"])), vec![22], "door group includes standard case");
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCWALL"])),
+        vec![20, 21],
+        "group includes standard case"
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCWALLSTANDARDCASE"])),
+        vec![20]
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCDOOR"])),
+        vec![22],
+        "door group includes standard case"
+    );
     assert_eq!(hits(&file, &index, &types(&["IFCSPACE"])), vec![14]);
-    assert_eq!(hits(&file, &index, &types(&["IFCBUILDINGSTOREY"])), vec![12, 13]);
-    assert_eq!(hits(&file, &index, &types(&["IFCELEMENT"])), vec![20, 21, 22, 23, 24]);
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCBUILDINGSTOREY"])),
+        vec![12, 13]
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCELEMENT"])),
+        vec![20, 21, 22, 23, 24]
+    );
 }
 
 #[test]
 fn search_type_filter_multiple_names_and_spatial_groups() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &types(&["IFCSLAB", "IFCWINDOW"])), vec![23, 24]);
-    assert_eq!(hits(&file, &index, &types(&["IFCWALL", "IFCDOOR"])), vec![20, 21, 22]);
-    assert_eq!(hits(&file, &index, &types(&["IFCSPATIALELEMENT"])), vec![10, 11, 12, 13, 14]);
-    assert_eq!(hits(&file, &index, &types(&["IFCPRODUCT"])), vec![10, 11, 12, 13, 14, 20, 21, 22, 23, 24]);
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCSLAB", "IFCWINDOW"])),
+        vec![23, 24]
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCWALL", "IFCDOOR"])),
+        vec![20, 21, 22]
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCSPATIALELEMENT"])),
+        vec![10, 11, 12, 13, 14]
+    );
+    assert_eq!(
+        hits(&file, &index, &types(&["IFCPRODUCT"])),
+        vec![10, 11, 12, 13, 14, 20, 21, 22, 23, 24]
+    );
     assert!(hits(&file, &index, &types(&["IFCPROJECT"])).is_empty());
 }
 
 #[test]
 fn search_name_is_case_insensitive_substring() {
     let (file, index) = office();
-    let by = |name: &str| Query { name: Some(name.to_string()), ..Default::default() };
-    assert_eq!(hits(&file, &index, &by("WALL")), vec![20], "Exterior Wall only");
-    assert_eq!(hits(&file, &index, &by("ior par")), vec![21], "Interior partition");
-    assert_eq!(hits(&file, &index, &by("level")), vec![12, 13], "storeys are searchable");
-    assert_eq!(hits(&file, &index, &by("office")), vec![14], "spatial space");
+    let by = |name: &str| Query {
+        name: Some(name.to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        hits(&file, &index, &by("WALL")),
+        vec![20],
+        "Exterior Wall only"
+    );
+    assert_eq!(
+        hits(&file, &index, &by("ior par")),
+        vec![21],
+        "Interior partition"
+    );
+    assert_eq!(
+        hits(&file, &index, &by("level")),
+        vec![12, 13],
+        "storeys are searchable"
+    );
+    assert_eq!(
+        hits(&file, &index, &by("office")),
+        vec![14],
+        "spatial space"
+    );
     assert!(hits(&file, &index, &by("zzz")).is_empty());
 }
 
@@ -1637,7 +1976,10 @@ fn search_name_is_case_insensitive_substring() {
 fn search_name_never_matches_an_entry_without_a_name() {
     let (file, index) = office();
     // Slab 23 has no name; "slab" is only its type, not its name.
-    let query = Query { name: Some("slab".to_string()), ..Default::default() };
+    let query = Query {
+        name: Some("slab".to_string()),
+        ..Default::default()
+    };
     assert!(hits(&file, &index, &query).is_empty());
 }
 
@@ -1656,9 +1998,15 @@ fn search_global_ids_match_exactly_and_unknown_ids_match_nothing() {
 #[test]
 fn search_storey_filter_matches_the_storey_name_and_includes_the_storey_itself() {
     let (file, index) = office();
-    let by = |s: &str| Query { storey: Some(s.to_string()), ..Default::default() };
+    let by = |s: &str| Query {
+        storey: Some(s.to_string()),
+        ..Default::default()
+    };
     // Storey 12 is its own storey; space 14 and the elements in storey 12 follow.
-    assert_eq!(hits(&file, &index, &by("level 1")), vec![12, 14, 20, 22, 23]);
+    assert_eq!(
+        hits(&file, &index, &by("level 1")),
+        vec![12, 14, 20, 22, 23]
+    );
     assert_eq!(hits(&file, &index, &by("LEVEL 2")), vec![13, 21, 24]);
     // Site and building have no storey, so they never match a storey filter.
     assert!(!hits(&file, &index, &by("main")).contains(&11));
@@ -1668,32 +2016,70 @@ fn search_storey_filter_matches_the_storey_name_and_includes_the_storey_itself()
 fn search_storey_filter_uses_the_name_not_the_long_name() {
     let (file, index) = office();
     // Storey 12 has LongName 'Ground floor' but name 'Level 1'.
-    let query = Query { storey: Some("ground".to_string()), ..Default::default() };
+    let query = Query {
+        storey: Some("ground".to_string()),
+        ..Default::default()
+    };
     assert!(hits(&file, &index, &query).is_empty());
 }
 
 #[test]
 fn search_property_by_name_alone_and_with_a_value() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &prop_query(None, "FireRating", None)), vec![20, 22]);
-    assert_eq!(hits(&file, &index, &prop_query(None, "FireRating", Some("2hr"))), vec![20], "text is case-insensitive");
-    assert_eq!(hits(&file, &index, &prop_query(None, "FireRating", Some("2H"))), Vec::<EntityId>::new(), "equality, not substring");
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "FireRating", None)),
+        vec![20, 22]
+    );
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "FireRating", Some("2hr"))),
+        vec![20],
+        "text is case-insensitive"
+    );
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "FireRating", Some("2H"))),
+        Vec::<EntityId>::new(),
+        "equality, not substring"
+    );
     assert!(hits(&file, &index, &prop_query(None, "Missing", None)).is_empty());
 }
 
 #[test]
 fn search_property_pset_filter_narrows_to_the_named_set() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &prop_query(Some("Pset_DoorCommon"), "fireRATING", Some("30MIN"))), vec![22]);
-    assert!(hits(&file, &index, &prop_query(Some("Pset_WallCommon"), "FireRating", Some("30MIN"))).is_empty());
+    assert_eq!(
+        hits(
+            &file,
+            &index,
+            &prop_query(Some("Pset_DoorCommon"), "fireRATING", Some("30MIN"))
+        ),
+        vec![22]
+    );
+    assert!(hits(
+        &file,
+        &index,
+        &prop_query(Some("Pset_WallCommon"), "FireRating", Some("30MIN"))
+    )
+    .is_empty());
 }
 
 #[test]
 fn search_property_boolean_and_quantity_values() {
     let (file, index) = office();
-    assert_eq!(hits(&file, &index, &prop_query(None, "IsExternal", Some("true"))), vec![20]);
-    assert!(hits(&file, &index, &prop_query(None, "IsExternal", Some("false"))).is_empty());
-    assert_eq!(hits(&file, &index, &prop_query(None, "Length", Some("4.50"))), vec![20], "numeric match");
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "IsExternal", Some("true"))),
+        vec![20]
+    );
+    assert!(hits(
+        &file,
+        &index,
+        &prop_query(None, "IsExternal", Some("false"))
+    )
+    .is_empty());
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "Length", Some("4.50"))),
+        vec![20],
+        "numeric match"
+    );
     assert!(hits(&file, &index, &prop_query(None, "Length", Some("4.6"))).is_empty());
 }
 
@@ -1701,17 +2087,36 @@ fn search_property_boolean_and_quantity_values() {
 fn search_property_value_matching_rules_on_a_value_model() {
     let (file, index) = build("IFC4", VALUES);
     // Real: numeric comparison.
-    assert_eq!(hits(&file, &index, &prop_query(None, "Height", Some("1000"))), vec![10, 11]);
-    assert_eq!(hits(&file, &index, &prop_query(None, "Height", Some("1000.0000001"))), vec![10, 11]);
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "Height", Some("1000"))),
+        vec![10, 11]
+    );
+    assert_eq!(
+        hits(
+            &file,
+            &index,
+            &prop_query(None, "Height", Some("1000.0000001"))
+        ),
+        vec![10, 11]
+    );
     assert!(hits(&file, &index, &prop_query(None, "Height", Some("1000.01"))).is_empty());
     // Integer: decimal form.
-    assert_eq!(hits(&file, &index, &prop_query(None, "Count", Some("42"))), vec![10, 11]);
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "Count", Some("42"))),
+        vec![10, 11]
+    );
     assert!(hits(&file, &index, &prop_query(None, "Count", Some("41"))).is_empty());
     // Bool: "true" / "false".
-    assert_eq!(hits(&file, &index, &prop_query(None, "Flag", Some("false"))), vec![10, 11]);
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "Flag", Some("false"))),
+        vec![10, 11]
+    );
     assert!(hits(&file, &index, &prop_query(None, "Flag", Some("true"))).is_empty());
     // Null matches a name-only filter but no value.
-    assert_eq!(hits(&file, &index, &prop_query(None, "Note", None)), vec![10, 11]);
+    assert_eq!(
+        hits(&file, &index, &prop_query(None, "Note", None)),
+        vec![10, 11]
+    );
     assert!(hits(&file, &index, &prop_query(None, "Note", Some("x"))).is_empty());
     assert!(hits(&file, &index, &prop_query(None, "Note", Some("NULL"))).is_empty());
     // A pset name that does not hold the property narrows the match to nothing.
@@ -1726,7 +2131,14 @@ fn search_finds_properties_inherited_from_the_type_object() {
                 #30=IFCWALLTYPE('WT',$,'Type A',$,$,(#20));\n\
                 #31=IFCRELDEFINESBYTYPE('RT',$,$,$,(#10),#30);";
     let (file, index) = build("IFC4", data);
-    assert_eq!(hits(&file, &index, &prop_query(Some("Pset_Type"), "FireRating", Some("60min"))), vec![10]);
+    assert_eq!(
+        hits(
+            &file,
+            &index,
+            &prop_query(Some("Pset_Type"), "FireRating", Some("60min"))
+        ),
+        vec![10]
+    );
 }
 
 #[test]
@@ -1758,14 +2170,32 @@ fn search_combined_filters_intersect() {
 #[test]
 fn search_limit_keeps_the_first_matches_by_id() {
     let (file, index) = office();
-    let limited = |n: usize, q: Query| Query { limit: Some(n), ..q };
-    assert_eq!(hits(&file, &index, &limited(2, Query::default())), vec![10, 11]);
-    assert_eq!(hits(&file, &index, &limited(1, types(&["IFCWALL"]))), vec![20]);
+    let limited = |n: usize, q: Query| Query {
+        limit: Some(n),
+        ..q
+    };
+    assert_eq!(
+        hits(&file, &index, &limited(2, Query::default())),
+        vec![10, 11]
+    );
+    assert_eq!(
+        hits(&file, &index, &limited(1, types(&["IFCWALL"]))),
+        vec![20]
+    );
     // The limit is applied after the filters.
-    assert_eq!(hits(&file, &index, &limited(2, types(&["IFCSPATIALELEMENT"]))), vec![10, 11]);
-    let zero = Query { limit: Some(0), ..Default::default() };
+    assert_eq!(
+        hits(&file, &index, &limited(2, types(&["IFCSPATIALELEMENT"]))),
+        vec![10, 11]
+    );
+    let zero = Query {
+        limit: Some(0),
+        ..Default::default()
+    };
     assert!(hits(&file, &index, &zero).is_empty());
-    let big = Query { limit: Some(100), ..Default::default() };
+    let big = Query {
+        limit: Some(100),
+        ..Default::default()
+    };
     assert_eq!(hits(&file, &index, &big).len(), 10);
 }
 

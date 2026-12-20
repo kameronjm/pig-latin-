@@ -9,8 +9,6 @@
 use crate::bvh::{Bvh, Node};
 use crate::prim::{body_distance, finite, tri_finite, witness, Body, EPS};
 use plumb_math::{cross, dot, normalize, sub, Aabb, Mesh, Vec3};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Sanitised triangle data of one mesh, prepared once for repeated queries.
 pub(crate) struct Prep {
@@ -202,14 +200,18 @@ fn cast(o: Vec3, d: Vec3, prep: &Prep) -> (usize, bool) {
     (count, ambiguous)
 }
 
-/// Parity-of-crossings containment test. Non-finite points are outside.
-pub(crate) fn point_in(p: Vec3, prep: &Prep) -> bool {
+/// The containment rule shared by the prepared and the linear paths: cast the
+/// rays of [`ray_dirs`] in turn with `cast_ray` (which returns the crossing
+/// count and whether a crossing was ambiguous), and take the parity of the
+/// first unambiguous ray. If every ray is ambiguous, the primary ray decides.
+/// Non-finite points are outside.
+fn parity_rule(p: Vec3, mut cast_ray: impl FnMut(Vec3, Vec3) -> (usize, bool)) -> bool {
     if !finite(p) {
         return false;
     }
     let mut primary = false;
     for (k, d) in ray_dirs().iter().enumerate() {
-        let (count, ambiguous) = cast(p, *d, prep);
+        let (count, ambiguous) = cast_ray(p, *d);
         if k == 0 {
             primary = count % 2 == 1;
         }
@@ -218,6 +220,45 @@ pub(crate) fn point_in(p: Vec3, prep: &Prep) -> bool {
         }
     }
     primary
+}
+
+/// Parity-of-crossings containment test through the hierarchy of `prep`.
+pub(crate) fn point_in(p: Vec3, prep: &Prep) -> bool {
+    parity_rule(p, |o, d| cast(o, d, prep))
+}
+
+/// Ray crossings against every valid triangle of `mesh`, with no hierarchy.
+/// Triangles are valid under the same rule as [`Prep::from_mesh`]: indices in
+/// range and finite vertices. Same crossing rule as [`cast`].
+fn cast_all(o: Vec3, d: Vec3, mesh: &Mesh) -> (usize, bool) {
+    let mut count = 0;
+    let mut ambiguous = false;
+    for t in &mesh.triangles {
+        let idx = [t[0] as usize, t[1] as usize, t[2] as usize];
+        if idx.iter().any(|&i| i >= mesh.positions.len()) {
+            continue;
+        }
+        let v = [
+            mesh.positions[idx[0]],
+            mesh.positions[idx[1]],
+            mesh.positions[idx[2]],
+        ];
+        if !tri_finite(&v) {
+            continue;
+        }
+        match ray_hit(o, d, &v) {
+            RayHit::Crossing => count += 1,
+            RayHit::Miss => {}
+            RayHit::Ambiguous => ambiguous = true,
+        }
+    }
+    (count, ambiguous)
+}
+
+/// Parity-of-crossings containment test by a linear scan of `mesh`: O(triangles)
+/// per call, no hierarchy and no state. Agrees with [`point_in`] on the same mesh.
+pub(crate) fn point_in_linear(p: Vec3, mesh: &Mesh) -> bool {
+    parity_rule(p, |o, d| cast_all(o, d, mesh))
 }
 
 /// True if `na` (in `a`) and `nb` (in `b`) have a pair of triangles that
@@ -378,80 +419,6 @@ pub(crate) fn prepared_distance(a: &Prep, b: &Prep, max: f64) -> Option<(f64, Ve
     };
     search.visit(0, 0);
     search.best.map(|s| (s.d, s.p, s.q))
-}
-
-/// Meshes with at most this many triangles are prepared on every
-/// `point_in_mesh` call; larger ones go through the cache.
-const SMALL_MESH: usize = 1024;
-
-/// Cache entries kept per thread.
-const CACHE_SLOTS: usize = 2;
-
-/// Entries of a mesh's buffers hashed to recognise it again.
-const SAMPLES: usize = 512;
-
-/// Identity of a mesh for the containment cache: buffer addresses, lengths
-/// and a hash of evenly spaced entries.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MeshKey {
-    pos: usize,
-    npos: usize,
-    tri: usize,
-    ntri: usize,
-    sample: u64,
-}
-
-fn mix(h: u64, v: u64) -> u64 {
-    (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)
-}
-
-fn mesh_key(mesh: &Mesh) -> MeshKey {
-    let mut h = 0xcbf2_9ce4_8422_2325_u64;
-    let (np, nt) = (mesh.positions.len(), mesh.triangles.len());
-    for k in 0..SAMPLES.min(np) {
-        let p = mesh.positions[k * np / SAMPLES.min(np)];
-        for c in p {
-            h = mix(h, c.to_bits());
-        }
-    }
-    for k in 0..SAMPLES.min(nt) {
-        let t = mesh.triangles[k * nt / SAMPLES.min(nt)];
-        for c in t {
-            h = mix(h, u64::from(c));
-        }
-    }
-    MeshKey {
-        pos: mesh.positions.as_ptr() as usize,
-        npos: np,
-        tri: mesh.triangles.as_ptr() as usize,
-        ntri: nt,
-        sample: h,
-    }
-}
-
-thread_local! {
-    static CACHE: RefCell<Vec<(MeshKey, Rc<Prep>)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Prepared data for `mesh`, reused across calls on the same thread when the
-/// mesh looks unchanged. See [`mesh_key`] for what "unchanged" means.
-pub(crate) fn cached_prep(mesh: &Mesh) -> Option<Rc<Prep>> {
-    if mesh.triangles.len() <= SMALL_MESH {
-        return Prep::from_mesh(mesh).map(Rc::new);
-    }
-    let key = mesh_key(mesh);
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, p)) = cache.iter().find(|(k, _)| *k == key) {
-            return Some(Rc::clone(p));
-        }
-        let p = Rc::new(Prep::from_mesh(mesh)?);
-        if cache.len() >= CACHE_SLOTS {
-            cache.remove(0);
-        }
-        cache.push((key, Rc::clone(&p)));
-        Some(p)
-    })
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
 //! Independent acceptance suite "B" for plumb-gen.
 //!
 //! Black-box: only plumb_gen's public API, plumb_ifc's GUID helpers and std.
@@ -117,7 +118,10 @@ impl<'a> Reader<'a> {
         self.ws();
         let start = self.i;
         while self.i < self.s.len()
-            && matches!(self.s[self.i], b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E')
+            && matches!(
+                self.s[self.i],
+                b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E'
+            )
         {
             self.i += 1;
         }
@@ -182,7 +186,7 @@ impl<'a> Reader<'a> {
             b'.' if self
                 .s
                 .get(self.i + 1)
-                .map_or(false, |b| b.is_ascii_alphabetic()) =>
+                .is_some_and(|b| b.is_ascii_alphabetic()) =>
             {
                 self.i += 1;
                 let start = self.i;
@@ -231,7 +235,10 @@ impl<'a> Reader<'a> {
 }
 
 fn parse_file(text: &str) -> File {
-    let mut r = Reader { s: text.as_bytes(), i: 0 };
+    let mut r = Reader {
+        s: text.as_bytes(),
+        i: 0,
+    };
     r.eat_str("ISO-10303-21;");
     r.eat_str("HEADER;");
     let mut header = Vec::new();
@@ -715,10 +722,34 @@ fn expected(o: &GenOptions) -> Vec<Exp> {
                 ));
             }
         }
-        out.push(ex("IFCWALL", format!("W-L{l}-S"), [-0.4, -0.4, zk], [xx + 0.4, -0.2, zt - 0.25], sc));
-        out.push(ex("IFCWALL", format!("W-L{l}-N"), [-0.4, yy + 0.2, zk], [xx + 0.4, yy + 0.4, zt - 0.25], sc));
-        out.push(ex("IFCWALL", format!("W-L{l}-W"), [-0.4, -0.2, zk], [-0.2, yy + 0.2, zt - 0.25], sc));
-        out.push(ex("IFCWALL", format!("W-L{l}-E"), [xx + 0.2, -0.2, zk], [xx + 0.4, yy + 0.2, zt - 0.25], sc));
+        out.push(ex(
+            "IFCWALL",
+            format!("W-L{l}-S"),
+            [-0.4, -0.4, zk],
+            [xx + 0.4, -0.2, zt - 0.25],
+            sc,
+        ));
+        out.push(ex(
+            "IFCWALL",
+            format!("W-L{l}-N"),
+            [-0.4, yy + 0.2, zk],
+            [xx + 0.4, yy + 0.4, zt - 0.25],
+            sc,
+        ));
+        out.push(ex(
+            "IFCWALL",
+            format!("W-L{l}-W"),
+            [-0.4, -0.2, zk],
+            [-0.2, yy + 0.2, zt - 0.25],
+            sc,
+        ));
+        out.push(ex(
+            "IFCWALL",
+            format!("W-L{l}-E"),
+            [xx + 0.2, -0.2, zk],
+            [xx + 0.4, yy + 0.2, zt - 0.25],
+            sc,
+        ));
         let door_mn = [bs / 2.0 - 0.45, -0.4, zk];
         let door_mx = [bs / 2.0 + 0.45, -0.2, zk + 2.1];
         out.push(ex("IFCDOOR", format!("D-L{l}"), door_mn, door_mx, sc));
@@ -780,7 +811,10 @@ fn match_all(label: &str, want: Vec<(String, Bx)>, got: Vec<(String, Bx)>) {
 }
 
 fn want_boxes(o: &GenOptions) -> Vec<(String, Bx)> {
-    expected(o).into_iter().map(|e| (e.key, (e.mn, e.mx))).collect()
+    expected(o)
+        .into_iter()
+        .map(|e| (e.key, (e.mn, e.mx)))
+        .collect()
 }
 
 fn assert_geometry(o: &GenOptions) {
@@ -847,7 +881,11 @@ fn storey_of(f: &File, elem: u64) -> u64 {
         .filter(|(_, els)| els.contains(&elem))
         .map(|(st, _)| st)
         .collect();
-    assert_eq!(hits.len(), 1, "element #{elem} must be in exactly one storey");
+    assert_eq!(
+        hits.len(),
+        1,
+        "element #{elem} must be in exactly one storey"
+    );
     hits[0]
 }
 
@@ -857,7 +895,11 @@ fn pset_of(f: &File, elem: u64) -> (String, BTreeMap<String, Arg>) {
         .into_iter()
         .filter(|r| refs(&r.args[4]).contains(&elem))
         .collect();
-    assert_eq!(rels.len(), 1, "#{elem} must have exactly one property-set relation");
+    assert_eq!(
+        rels.len(),
+        1,
+        "#{elem} must have exactly one property-set relation"
+    );
     let ps = f.deref(&rels[0].args[5]);
     assert_eq!(ps.ty, "IFCPROPERTYSET");
     let mut m = BTreeMap::new();
@@ -909,7 +951,10 @@ fn geometric_duct_beam_overlaps(f: &File) -> usize {
 #[test]
 fn header_has_iso_framing_and_end_marker() {
     let (text, _) = generate(&GenOptions::default());
-    assert!(text.starts_with("ISO-10303-21;"), "file must start with the Part 21 marker");
+    assert!(
+        text.starts_with("ISO-10303-21;"),
+        "file must start with the Part 21 marker"
+    );
     assert!(text.contains("HEADER;") && text.contains("DATA;"));
     assert!(text.trim_end().ends_with("END-ISO-10303-21;"));
 }
@@ -1045,7 +1090,11 @@ fn summary_counts_match_text_for_every_option_set() {
         assert_eq!(f.count("IFCWALL"), s.walls, "{o:?}");
         assert_eq!(f.count("IFCDOOR"), s.doors, "{o:?}");
         assert_eq!(f.count("IFCDUCTSEGMENT"), s.ducts, "{o:?}");
-        assert_eq!(f.count("IFCOPENINGELEMENT"), s.doors, "one opening per door: {o:?}");
+        assert_eq!(
+            f.count("IFCOPENINGELEMENT"),
+            s.doors,
+            "one opening per door: {o:?}"
+        );
     }
 }
 
@@ -1296,7 +1345,11 @@ fn length_unit_is_plain_metre_when_metres() {
     let lens = length_units(&f);
     assert_eq!(lens.len(), 1);
     assert_eq!(en(&lens[0].args[3]), "METRE");
-    assert_eq!(opt_enum(&lens[0].args[2]), None, "no prefix when writing metres");
+    assert_eq!(
+        opt_enum(&lens[0].args[2]),
+        None,
+        "no prefix when writing metres"
+    );
 }
 
 #[test]
@@ -1308,8 +1361,14 @@ fn area_and_volume_units_present_in_both_modes() {
             .iter()
             .map(|e| (en(&e.args[1]), en(&e.args[3])))
             .collect();
-        assert!(names.contains(&("AREAUNIT".into(), "SQUARE_METRE".into())), "area unit, mm={mm}");
-        assert!(names.contains(&("VOLUMEUNIT".into(), "CUBIC_METRE".into())), "volume unit, mm={mm}");
+        assert!(
+            names.contains(&("AREAUNIT".into(), "SQUARE_METRE".into())),
+            "area unit, mm={mm}"
+        );
+        assert!(
+            names.contains(&("VOLUMEUNIT".into(), "CUBIC_METRE".into())),
+            "volume unit, mm={mm}"
+        );
     }
 }
 
@@ -1321,7 +1380,10 @@ fn project_units_in_context_include_length_unit() {
     assert_eq!(ua.ty, "IFCUNITASSIGNMENT");
     let unit_ids = refs(&ua.args[0]);
     let lens = length_units(&f);
-    assert!(unit_ids.contains(&lens[0].id), "project must use the length unit");
+    assert!(
+        unit_ids.contains(&lens[0].id),
+        "project must use the length unit"
+    );
 }
 
 #[test]
@@ -1394,7 +1456,11 @@ fn storey_placement_sits_at_its_elevation() {
     let (_, _, f) = gen(&GenOptions::default());
     for st in f.of("IFCBUILDINGSTOREY") {
         let w = placement_world(&f, rid(&st.args[5]));
-        assert!(f64_close(w.o[2], num(&st.args[9])), "storey {} placement z", text(&st.args[2]));
+        assert!(
+            f64_close(w.o[2], num(&st.args[9])),
+            "storey {} placement z",
+            text(&st.args[2])
+        );
     }
 }
 
@@ -1429,9 +1495,17 @@ fn storey_placement_chain_storey_building_site() {
     let bld = f.of("IFCBUILDING")[0];
     let site = f.of("IFCSITE")[0];
     let bld_pl = rid(&bld.args[5]);
-    assert_eq!(rel_to(&f, bld_pl), Some(rid(&site.args[5])), "building placed relative to site");
+    assert_eq!(
+        rel_to(&f, bld_pl),
+        Some(rid(&site.args[5])),
+        "building placed relative to site"
+    );
     for st in f.of("IFCBUILDINGSTOREY") {
-        assert_eq!(rel_to(&f, rid(&st.args[5])), Some(bld_pl), "storey placed relative to building");
+        assert_eq!(
+            rel_to(&f, rid(&st.args[5])),
+            Some(bld_pl),
+            "storey placed relative to building"
+        );
     }
 }
 
@@ -1443,7 +1517,10 @@ fn containment_one_relation_per_storey_lists_every_element() {
     assert_eq!(rels.len(), 3, "one containment relation per storey");
     let storeys: HashSet<u64> = f.of("IFCBUILDINGSTOREY").iter().map(|e| e.id).collect();
     let related: HashSet<u64> = rels.iter().map(|(s, _)| *s).collect();
-    assert_eq!(related, storeys, "each storey is the relating structure once");
+    assert_eq!(
+        related, storeys,
+        "each storey is the relating structure once"
+    );
     for (_, els) in &rels {
         assert_eq!(els.len(), 59);
     }
@@ -1470,13 +1547,20 @@ fn containment_lists_each_element_exactly_once_and_no_openings() {
         .map(|e| e.id)
         .collect();
     expect.sort_unstable();
-    assert_eq!(listed, expect, "every building element and no opening is contained");
+    assert_eq!(
+        listed, expect,
+        "every building element and no opening is contained"
+    );
 }
 
 #[test]
 fn element_placements_are_relative_to_their_storey() {
     let (_, _, f) = gen(&opts(2, 2, 2, 2, true, true));
-    for e in f.ents.values().filter(|e| PRODUCTS.contains(&e.ty.as_str()) && e.ty != "IFCOPENINGELEMENT") {
+    for e in f
+        .ents
+        .values()
+        .filter(|e| PRODUCTS.contains(&e.ty.as_str()) && e.ty != "IFCOPENINGELEMENT")
+    {
         let st = f.ent(storey_of(&f, e.id));
         assert_eq!(
             rel_to(&f, rid(&e.args[5])),
@@ -1541,7 +1625,11 @@ fn beam_names_numbered_one_to_n_per_storey() {
             .map(|n| n.rsplit('-').next().unwrap().parse().unwrap())
             .collect();
         nums.sort_unstable();
-        assert_eq!(nums, (1..=12).collect::<Vec<usize>>(), "storey {l} beam numbers");
+        assert_eq!(
+            nums,
+            (1..=12).collect::<Vec<usize>>(),
+            "storey {l} beam numbers"
+        );
     }
 }
 
@@ -1569,8 +1657,20 @@ fn wall_pset_is_external_true_and_fire_rating_60() {
     for w in f.of("IFCWALL") {
         let (name, props) = pset_of(&f, w.id);
         assert_eq!(name, "Pset_WallCommon");
-        assert_eq!(props.get("IsExternal"), Some(&Arg::Typed("IFCBOOLEAN".into(), Box::new(Arg::Enum("T".into())))));
-        assert_eq!(props.get("FireRating"), Some(&Arg::Typed("IFCLABEL".into(), Box::new(Arg::Str("60".into())))));
+        assert_eq!(
+            props.get("IsExternal"),
+            Some(&Arg::Typed(
+                "IFCBOOLEAN".into(),
+                Box::new(Arg::Enum("T".into()))
+            ))
+        );
+        assert_eq!(
+            props.get("FireRating"),
+            Some(&Arg::Typed(
+                "IFCLABEL".into(),
+                Box::new(Arg::Str("60".into()))
+            ))
+        );
     }
 }
 
@@ -1580,7 +1680,13 @@ fn column_pset_load_bearing_true() {
     let c = f.of("IFCCOLUMN")[0];
     let (name, props) = pset_of(&f, c.id);
     assert_eq!(name, "Pset_ColumnCommon");
-    assert_eq!(props.get("LoadBearing"), Some(&Arg::Typed("IFCBOOLEAN".into(), Box::new(Arg::Enum("T".into())))));
+    assert_eq!(
+        props.get("LoadBearing"),
+        Some(&Arg::Typed(
+            "IFCBOOLEAN".into(),
+            Box::new(Arg::Enum("T".into()))
+        ))
+    );
 }
 
 #[test]
@@ -1604,7 +1710,13 @@ fn duct_reference_pset_is_identifier() {
     let d = named_ids(&f, "IFCDUCTSEGMENT", "Duct L2-2");
     let (name, props) = pset_of(&f, d);
     assert_eq!(name, "Pset_DuctSegmentCommon");
-    assert_eq!(props.get("Reference"), Some(&Arg::Typed("IFCIDENTIFIER".into(), Box::new(Arg::Str("DUCT-L2-2".into())))));
+    assert_eq!(
+        props.get("Reference"),
+        Some(&Arg::Typed(
+            "IFCIDENTIFIER".into(),
+            Box::new(Arg::Str("DUCT-L2-2".into()))
+        ))
+    );
 }
 
 #[test]
@@ -1647,7 +1759,10 @@ fn opening_voids_south_wall_and_fills_door() {
         let wall = f.deref(&v.args[4]);
         let opening = f.deref(&v.args[5]);
         assert_eq!(wall.ty, "IFCWALL");
-        assert!(opt_name(wall).ends_with("-S"), "opening is in the south wall");
+        assert!(
+            opt_name(wall).ends_with("-S"),
+            "opening is in the south wall"
+        );
         assert_eq!(opening.ty, "IFCOPENINGELEMENT");
     }
     for fl in fills {
@@ -1691,7 +1806,11 @@ fn placement_location_is_min_corner_relative_to_storey() {
     let c = named_ids(&f, "IFCCOLUMN", "C-L2-1-0");
     let e = f.ent(c);
     let local = placement3(&f, &f.deref(&e.args[5]).args[1]);
-    assert!(v_close(local.o, [5800.0, -200.0, 0.0]), "location {:?}", local.o);
+    assert!(
+        v_close(local.o, [5800.0, -200.0, 0.0]),
+        "location {:?}",
+        local.o
+    );
 }
 
 #[test]
@@ -1701,21 +1820,37 @@ fn placement_location_relative_in_metres() {
     let e = f.ent(w);
     let local = placement3(&f, &f.deref(&e.args[5]).args[1]);
     // X = 2*6 = 12; E wall min x = X+0.2 = 12.2; min y = -0.2; z relative to storey = 0.
-    assert!(v_close(local.o, [12.2, -0.2, 0.0]), "location {:?}", local.o);
+    assert!(
+        v_close(local.o, [12.2, -0.2, 0.0]),
+        "location {:?}",
+        local.o
+    );
 }
 
 #[test]
 fn profile_centred_at_half_size_and_extruded_up_z() {
     // For every element: profile Position at (dx/2, dy/2); extrusion along (0,0,1).
     let (_, _, f) = gen(&GenOptions::default());
-    for e in f.ents.values().filter(|e| PRODUCTS.contains(&e.ty.as_str())) {
+    for e in f
+        .ents
+        .values()
+        .filter(|e| PRODUCTS.contains(&e.ty.as_str()))
+    {
         let solid = body_solid(&f, e);
-        assert!(v_close(direction(&f, &solid.args[2]), [0.0, 0.0, 1.0]), "#{} extrusion", e.id);
+        assert!(
+            v_close(direction(&f, &solid.args[2]), [0.0, 0.0, 1.0]),
+            "#{} extrusion",
+            e.id
+        );
         let prof = f.deref(&solid.args[0]);
         let (cx, cy) = profile_centre(&f, prof);
         let dx = num(&prof.args[3]);
         let dy = num(&prof.args[4]);
-        assert!(f64_close(cx, dx / 2.0) && f64_close(cy, dy / 2.0), "#{} centre", e.id);
+        assert!(
+            f64_close(cx, dx / 2.0) && f64_close(cy, dy / 2.0),
+            "#{} centre",
+            e.id
+        );
     }
 }
 
@@ -1819,7 +1954,10 @@ fn opening_box_equals_door_box() {
         .map(|(_, b)| b)
         .filter(|b| v_close(b.0, door.0) && v_close(b.1, door.1))
         .collect();
-    assert!(!opens.is_empty(), "an opening coincides with the L3 door box");
+    assert!(
+        !opens.is_empty(),
+        "an opening coincides with the L3 door box"
+    );
 }
 
 #[test]
@@ -1839,7 +1977,10 @@ fn duct_y_offset_uses_integer_division_of_index_by_bays_y() {
     // bays_y = 3, 4 ducts: d=3 -> j=0 and d/3 = 1, so y centre = 3.0 + 0.6 = 3.6 m -> [3400, 3800].
     let (_, _, f) = gen(&opts(1, 4, 3, 4, true, true));
     let (mn, mx) = box_of(&f, "IFCDUCTSEGMENT|Duct L1-4");
-    assert!(f64_close(mn[1], 3400.0) && f64_close(mx[1], 3800.0), "y {mn:?} {mx:?}");
+    assert!(
+        f64_close(mn[1], 3400.0) && f64_close(mx[1], 3800.0),
+        "y {mn:?} {mx:?}"
+    );
 }
 
 #[test]
@@ -1873,9 +2014,22 @@ fn storey_and_elevation_scale_with_units() {
     // Column placement in metres vs millimetres differs exactly by 1000.
     let (_, _, fmm) = gen(&opts(2, 2, 2, 0, true, true));
     let (_, _, fm) = gen(&opts(2, 2, 2, 0, true, false));
-    let c_mm = placement3(&fmm, &fmm.deref(&fmm.ent(named_ids(&fmm, "IFCCOLUMN", "C-L2-2-2")).args[5]).args[1]);
-    let c_m = placement3(&fm, &fm.deref(&fm.ent(named_ids(&fm, "IFCCOLUMN", "C-L2-2-2")).args[5]).args[1]);
-    assert!(v_close(vscale(c_m.o, 1000.0), c_mm.o), "{:?} vs {:?}", c_m.o, c_mm.o);
+    let c_mm = placement3(
+        &fmm,
+        &fmm.deref(&fmm.ent(named_ids(&fmm, "IFCCOLUMN", "C-L2-2-2")).args[5])
+            .args[1],
+    );
+    let c_m = placement3(
+        &fm,
+        &fm.deref(&fm.ent(named_ids(&fm, "IFCCOLUMN", "C-L2-2-2")).args[5])
+            .args[1],
+    );
+    assert!(
+        v_close(vscale(c_m.o, 1000.0), c_mm.o),
+        "{:?} vs {:?}",
+        c_m.o,
+        c_mm.o
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1888,9 +2042,15 @@ fn clash_ducts_z_ranges_storey_one_millimetres() {
     // Odd duct (d=1): [H-1.15, H-0.85] = [2.35, 2.65] m.
     let (_, _, f) = gen(&GenOptions::default());
     let (mn1, mx1) = box_of(&f, "IFCDUCTSEGMENT|Duct L1-1");
-    assert!(f64_close(mn1[2], 2850.0) && f64_close(mx1[2], 3150.0), "even duct z {mn1:?} {mx1:?}");
+    assert!(
+        f64_close(mn1[2], 2850.0) && f64_close(mx1[2], 3150.0),
+        "even duct z {mn1:?} {mx1:?}"
+    );
     let (mn2, mx2) = box_of(&f, "IFCDUCTSEGMENT|Duct L1-2");
-    assert!(f64_close(mn2[2], 2350.0) && f64_close(mx2[2], 2650.0), "odd duct z {mn2:?} {mx2:?}");
+    assert!(
+        f64_close(mn2[2], 2350.0) && f64_close(mx2[2], 2650.0),
+        "odd duct z {mn2:?} {mx2:?}"
+    );
 }
 
 #[test]
@@ -1912,11 +2072,17 @@ fn clash_ducts_even_ducts_sit_inside_beam_depth_for_all_storeys() {
         let zk = (l - 1) as f64 * 3500.0;
         for d in (1..=5usize).filter(|d| d % 2 == 1) {
             let (mn, mx) = box_of(&f, &format!("IFCDUCTSEGMENT|Duct L{l}-{d}"));
-            assert!(f64_close(mn[2], zk + 2850.0) && f64_close(mx[2], zk + 3150.0), "L{l} d{d}");
+            assert!(
+                f64_close(mn[2], zk + 2850.0) && f64_close(mx[2], zk + 3150.0),
+                "L{l} d{d}"
+            );
         }
         for d in (1..=5usize).filter(|d| d % 2 == 0) {
             let (mn, mx) = box_of(&f, &format!("IFCDUCTSEGMENT|Duct L{l}-{d}"));
-            assert!(f64_close(mn[2], zk + 2350.0) && f64_close(mx[2], zk + 2650.0), "L{l} d{d}");
+            assert!(
+                f64_close(mn[2], zk + 2350.0) && f64_close(mx[2], zk + 2650.0),
+                "L{l} d{d}"
+            );
         }
     }
 }
@@ -1927,8 +2093,16 @@ fn clash_ducts_off_puts_every_duct_below_the_beams() {
     for d in f.of("IFCDUCTSEGMENT") {
         let (mn, mx) = box_of(&f, &format!("IFCDUCTSEGMENT|{}", opt_name(d)));
         // z in [H-1.15, H-0.85] relative to the storey: [2350, 2650] mm on storey 1.
-        let zk = if opt_name(d).contains("L1") { 0.0 } else { 3500.0 };
-        assert!(f64_close(mn[2], zk + 2350.0) && f64_close(mx[2], zk + 2650.0), "{}", opt_name(d));
+        let zk = if opt_name(d).contains("L1") {
+            0.0
+        } else {
+            3500.0
+        };
+        assert!(
+            f64_close(mn[2], zk + 2350.0) && f64_close(mx[2], zk + 2650.0),
+            "{}",
+            opt_name(d)
+        );
     }
 }
 
@@ -1942,7 +2116,10 @@ fn clash_ducts_z_ranges_match_contract_for_every_option_set() {
 #[test]
 fn expected_clashes_equal_geometric_duct_beam_overlaps_default() {
     let (_, s, f) = gen(&GenOptions::default());
-    assert_eq!(geometric_duct_beam_overlaps(&f), s.expected_duct_beam_clashes);
+    assert_eq!(
+        geometric_duct_beam_overlaps(&f),
+        s.expected_duct_beam_clashes
+    );
     assert_eq!(s.expected_duct_beam_clashes, 9);
 }
 
@@ -1950,7 +2127,11 @@ fn expected_clashes_equal_geometric_duct_beam_overlaps_default() {
 fn expected_clashes_equal_geometric_overlaps_for_option_sets() {
     for o in sets().into_iter().filter(|o| o.clash_ducts) {
         let (_, s, f) = gen(&o);
-        assert_eq!(geometric_duct_beam_overlaps(&f), s.expected_duct_beam_clashes, "{o:?}");
+        assert_eq!(
+            geometric_duct_beam_overlaps(&f),
+            s.expected_duct_beam_clashes,
+            "{o:?}"
+        );
     }
 }
 
@@ -1979,7 +2160,13 @@ fn global_ids_equal_seed_formula_for_every_rooted_entity() {
         let (_, _, f) = gen(&o);
         for e in with_global_id(&f) {
             let want = new_global_id(o.seed * 1_000_003 + e.id);
-            assert_eq!(e.args[0], Arg::Str(want), "{} #{} GlobalId under {o:?}", e.ty, e.id);
+            assert_eq!(
+                e.args[0],
+                Arg::Str(want),
+                "{} #{} GlobalId under {o:?}",
+                e.ty,
+                e.id
+            );
         }
     }
 }
@@ -1990,17 +2177,27 @@ fn global_ids_formula_with_seed_forty_two() {
     o.seed = 42;
     let (_, _, f) = gen(&o);
     let proj = f.of("IFCPROJECT")[0];
-    assert_eq!(proj.args[0], Arg::Str(new_global_id(42 * 1_000_003 + proj.id)));
+    assert_eq!(
+        proj.args[0],
+        Arg::Str(new_global_id(42 * 1_000_003 + proj.id))
+    );
 }
 
 #[test]
 fn global_ids_are_twenty_two_characters_and_unique() {
     let (_, _, f) = gen(&GenOptions::default());
-    let ids: Vec<String> = with_global_id(&f).iter().map(|e| text(&e.args[0])).collect();
+    let ids: Vec<String> = with_global_id(&f)
+        .iter()
+        .map(|e| text(&e.args[0]))
+        .collect();
     assert!(!ids.is_empty());
     let mut seen = HashSet::new();
     for g in &ids {
-        assert_eq!(g.chars().count(), 22, "GlobalId {g:?} must be 22 characters");
+        assert_eq!(
+            g.chars().count(),
+            22,
+            "GlobalId {g:?} must be 22 characters"
+        );
         assert!(seen.insert(g.clone()), "duplicate GlobalId {g}");
     }
     assert_eq!(seen.len(), ids.len());
@@ -2026,7 +2223,10 @@ fn global_ids_differ_between_seeds() {
     let (_, _, fb) = gen(&b);
     let pa = fa.of("IFCPROJECT")[0];
     let pb = fb.of("IFCPROJECT")[0];
-    assert_ne!(pa.args[0], pb.args[0], "project GlobalId must depend on the seed");
+    assert_ne!(
+        pa.args[0], pb.args[0],
+        "project GlobalId must depend on the seed"
+    );
     assert_eq!(pa.args[0], Arg::Str(new_global_id(5 * 1_000_003 + pa.id)));
     assert_eq!(pb.args[0], Arg::Str(new_global_id(6 * 1_000_003 + pb.id)));
 }
@@ -2035,7 +2235,12 @@ fn global_ids_differ_between_seeds() {
 fn owner_history_is_null_on_rooted_entities() {
     let (_, _, f) = gen(&GenOptions::default());
     for e in with_global_id(&f) {
-        assert!(is_null(&e.args[1]), "{} #{} OwnerHistory must be $", e.ty, e.id);
+        assert!(
+            is_null(&e.args[1]),
+            "{} #{} OwnerHistory must be $",
+            e.ty,
+            e.id
+        );
     }
 }
 

@@ -164,6 +164,7 @@ fn axis2_placement_rotation_and_scale() {
     let o = GeomOptions {
         length_scale: 0.001,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     let m = axis2_placement(&f, 2, &o).unwrap();
     assert_vec(m.transform_point([1.0, 0.0, 0.0]), [1.0, 3.0, 0.0]);
@@ -291,6 +292,7 @@ fn circle_profile_area_matches_polygon_formula() {
     let o = GeomOptions {
         length_scale: 1.0,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     let poly = profile_polygon(&f, 10, &o).unwrap();
     assert_eq!(poly.len(), 16);
@@ -415,6 +417,7 @@ fn extrusion_along_tilted_direction_and_scaled_units() {
     let o = GeomOptions {
         length_scale: 0.001,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     let m2 = item_mesh(&f, 31, &o).unwrap();
     assert_close(m2.volume(), 2.0 * 3.0 * 4.0);
@@ -466,6 +469,7 @@ fn length_scale_multiplies_every_length() {
     let o = GeomOptions {
         length_scale: 0.001,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     assert_close(item_mesh(&f, 20, &o).unwrap().volume(), 24.0);
 }
@@ -741,6 +745,7 @@ fn product_placement_chain_with_millimetres_and_rotation() {
     let o = GeomOptions {
         length_scale: 0.001,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     let m = product_mesh(&f, 14, &o).unwrap().unwrap();
     assert_close(m.volume(), 1.0);
@@ -778,6 +783,7 @@ fn non_finite_length_scale_is_rejected() {
     let o = GeomOptions {
         length_scale: f64::NAN,
         circle_segments: 16,
+        angle_scale: 1.0,
     };
     assert!(matches!(
         item_mesh(&f, 20, &o),

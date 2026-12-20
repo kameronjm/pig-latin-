@@ -20,14 +20,17 @@ pub struct GeomOptions {
     pub length_scale: f64,
     /// Sides used for circles and arcs.
     pub circle_segments: u32,
+    /// Radians per file plane-angle unit, for trimmed-curve parameters (v0.3).
+    pub angle_scale: f64,
 }
 
 impl Default for GeomOptions {
-    /// length_scale 1.0, circle_segments 16.
+    /// length_scale 1.0, circle_segments 16, angle_scale 1.0.
     fn default() -> GeomOptions {
         GeomOptions {
             length_scale: 1.0,
             circle_segments: 16,
+            angle_scale: 1.0,
         }
     }
 }
@@ -46,13 +49,15 @@ pub enum GeomError {
     Invalid(EntityId, String),
 }
 
-/// Rejects options that would make every length non-finite.
+/// Rejects options that would make every length or angle non-finite.
 fn check_opts(opts: &GeomOptions) -> Result<(), GeomError> {
-    if opts.length_scale.is_finite() {
-        Ok(())
-    } else {
-        Err(GeomError::Invalid(0, "length_scale must be finite".into()))
+    if !opts.length_scale.is_finite() {
+        return Err(GeomError::Invalid(0, "length_scale must be finite".into()));
     }
+    if !opts.angle_scale.is_finite() {
+        return Err(GeomError::Invalid(0, "angle_scale must be finite".into()));
+    }
+    Ok(())
 }
 
 /// World transform of an IfcLocalPlacement chain. Errors: Missing, Invalid (depth > 64), Unsupported (IfcGridPlacement).

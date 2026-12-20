@@ -54,11 +54,16 @@ fn assert_close(actual: f64, expected: f64) {
 
 /// Decodes a string literal body given as raw bytes, through the public parser.
 fn string_from_bytes(body: &[u8]) -> String {
-    let mut bytes = b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX('".to_vec();
+    let mut bytes =
+        b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX('".to_vec();
     bytes.extend_from_slice(body);
     bytes.extend_from_slice(b"');\nENDSEC;\nEND-ISO-10303-21;\n");
     let f = StepFile::parse(&bytes).expect("parse");
-    f.get(1).expect("entity #1").str_at(0).expect("string").to_string()
+    f.get(1)
+        .expect("entity #1")
+        .str_at(0)
+        .expect("string")
+        .to_string()
 }
 
 /// xorshift64 generator; no external crates.
@@ -99,8 +104,32 @@ impl XorShift {
 }
 
 const TEXT_POOL: &[&str] = &[
-    "a", "Z", " ", "'", "\\", "\n", "\t", "\r", "\u{1}", "\u{7f}", "\u{80}", "\u{e9}", "\u{3a9}",
-    "\u{4e2d}", "\u{1F600}", "/*", "*/", ";", "#", "(", ")", "$", "*", "~", "\\X2\\", "\\S\\a",
+    "a",
+    "Z",
+    " ",
+    "'",
+    "\\",
+    "\n",
+    "\t",
+    "\r",
+    "\u{1}",
+    "\u{7f}",
+    "\u{80}",
+    "\u{e9}",
+    "\u{3a9}",
+    "\u{4e2d}",
+    "\u{1F600}",
+    "/*",
+    "*/",
+    ";",
+    "#",
+    "(",
+    ")",
+    "$",
+    "*",
+    "~",
+    "\\X2\\",
+    "\\S\\a",
 ];
 
 fn rand_text(rng: &mut XorShift) -> String {
@@ -118,7 +147,9 @@ fn rand_text(rng: &mut XorShift) -> String {
 
 fn rand_upper(rng: &mut XorShift, min: u64, max: u64) -> String {
     let n = min + rng.below(max - min + 1);
-    (0..n).map(|_| (b'A' + rng.below(26) as u8) as char).collect()
+    (0..n)
+        .map(|_| (b'A' + rng.below(26) as u8) as char)
+        .collect()
 }
 
 fn rand_value(rng: &mut XorShift, depth: u32) -> Value {
@@ -133,7 +164,9 @@ fn rand_value(rng: &mut XorShift, depth: u32) -> Value {
         6 => Value::Ref(1 + rng.below(1000)),
         7 => {
             let n = 1 + rng.below(6);
-            let hex: String = (0..n).map(|_| b"0123456789ABCDEF"[rng.below(16) as usize] as char).collect();
+            let hex: String = (0..n)
+                .map(|_| b"0123456789ABCDEF"[rng.below(16) as usize] as char)
+                .collect();
             Value::Binary(hex)
         }
         8 => {
@@ -161,7 +194,11 @@ fn rand_file(rng: &mut XorShift, count: u64) -> StepFile {
 }
 
 fn temp_path(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("plumb_step_spec_b_{}_{}.step", std::process::id(), tag))
+    std::env::temp_dir().join(format!(
+        "plumb_step_spec_b_{}_{}.step",
+        std::process::id(),
+        tag
+    ))
 }
 
 // ------------------------------------------------------------ format_real
@@ -218,7 +255,9 @@ fn real_round_trip_random_bit_patterns_are_exact() {
     for (i, x) in values.iter().enumerate() {
         let e = f.get(i as u64 + 1).expect("entity");
         match &e.args[0] {
-            Value::Real(r) => assert_eq!(r.to_bits(), x.to_bits(), "value {x:e} did not round trip"),
+            Value::Real(r) => {
+                assert_eq!(r.to_bits(), x.to_bits(), "value {x:e} did not round trip")
+            }
             other => panic!("expected Real for {x:e}, got {other:?}"),
         }
     }
@@ -239,7 +278,9 @@ fn real_round_trip_random_decimal_values_are_exact() {
     let f = parse_data(&text);
     for (i, x) in values.iter().enumerate() {
         match &f.get(i as u64 + 1).expect("entity").args[0] {
-            Value::Real(r) => assert_eq!(r.to_bits(), x.to_bits(), "value {x:e} did not round trip"),
+            Value::Real(r) => {
+                assert_eq!(r.to_bits(), x.to_bits(), "value {x:e} did not round trip")
+            }
             other => panic!("expected Real for {x:e}, got {other:?}"),
         }
     }
@@ -253,7 +294,15 @@ fn real_round_trip_negative_zero_keeps_sign() {
 
 #[test]
 fn real_round_trip_extremes() {
-    for x in [f64::MAX, -f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e21, 1e-5, 0.1] {
+    for x in [
+        f64::MAX,
+        -f64::MAX,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1e21,
+        1e-5,
+        0.1,
+    ] {
         assert_eq!(real_bits(&format_real(x)), x.to_bits(), "value {x:e}");
     }
 }
@@ -280,7 +329,15 @@ fn parse_null_and_derived() {
 fn parse_signed_integers() {
     let f = parse_data("#1=IFCX(12,-3,+7,0);");
     let e = f.get(1).unwrap();
-    assert_eq!(e.args, vec![Value::Integer(12), Value::Integer(-3), Value::Integer(7), Value::Integer(0)]);
+    assert_eq!(
+        e.args,
+        vec![
+            Value::Integer(12),
+            Value::Integer(-3),
+            Value::Integer(7),
+            Value::Integer(0)
+        ]
+    );
 }
 
 #[test]
@@ -349,7 +406,10 @@ fn parse_nested_lists_keep_structure() {
         Value::List(vec![
             Value::List(vec![]),
             Value::List(vec![Value::List(vec![])]),
-            Value::List(vec![Value::Integer(1), Value::List(vec![Value::Integer(2)])]),
+            Value::List(vec![
+                Value::Integer(1),
+                Value::List(vec![Value::Integer(2)])
+            ]),
         ])
     );
 }
@@ -362,7 +422,10 @@ fn parse_typed_value_uppercases_name() {
 
 #[test]
 fn parse_nested_typed_value() {
-    assert_eq!(arg_of("IFCA(IFCB(1.))"), typed("IFCA", typed("IFCB", Value::Real(1.0))));
+    assert_eq!(
+        arg_of("IFCA(IFCB(1.))"),
+        typed("IFCA", typed("IFCB", Value::Real(1.0)))
+    );
 }
 
 #[test]
@@ -499,7 +562,10 @@ fn encode_maximal_runs_of_non_ascii_are_grouped() {
 
 #[test]
 fn encode_separate_runs_are_not_merged() {
-    assert_eq!(encode_string("\u{f6}x\u{f6}"), r"'\X2\00F6\X0\x\X2\00F6\X0\'");
+    assert_eq!(
+        encode_string("\u{f6}x\u{f6}"),
+        r"'\X2\00F6\X0\x\X2\00F6\X0\'"
+    );
 }
 
 #[test]
@@ -509,9 +575,19 @@ fn encode_supplementary_plane_uses_surrogate_pair_uppercase_hex() {
 
 #[test]
 fn encode_decode_round_trip_on_unicode_examples() {
-    for text in ["Gr\u{f6}\u{df}e", "\u{1F600} ok", "\u{4e2d}\u{6587}", "tab\there\nline", "\\X2\\", "''"] {
+    for text in [
+        "Gr\u{f6}\u{df}e",
+        "\u{1F600} ok",
+        "\u{4e2d}\u{6587}",
+        "tab\there\nline",
+        "\\X2\\",
+        "''",
+    ] {
         let lit = encode_string(text);
-        assert!(lit.starts_with('\'') && lit.ends_with('\''), "literal {lit}");
+        assert!(
+            lit.starts_with('\'') && lit.ends_with('\''),
+            "literal {lit}"
+        );
         assert_eq!(decode_string(&lit[1..lit.len() - 1]), text);
     }
 }
@@ -589,7 +665,8 @@ fn schema_is_none_without_file_schema() {
 
 #[test]
 fn schema_is_none_when_schema_list_has_no_string() {
-    let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(());\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+    let text =
+        "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(());\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
     let f = StepFile::parse(text.as_bytes()).unwrap();
     assert_eq!(f.schema(), None);
 }
@@ -682,7 +759,10 @@ fn large_file_with_many_entities_parses() {
 #[test]
 fn missing_data_section_is_parse_error() {
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { .. }
+    ));
 }
 
 // ------------------------------------------------------ complex instances
@@ -693,7 +773,10 @@ fn complex_instance_first_part_is_entity_rest_are_extra_parts() {
     let e = f.get(2).unwrap();
     assert_eq!(e.type_name, "A");
     assert_eq!(e.args, vec![Value::Integer(1)]);
-    assert_eq!(e.extra_parts, vec![("B".to_string(), vec![Value::Integer(2)])]);
+    assert_eq!(
+        e.extra_parts,
+        vec![("B".to_string(), vec![Value::Integer(2)])]
+    );
 }
 
 #[test]
@@ -704,7 +787,10 @@ fn complex_instance_with_three_parts_and_empty_part() {
     assert_eq!(e.args, vec![Value::Ref(1)]);
     assert_eq!(e.extra_parts.len(), 2);
     assert_eq!(e.extra_parts[0], ("B".to_string(), vec![]));
-    assert_eq!(e.extra_parts[1], ("C".to_string(), vec![s("x"), Value::Null]));
+    assert_eq!(
+        e.extra_parts[1],
+        ("C".to_string(), vec![s("x"), Value::Null])
+    );
 }
 
 // ---------------------------------------------------------- parse errors
@@ -713,64 +799,94 @@ fn complex_instance_with_three_parts_and_empty_part() {
 fn unterminated_string_reports_line_of_instance() {
     // Line 7 is "#2=IFCX('abc);" and the string never closes.
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX(1);\n#2=IFCX('abc);\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { line: 7, .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { line: 7, .. }
+    ));
 }
 
 #[test]
 fn multiline_instance_reports_line_where_it_starts() {
     // The instance #1 starts on line 6 and spans lines 6-8.
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX(1,\n2,\n'abc);\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { line: 6, .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { line: 6, .. }
+    ));
 }
 
 #[test]
 fn missing_semicolon_reports_line_of_offending_instance() {
     // "#1=IFCX(1)" on line 6 lacks its ';'.
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX(1)\n#2=IFCX(2);\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { line: 6, .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { line: 6, .. }
+    ));
 }
 
 #[test]
 fn unexpected_token_is_parse_error_with_line() {
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX(@);\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { line: 6, .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { line: 6, .. }
+    ));
 }
 
 #[test]
 fn id_zero_in_data_is_parse_error() {
     let text = wrap("#0=IFCX();");
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { .. }
+    ));
 }
 
 #[test]
 fn non_numeric_id_is_parse_error() {
     let text = wrap("#A=IFCX();");
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { .. }
+    ));
 }
 
 #[test]
 fn negative_id_is_parse_error() {
     let text = wrap("#-1=IFCX();");
-    assert!(matches!(parse_err(text.as_bytes()), StepError::Parse { .. }));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::Parse { .. }
+    ));
 }
 
 #[test]
 fn duplicate_id_in_one_section_is_duplicate_error() {
     let text = wrap("#1=IFCX();\n#1=IFCY();");
-    assert!(matches!(parse_err(text.as_bytes()), StepError::DuplicateId(1)));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::DuplicateId(1)
+    ));
 }
 
 #[test]
 fn duplicate_id_across_data_sections_is_duplicate_error() {
     let text = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#4=IFCX();\nENDSEC;\nDATA;\n#4=IFCY();\nENDSEC;\nEND-ISO-10303-21;\n";
-    assert!(matches!(parse_err(text.as_bytes()), StepError::DuplicateId(4)));
+    assert!(matches!(
+        parse_err(text.as_bytes()),
+        StepError::DuplicateId(4)
+    ));
 }
 
 #[test]
 fn crlf_error_line_counts_each_line_once() {
     let lf = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCX(1);\n#2=IFCX('abc);\nENDSEC;\nEND-ISO-10303-21;\n";
     let crlf = lf.replace('\n', "\r\n");
-    assert!(matches!(parse_err(crlf.as_bytes()), StepError::Parse { line: 7, .. }));
+    assert!(matches!(
+        parse_err(crlf.as_bytes()),
+        StepError::Parse { line: 7, .. }
+    ));
 }
 
 // ---------------------------------------------------------- Value accessors
@@ -790,8 +906,14 @@ fn value_numeric_accessors_look_through_typed() {
 fn value_string_enum_accessors() {
     assert_eq!(s("a").as_str(), Some("a"));
     assert_eq!(typed("IFCLABEL", s("x")).as_str(), Some("x"));
-    assert_eq!(Value::Enum("ELEMENT".to_string()).as_enum(), Some("ELEMENT"));
-    assert_eq!(typed("IFCX", Value::Enum("E".to_string())).as_enum(), Some("E"));
+    assert_eq!(
+        Value::Enum("ELEMENT".to_string()).as_enum(),
+        Some("ELEMENT")
+    );
+    assert_eq!(
+        typed("IFCX", Value::Enum("E".to_string())).as_enum(),
+        Some("E")
+    );
     assert_eq!(Value::Enum("E".to_string()).as_str(), None);
     assert_eq!(s("a").as_enum(), None);
 }
@@ -801,7 +923,10 @@ fn value_bool_accessor_only_t_and_f() {
     assert_eq!(Value::Enum("T".to_string()).as_bool(), Some(true));
     assert_eq!(Value::Enum("F".to_string()).as_bool(), Some(false));
     assert_eq!(Value::Enum("X".to_string()).as_bool(), None);
-    assert_eq!(typed("IFCBOOLEAN", Value::Enum("F".to_string())).as_bool(), Some(false));
+    assert_eq!(
+        typed("IFCBOOLEAN", Value::Enum("F".to_string())).as_bool(),
+        Some(false)
+    );
 }
 
 #[test]
@@ -844,7 +969,12 @@ fn entity_positional_accessors() {
     let e = Entity::new(
         1,
         "IFCX",
-        vec![Value::Ref(4), Value::Real(1.5), s("str"), Value::List(vec![Value::Integer(1)])],
+        vec![
+            Value::Ref(4),
+            Value::Real(1.5),
+            s("str"),
+            Value::List(vec![Value::Integer(1)]),
+        ],
     );
     assert_eq!(e.ref_at(0), Some(4));
     assert_eq!(e.ref_at(1), None);
@@ -1007,7 +1137,9 @@ fn remove_returns_entity_then_none_and_keeps_order() {
 #[test]
 fn replace_existing_id_keeps_position_and_returns_old() {
     let mut f = parse_data("#1=IFCX();\n#2=IFCY();\n#3=IFCZ();");
-    let old = f.replace(Entity::new(2, "IFCNEW", vec![Value::Integer(5)])).expect("old entity");
+    let old = f
+        .replace(Entity::new(2, "IFCNEW", vec![Value::Integer(5)]))
+        .expect("old entity");
     assert_eq!(old.type_name, "IFCY");
     let ids: Vec<u64> = f.iter().map(|e| e.id).collect();
     assert_eq!(ids, vec![1, 2, 3]);
@@ -1142,7 +1274,9 @@ fn write_each_value_variant_in_canonical_form() {
             Value::List(vec![]),
         ],
     );
-    assert!(f.to_step_string().contains("\n#1=T($,*,-3,1.,'a',.T.,#2,\"0FF\",());\n"));
+    assert!(f
+        .to_step_string()
+        .contains("\n#1=T($,*,-3,1.,'a',.T.,#2,\"0FF\",());\n"));
 }
 
 #[test]
@@ -1156,7 +1290,9 @@ fn write_nested_lists_and_typed_values() {
             typed("IFCREAL", Value::Real(2.5)),
         ],
     );
-    assert!(f.to_step_string().contains("\n#1=IFCX((1,(#2)),IFCLABEL('x'),IFCREAL(2.5));\n"));
+    assert!(f
+        .to_step_string()
+        .contains("\n#1=IFCX((1,(#2)),IFCLABEL('x'),IFCREAL(2.5));\n"));
 }
 
 #[test]
@@ -1180,7 +1316,9 @@ fn write_non_finite_reals_as_zero() {
 fn write_string_values_use_encode_string() {
     let mut f = StepFile::new("IFC4");
     f.add("IFCX", vec![s("Gr\u{f6}")]);
-    assert!(f.to_step_string().contains("\n#1=IFCX('Gr\\X2\\00F6\\X0\\');\n"));
+    assert!(f
+        .to_step_string()
+        .contains("\n#1=IFCX('Gr\\X2\\00F6\\X0\\');\n"));
 }
 
 #[test]

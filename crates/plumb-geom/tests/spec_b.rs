@@ -7,8 +7,8 @@
 use std::f64::consts::PI;
 
 use plumb_geom::{
-    axis2_placement, item_mesh, placement_transform, product_mesh, product_meshes,
-    profile_polygon, triangulate_polygon, Aabb, GeomError, GeomOptions, Mesh, Vec3,
+    axis2_placement, item_mesh, placement_transform, product_mesh, product_meshes, profile_polygon,
+    triangulate_polygon, Aabb, GeomError, GeomOptions, Mesh, Vec3,
 };
 use plumb_step::{StepFile, Value};
 
@@ -65,7 +65,11 @@ fn assert_box(a: Aabb, min: Vec3, max: Vec3) {
 
 /// A closed outward solid: positive signed volume equal to the volume, and the given area.
 fn assert_solid(m: &Mesh, volume: f64, area: f64) {
-    assert!(m.signed_volume() > 0.0, "signed volume must be positive, got {}", m.signed_volume());
+    assert!(
+        m.signed_volume() > 0.0,
+        "signed volume must be positive, got {}",
+        m.signed_volume()
+    );
     close(m.volume(), volume);
     close(m.signed_volume(), volume);
     close(m.surface_area(), area);
@@ -145,10 +149,16 @@ fn check_tris(pts: &[[f64; 2]], want: f64, strict: bool) {
     let tris = triangulate_polygon(pts);
     let mut total = 0.0;
     for t in &tris {
-        assert!(t.iter().all(|&i| (i as usize) < pts.len()), "index out of range: {t:?}");
+        assert!(
+            t.iter().all(|&i| (i as usize) < pts.len()),
+            "index out of range: {t:?}"
+        );
         let a = signed_area2(pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
         let ok = if strict { a > 1e-12 } else { a >= -1e-12 };
-        assert!(ok, "triangle {t:?} is not counter-clockwise (signed area {a})");
+        assert!(
+            ok,
+            "triangle {t:?} is not counter-clockwise (signed area {a})"
+        );
         total += a;
     }
     close(total, want);
@@ -187,7 +197,11 @@ fn dir2(id: u32, x: f64, y: f64) -> String {
 }
 
 fn ax3(id: u32, loc: u32, axis: Option<u32>, rdir: Option<u32>) -> String {
-    format!("#{id}=IFCAXIS2PLACEMENT3D(#{loc},{},{});", opt(axis), opt(rdir))
+    format!(
+        "#{id}=IFCAXIS2PLACEMENT3D(#{loc},{},{});",
+        opt(axis),
+        opt(rdir)
+    )
 }
 
 fn ax2(id: u32, loc: u32, rdir: Option<u32>) -> String {
@@ -199,7 +213,10 @@ fn lplace(id: u32, rel: Option<u32>, axis: u32) -> String {
 }
 
 fn rect(id: u32, pos: Option<u32>, x: f64, y: f64) -> String {
-    format!("#{id}=IFCRECTANGLEPROFILEDEF(.AREA.,$,{},{x:?},{y:?});", opt(pos))
+    format!(
+        "#{id}=IFCRECTANGLEPROFILEDEF(.AREA.,$,{},{x:?},{y:?});",
+        opt(pos)
+    )
 }
 
 fn circle(id: u32, r: f64) -> String {
@@ -207,7 +224,10 @@ fn circle(id: u32, r: f64) -> String {
 }
 
 fn extrude(id: u32, profile: u32, pos: Option<u32>, dir: u32, depth: f64) -> String {
-    format!("#{id}=IFCEXTRUDEDAREASOLID(#{profile},{},#{dir},{depth:?});", opt(pos))
+    format!(
+        "#{id}=IFCEXTRUDEDAREASOLID(#{profile},{},#{dir},{depth:?});",
+        opt(pos)
+    )
 }
 
 fn bbox_item(id: u32, corner: u32, x: f64, y: f64, z: f64) -> String {
@@ -215,7 +235,10 @@ fn bbox_item(id: u32, corner: u32, x: f64, y: f64, z: f64) -> String {
 }
 
 fn shape_rep(id: u32, ident: &str, items: &[u32]) -> String {
-    format!("#{id}=IFCSHAPEREPRESENTATION($,'{ident}','Brep',{});", list(items))
+    format!(
+        "#{id}=IFCSHAPEREPRESENTATION($,'{ident}','Brep',{});",
+        list(items)
+    )
 }
 
 fn pds(id: u32, reps: &[u32]) -> String {
@@ -223,7 +246,11 @@ fn pds(id: u32, reps: &[u32]) -> String {
 }
 
 fn wall(id: u32, placement: Option<u32>, shape: Option<u32>) -> String {
-    format!("#{id}=IFCWALL('w',$,$,$,$,{},{},$);", opt(placement), opt(shape))
+    format!(
+        "#{id}=IFCWALL('w',$,$,$,$,{},{},$);",
+        opt(placement),
+        opt(shape)
+    )
 }
 
 /// Faces of the axis-aligned cube [0,s]^3. Point ids base+1..=base+8, loop ids base+11..,
@@ -436,13 +463,19 @@ fn placement_2d_uses_z_up_and_ref_direction_as_x() {
 #[test]
 fn placement_missing_entity_is_missing_error() {
     let f = model(&[]);
-    assert_eq!(err_of(axis2_placement(&f, 999, &opts())), GeomError::Missing(999));
+    assert_eq!(
+        err_of(axis2_placement(&f, 999, &opts())),
+        GeomError::Missing(999)
+    );
 }
 
 #[test]
 fn placement_missing_location_is_missing_error() {
     let f = model(&[ax3(10, 77, None, None)]);
-    assert_eq!(err_of(axis2_placement(&f, 10, &opts())), GeomError::Missing(77));
+    assert_eq!(
+        err_of(axis2_placement(&f, 10, &opts())),
+        GeomError::Missing(77)
+    );
 }
 
 #[test]
@@ -451,10 +484,20 @@ fn placement_non_finite_location_is_invalid() {
     let mut f = StepFile::new("IFC4");
     let loc = f.add(
         "IFCCARTESIANPOINT",
-        vec![Value::List(vec![Value::Real(f64::NAN), Value::Real(0.0), Value::Real(0.0)])],
+        vec![Value::List(vec![
+            Value::Real(f64::NAN),
+            Value::Real(0.0),
+            Value::Real(0.0),
+        ])],
     );
-    let ax = f.add("IFCAXIS2PLACEMENT3D", vec![Value::Ref(loc), Value::Null, Value::Null]);
-    assert!(matches!(err_of(axis2_placement(&f, ax, &opts())), GeomError::Invalid(_, _)));
+    let ax = f.add(
+        "IFCAXIS2PLACEMENT3D",
+        vec![Value::Ref(loc), Value::Null, Value::Null],
+    );
+    assert!(matches!(
+        err_of(axis2_placement(&f, ax, &opts())),
+        GeomError::Invalid(_, _)
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -557,7 +600,10 @@ fn local_placement_cycle_is_invalid() {
 #[test]
 fn local_placement_missing_placement_is_missing() {
     let f = model(&[]);
-    assert_eq!(err_of(placement_transform(&f, 999, &opts())), GeomError::Missing(999));
+    assert_eq!(
+        err_of(placement_transform(&f, 999, &opts())),
+        GeomError::Missing(999)
+    );
 }
 
 #[test]
@@ -567,13 +613,19 @@ fn local_placement_missing_parent_is_missing() {
         ax3(10, 11, None, None),
         lplace(20, Some(555), 10),
     ]);
-    assert_eq!(err_of(placement_transform(&f, 20, &opts())), GeomError::Missing(555));
+    assert_eq!(
+        err_of(placement_transform(&f, 20, &opts())),
+        GeomError::Missing(555)
+    );
 }
 
 #[test]
 fn grid_placement_is_unsupported() {
     let f = model(&["#20=IFCGRIDPLACEMENT($,$);".to_string()]);
-    assert_eq!(unsupported_name(placement_transform(&f, 20, &opts())), "IFCGRIDPLACEMENT");
+    assert_eq!(
+        unsupported_name(placement_transform(&f, 20, &opts())),
+        "IFCGRIDPLACEMENT"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -604,7 +656,11 @@ fn rectangle_profile_in_mm_is_scaled_to_metres() {
 #[test]
 fn rectangle_profile_position_moves_its_centre() {
     // Position at (10,0): the 4 x 2 rectangle spans x in [8,12] and y in [-1,1].
-    let f = model(&[pt2(12, 10.0, 0.0), ax2(11, 12, None), rect(10, Some(11), 4.0, 2.0)]);
+    let f = model(&[
+        pt2(12, 10.0, 0.0),
+        ax2(11, 12, None),
+        rect(10, Some(11), 4.0, 2.0),
+    ]);
     let p = profile(&f, 10);
     let (lo, hi) = poly_box(&p);
     close(lo[0], 8.0);
@@ -626,7 +682,11 @@ fn circle_profile_area_formula_holds_for_many_segment_counts() {
     let f = model(&[circle(10, 1.5)]);
     for n in [3u32, 4, 5, 6, 8, 12, 32, 64] {
         let p = profile_polygon(&f, 10, &opts_seg(n)).unwrap();
-        assert_eq!(p.len(), n as usize, "a circle polygon has circle_segments vertices");
+        assert_eq!(
+            p.len(),
+            n as usize,
+            "a circle polygon has circle_segments vertices"
+        );
         close(shoelace(&p), ngon_area(n, 1.5));
     }
 }
@@ -641,7 +701,8 @@ fn circle_profile_vertices_on_circle_and_one_on_plus_x() {
             close((q[0] * q[0] + q[1] * q[1]).sqrt(), 2.0);
         }
         assert!(
-            p.iter().any(|q| (q[0] - 2.0).abs() < 1e-9 && q[1].abs() < 1e-9),
+            p.iter()
+                .any(|q| (q[0] - 2.0).abs() < 1e-9 && q[1].abs() < 1e-9),
             "no vertex at (r, 0) for {n} sides"
         );
     }
@@ -819,7 +880,10 @@ fn composite_curve_with_non_polyline_parent_is_unsupported() {
         "#3=IFCCOMPOSITECURVE((#2),.F.);".to_string(),
         "#4=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#3);".to_string(),
     ]);
-    assert_eq!(unsupported_name(profile_polygon(&f, 4, &opts())), "IFCTRIMMEDCURVE");
+    assert_eq!(
+        unsupported_name(profile_polygon(&f, 4, &opts())),
+        "IFCTRIMMEDCURVE"
+    );
 }
 
 #[test]
@@ -873,7 +937,10 @@ fn derived_profile_rotation_keeps_area_and_orientation() {
 #[test]
 fn profile_missing_is_missing_error() {
     let f = model(&[]);
-    assert_eq!(err_of(profile_polygon(&f, 9999, &opts())), GeomError::Missing(9999));
+    assert_eq!(
+        err_of(profile_polygon(&f, 9999, &opts())),
+        GeomError::Missing(9999)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -906,7 +973,14 @@ fn triangulate_regular_hexagon_area() {
 fn triangulate_concave_l_shape_area() {
     // 2 x 2 square minus a 1 x 1 corner: area 3.
     check_tris(
-        &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0]],
+        &[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ],
         3.0,
         true,
     );
@@ -967,7 +1041,14 @@ fn triangulate_collinear_points_are_tolerated() {
 #[test]
 fn triangulate_duplicate_points_are_tolerated() {
     check_tris(
-        &[[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0], [0.0, 1.0]],
+        &[
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ],
         1.0,
         false,
     );
@@ -983,7 +1064,14 @@ fn triangulate_degenerate_inputs_give_no_triangles() {
 
 #[test]
 fn triangulate_is_deterministic_and_indices_are_in_range() {
-    let l = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0]];
+    let l = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [2.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 2.0],
+        [0.0, 2.0],
+    ];
     assert_eq!(triangulate_polygon(&l), triangulate_polygon(&l));
     check_tris(&l, 3.0, true);
 }
@@ -995,7 +1083,11 @@ fn triangulate_is_deterministic_and_indices_are_in_range() {
 #[test]
 fn extrusion_rectangle_volume_area_and_bounds() {
     // 4 x 2 rectangle extruded 3 along z: volume 24. Area 2*(8 + 6 + 12) = 52.
-    let f = model(&[rect(10, None, 4.0, 2.0), dir3(11, 0.0, 0.0, 1.0), extrude(12, 10, None, 11, 3.0)]);
+    let f = model(&[
+        rect(10, None, 4.0, 2.0),
+        dir3(11, 0.0, 0.0, 1.0),
+        extrude(12, 10, None, 11, 3.0),
+    ]);
     let m = item(&f, 12);
     assert_solid(&m, 24.0, 52.0);
     assert_box(m.aabb(), [-2.0, -1.0, 0.0], [2.0, 1.0, 3.0]);
@@ -1004,7 +1096,11 @@ fn extrusion_rectangle_volume_area_and_bounds() {
 #[test]
 fn extrusion_direction_is_normalised_before_depth() {
     // ExtrudedDirection (0,0,5) normalises to (0,0,1), so Depth 3 gives height 3.
-    let f = model(&[rect(10, None, 4.0, 2.0), dir3(11, 0.0, 0.0, 5.0), extrude(12, 10, None, 11, 3.0)]);
+    let f = model(&[
+        rect(10, None, 4.0, 2.0),
+        dir3(11, 0.0, 0.0, 5.0),
+        extrude(12, 10, None, 11, 3.0),
+    ]);
     assert_solid(&item(&f, 12), 24.0, 52.0);
 }
 
@@ -1029,7 +1125,11 @@ fn extrusion_position_rotates_then_translates() {
 #[test]
 fn extrusion_in_mm_model_is_scaled_to_metres() {
     // 4000 x 2000 mm, 3000 mm deep, length_scale 0.001: a 4 x 2 x 3 m solid.
-    let f = model(&[rect(10, None, 4000.0, 2000.0), dir3(11, 0.0, 0.0, 1.0), extrude(12, 10, None, 11, 3000.0)]);
+    let f = model(&[
+        rect(10, None, 4000.0, 2000.0),
+        dir3(11, 0.0, 0.0, 1.0),
+        extrude(12, 10, None, 11, 3000.0),
+    ]);
     let m = item_with(&f, 12, &opts_mm());
     assert_solid(&m, 24.0, 52.0);
     assert_box(m.aabb(), [-2.0, -1.0, 0.0], [2.0, 1.0, 3.0]);
@@ -1091,7 +1191,11 @@ fn extrusion_clockwise_profile_still_gives_positive_volume() {
 fn extrusion_circle_profile_volume_and_area() {
     // 16-gon of radius 2, depth 5: volume 5 * A where A = ngon_area(16, 2).
     // Perimeter = 16 * 2 * 2 * sin(pi/16). Area = 2A + perimeter * 5.
-    let f = model(&[circle(10, 2.0), dir3(11, 0.0, 0.0, 1.0), extrude(12, 10, None, 11, 5.0)]);
+    let f = model(&[
+        circle(10, 2.0),
+        dir3(11, 0.0, 0.0, 1.0),
+        extrude(12, 10, None, 11, 5.0),
+    ]);
     let a = ngon_area(16, 2.0);
     let perimeter = 16.0 * 2.0 * 2.0 * (PI / 16.0).sin();
     assert_solid(&item(&f, 12), 5.0 * a, 2.0 * a + perimeter * 5.0);
@@ -1118,7 +1222,10 @@ fn extrusion_propagates_unsupported_curve_error() {
         dir3(3, 0.0, 0.0, 1.0),
         extrude(4, 2, None, 3, 1.0),
     ]);
-    assert_eq!(unsupported_name(item_mesh(&f, 4, &opts())), "IFCTRIMMEDCURVE");
+    assert_eq!(
+        unsupported_name(item_mesh(&f, 4, &opts())),
+        "IFCTRIMMEDCURVE"
+    );
 }
 
 #[test]
@@ -1509,7 +1616,10 @@ fn boolean_unsupported_first_operand_is_reported() {
         "#5=IFCADVANCEDBREP($);".to_string(),
         "#4=IFCBOOLEANRESULT(.DIFFERENCE.,#5,#2);".to_string(),
     ]);
-    assert_eq!(unsupported_name(item_mesh(&f, 4, &opts())), "IFCADVANCEDBREP");
+    assert_eq!(
+        unsupported_name(item_mesh(&f, 4, &opts())),
+        "IFCADVANCEDBREP"
+    );
 }
 
 #[test]
@@ -1577,7 +1687,11 @@ fn excluded_identifiers_are_never_chosen_as_other() {
     // Clearance and Annotation are excluded, so the Box (volume 27) is chosen.
     let f = rep_model(
         vec![],
-        &[("Clearance", vec![2]), ("Annotation", vec![2]), ("Box", vec![3])],
+        &[
+            ("Clearance", vec![2]),
+            ("Annotation", vec![2]),
+            ("Box", vec![3]),
+        ],
     );
     close(product(&f, 900).volume(), 27.0);
 }
@@ -1596,7 +1710,14 @@ fn body_identifier_is_case_insensitive() {
 
 #[test]
 fn only_excluded_identifiers_give_no_geometry() {
-    let f = rep_model(vec![], &[("Axis", vec![2]), ("Annotation", vec![3]), ("Survey", vec![4])]);
+    let f = rep_model(
+        vec![],
+        &[
+            ("Axis", vec![2]),
+            ("Annotation", vec![3]),
+            ("Survey", vec![4]),
+        ],
+    );
     assert!(matches!(product_mesh(&f, 900, &opts()), Ok(None)));
 }
 
@@ -1666,7 +1787,10 @@ fn product_skips_failing_item_when_another_succeeds() {
 fn product_returns_first_error_when_every_item_fails() {
     // IFCADVANCEDBREP comes first, so its error is returned (IFCSPHERE is not a supported item).
     let f = rep_model(
-        vec!["#10=IFCADVANCEDBREP($);".to_string(), "#11=IFCSPHERE($,$);".to_string()],
+        vec![
+            "#10=IFCADVANCEDBREP($);".to_string(),
+            "#11=IFCSPHERE($,$);".to_string(),
+        ],
         &[("Body", vec![10, 11])],
     );
     assert_eq!(
@@ -1678,7 +1802,10 @@ fn product_returns_first_error_when_every_item_fails() {
 #[test]
 fn product_with_dangling_item_reference_is_missing() {
     let f = rep_model(vec![], &[("Body", vec![999])]);
-    assert_eq!(err_of(product_mesh(&f, 900, &opts())), GeomError::Missing(999));
+    assert_eq!(
+        err_of(product_mesh(&f, 900, &opts())),
+        GeomError::Missing(999)
+    );
 }
 
 #[test]
@@ -1690,13 +1817,19 @@ fn product_missing_placement_is_missing() {
         pds(850, &[800]),
         wall(900, Some(777), Some(850)),
     ]);
-    assert_eq!(err_of(product_mesh(&f, 900, &opts())), GeomError::Missing(777));
+    assert_eq!(
+        err_of(product_mesh(&f, 900, &opts())),
+        GeomError::Missing(777)
+    );
 }
 
 #[test]
 fn product_missing_product_is_missing() {
     let f = model(&[]);
-    assert_eq!(err_of(product_mesh(&f, 9999, &opts())), GeomError::Missing(9999));
+    assert_eq!(
+        err_of(product_mesh(&f, 9999, &opts())),
+        GeomError::Missing(9999)
+    );
 }
 
 // ---------------------------------------------------------------------------

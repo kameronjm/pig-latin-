@@ -52,7 +52,7 @@ fn item_body(
         "IFCBOUNDINGBOX" => bounding_box(file, id, e, ls),
         "IFCBLOCK" => block(file, id, e, opts),
         "IFCRIGHTCIRCULARCYLINDER" => cylinder(file, id, e, opts),
-        "IFCSWEPTDISKSOLID" => swept_disk(file, id, e, opts),
+        "IFCSWEPTDISKSOLID" => swept_disk(file, id, e, opts, st),
         _ => Err(GeomError::Unsupported(e.type_name.clone(), id)),
     }
 }
@@ -462,19 +462,26 @@ fn cylinder(
     Ok(mesh)
 }
 
-/// IfcSweptDiskSolid: one closed prism per directrix segment, joints may overlap.
+/// IfcSweptDiskSolid: one closed prism per directrix segment, joints may overlap. A whole
+/// circle or ellipse directrix is closed, so its wrap-around segment is swept too.
 fn swept_disk(
     file: &StepFile,
     id: EntityId,
     e: &Entity,
     opts: &GeomOptions,
+    st: &mut State,
 ) -> Result<Mesh, GeomError> {
     let r = nonneg_length(id, e.arg(1), "Radius", opts.length_scale)?;
     let directrix = target(file, id, e.arg(0), "Directrix")?;
-    let pts = curve_points(file, directrix.id, opts)?;
+    let mut pts = curve_points(file, directrix.id, opts, st)?;
     let mut mesh = Mesh::new();
     if r == 0.0 {
         return Ok(mesh);
+    }
+    if directrix.is("IFCCIRCLE") || directrix.is("IFCELLIPSE") {
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+        }
     }
     let n = seg_count(opts);
     let ring2d = ellipse(r, r, n);

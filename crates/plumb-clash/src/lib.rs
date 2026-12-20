@@ -14,9 +14,7 @@ use std::collections::BTreeMap;
 
 pub use plumb_math::{Aabb, Mesh, Vec3};
 
-use prep::{
-    best_axis, cached_prep, overlaps_eps, point_in, prepared_distance, prepared_intersect, Prep,
-};
+use prep::{best_axis, overlaps_eps, point_in_linear, prepared_distance, prepared_intersect, Prep};
 use prim::{body_distance, tri_finite, witness, Body, EPS};
 
 /// Element identifier used by the clash engine.
@@ -250,13 +248,11 @@ pub fn triangle_distance(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
 
 /// Parity-of-ray-crossings test for a closed mesh.
 ///
-/// The mesh's hierarchy is built on the first call and reused by later calls
-/// on the same thread (see `prep::cached_prep` for how a mesh is recognised).
+/// Pure: keeps no state between calls, so a mesh edited in place between calls
+/// is always seen as it now is. Each call scans every triangle (O(n)); the
+/// crossing rule is the one the engine's containment path uses.
 pub fn point_in_mesh(p: Vec3, mesh: &Mesh) -> bool {
-    match cached_prep(mesh) {
-        Some(prep) => point_in(p, &prep),
-        None => false,
-    }
+    point_in_linear(p, mesh)
 }
 
 /// True if the surfaces intersect, or one mesh contains a vertex of the other.

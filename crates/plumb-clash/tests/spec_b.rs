@@ -5,7 +5,7 @@
 //! Every expected value is derived by hand from docs/ARCHITECTURE.md.
 
 use plumb_clash::{
-    meshes_intersect, mesh_distance, point_in_mesh, triangle_distance, triangles_intersect, Aabb,
+    mesh_distance, meshes_intersect, point_in_mesh, triangle_distance, triangles_intersect, Aabb,
     Clash, ClashEngine, ClashKind, ClashTest, ElemId, Mesh, Vec3,
 };
 
@@ -91,7 +91,14 @@ fn prism(poly: &[[f64; 2]], tris: &[[usize; 3]], z0: f64, z1: f64) -> Mesh {
     m
 }
 
-const L_POLY: [[f64; 2]; 6] = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0]];
+const L_POLY: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [2.0, 0.0],
+    [2.0, 1.0],
+    [1.0, 1.0],
+    [1.0, 2.0],
+    [0.0, 2.0],
+];
 // Fan from (0,0). Areas: 1 + 0.5 + 0.5 + 1 = 3. Each triangle lies inside the L.
 const L_TRIS: [[usize; 3]; 4] = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]];
 
@@ -116,7 +123,9 @@ fn grid_meshes() -> Vec<(ElemId, Mesh)> {
 }
 
 fn grid_ids() -> Vec<ElemId> {
-    let mut ids: Vec<ElemId> = (0..10u64).flat_map(|i| (0..10u64).map(move |j| i * 10 + j)).collect();
+    let mut ids: Vec<ElemId> = (0..10u64)
+        .flat_map(|i| (0..10u64).map(move |j| i * 10 + j))
+        .collect();
     ids.push(1000);
     ids
 }
@@ -172,12 +181,12 @@ fn engine_len_counts_distinct_kept_ids() {
 
 #[test]
 fn engine_repeated_id_last_mesh_wins() {
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (1, bx([5.0; 3], [6.0; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (1, bx([5.0; 3], [6.0; 3]))];
     let e = engine_of(&ms);
-    let expected = Aabb { min: [5.0; 3], max: [6.0; 3] };
+    let expected = Aabb {
+        min: [5.0; 3],
+        max: [6.0; 3],
+    };
     assert_eq!(e.aabb(1), Some(expected));
 }
 
@@ -185,7 +194,13 @@ fn engine_repeated_id_last_mesh_wins() {
 fn engine_aabb_of_kept_mesh_is_mesh_aabb() {
     let ms: Vec<(ElemId, Mesh)> = vec![(7, bx([1.0, 2.0, 3.0], [4.0, 6.0, 9.0]))];
     let e = engine_of(&ms);
-    assert_eq!(e.aabb(7), Some(Aabb { min: [1.0, 2.0, 3.0], max: [4.0, 6.0, 9.0] }));
+    assert_eq!(
+        e.aabb(7),
+        Some(Aabb {
+            min: [1.0, 2.0, 3.0],
+            max: [4.0, 6.0, 9.0]
+        })
+    );
 }
 
 #[test]
@@ -201,10 +216,7 @@ fn engine_aabb_of_unknown_id_is_none() {
 
 #[test]
 fn hard_overlapping_boxes_are_reported() {
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_eq!(out.len(), 1);
     assert_eq!((out[0].a, out[0].b), (1, 2));
@@ -213,10 +225,7 @@ fn hard_overlapping_boxes_are_reported() {
 
 #[test]
 fn hard_distance_is_exactly_zero() {
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_eq!(out[0].distance, 0.0);
 }
@@ -224,10 +233,7 @@ fn hard_distance_is_exactly_zero() {
 #[test]
 fn hard_point_is_centre_of_aabb_intersection() {
     // Intersection of [0,1]^3 and [0.5,1.5]^3 is [0.5,1]^3, centre 0.75.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_point_close(out[0].point, [0.75, 0.75, 0.75], "hard point");
 }
@@ -262,7 +268,10 @@ fn hard_face_sharing_suppressed_by_tolerance_0_01() {
         (1, bx([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
         (2, bx([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.01, ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.01,
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -273,7 +282,10 @@ fn hard_tolerance_is_inclusive_at_exact_extent() {
         (1, bx([0.0; 3], [1.0; 3])),
         (2, bx([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.5, ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.5,
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, ClashKind::Hard);
@@ -286,7 +298,10 @@ fn hard_tolerance_above_extent_suppresses() {
         (1, bx([0.0; 3], [1.0; 3])),
         (2, bx([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.51, ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.51,
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -297,7 +312,10 @@ fn hard_tolerance_fails_if_any_extent_is_small() {
         (1, bx([0.0; 3], [1.0; 3])),
         (2, bx([0.0, 0.995, 0.0], [1.0, 2.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.01, ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.01,
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -308,17 +326,17 @@ fn hard_tolerance_passes_when_all_extents_large_enough() {
         (1, bx([0.0; 3], [1.0; 3])),
         (2, bx([0.0, 0.995, 0.0], [1.0, 2.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.001, ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.001,
+        ..single(&[1, 2])
+    };
     assert_eq!(engine_of(&ms).run(&t).len(), 1);
 }
 
 #[test]
 fn hard_containment_without_surface_contact_is_reported() {
     // Inner [0.25,0.75]^3 is strictly inside outer [0,1]^3.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.25; 3], [0.75; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.25; 3], [0.75; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, ClashKind::Hard);
@@ -328,10 +346,7 @@ fn hard_containment_without_surface_contact_is_reported() {
 #[test]
 fn hard_containment_point_is_inner_centre() {
     // AABB intersection of the pair is the inner box; its centre is (0.5,0.5,0.5).
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.25; 3], [0.75; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.25; 3], [0.75; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_point_close(out[0].point, [0.5, 0.5, 0.5], "containment point");
 }
@@ -339,10 +354,7 @@ fn hard_containment_point_is_inner_centre() {
 #[test]
 fn hard_containment_pair_reported_with_ordered_ids() {
     // Inner box has the smaller id: a = inner, b = outer.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.25; 3], [0.75; 3])),
-        (2, bx([0.0; 3], [1.0; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.25; 3], [0.75; 3])), (2, bx([0.0; 3], [1.0; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2]));
     assert_eq!((out[0].a, out[0].b), (1, 2));
 }
@@ -361,7 +373,11 @@ fn intersecting_pair_filtered_by_tolerance_is_not_clearance() {
         (1, bx([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])),
         (2, bx([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
     ];
-    let t = ClashTest { tolerance: 0.01, clearance: Some(0.05), ..single(&[1, 2]) };
+    let t = ClashTest {
+        tolerance: 0.01,
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -372,7 +388,10 @@ fn intersecting_pair_filtered_by_tolerance_is_not_clearance() {
 #[test]
 fn clearance_gap_003_reported_at_clearance_005() {
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(0.05), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_eq!((out[0].a, out[0].b), (1, 2));
@@ -383,7 +402,10 @@ fn clearance_gap_003_reported_at_clearance_005() {
 fn clearance_distance_is_gap() {
     // Face-to-face boxes separated by 0.03 along x: distance 0.03.
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(0.05), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_close(out[0].distance, 0.03, "clearance distance");
 }
@@ -391,7 +413,10 @@ fn clearance_distance_is_gap() {
 #[test]
 fn clearance_gap_006_not_reported_at_clearance_005() {
     let ms = gap_pair(0.06);
-    let t = ClashTest { clearance: Some(0.05), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -400,7 +425,10 @@ fn clearance_point_is_midpoint_of_closest_points() {
     // Closest points are (1,y,z) and (1.03,y,z) for any y,z in [0,1]; midpoint x is 1.015.
     // Only the x component is unique.
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(0.05), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_close(out[0].point[0], 1.015, "clearance midpoint x");
 }
@@ -408,11 +436,11 @@ fn clearance_point_is_midpoint_of_closest_points() {
 #[test]
 fn clearance_corner_gap_distance_is_sqrt3() {
     // [0,1]^3 and [2,3]^3: closest points (1,1,1) and (2,2,2), distance sqrt(3).
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([2.0; 3], [3.0; 3])),
-    ];
-    let t = ClashTest { clearance: Some(2.0), ..single(&[1, 2]) };
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([2.0; 3], [3.0; 3]))];
+    let t = ClashTest {
+        clearance: Some(2.0),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_close(out[0].distance, 3.0_f64.sqrt(), "corner distance");
@@ -421,11 +449,11 @@ fn clearance_corner_gap_distance_is_sqrt3() {
 #[test]
 fn clearance_corner_point_is_midpoint_of_unique_closest_points() {
     // Unique closest points (1,1,1) and (2,2,2): midpoint (1.5,1.5,1.5).
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([2.0; 3], [3.0; 3])),
-    ];
-    let t = ClashTest { clearance: Some(2.0), ..single(&[1, 2]) };
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([2.0; 3], [3.0; 3]))];
+    let t = ClashTest {
+        clearance: Some(2.0),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_point_close(out[0].point, [1.5, 1.5, 1.5], "corner midpoint");
 }
@@ -440,25 +468,31 @@ fn clearance_none_disables_clearance_checks() {
 fn clearance_zero_disables_clearance_checks() {
     // Only Some(c) with c > 0 enables clearance.
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(0.0), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.0),
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
 #[test]
 fn clearance_negative_disables_clearance_checks() {
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(-1.0), ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(-1.0),
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
 #[test]
 fn clearance_run_reports_hard_not_clearance_for_overlapping_pair() {
     // Overlapping boxes with clearance set: exactly one clash, and it is Hard.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
-    let t = ClashTest { clearance: Some(0.05), ..single(&[1, 2]) };
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, ClashKind::Hard);
@@ -467,11 +501,11 @@ fn clearance_run_reports_hard_not_clearance_for_overlapping_pair() {
 #[test]
 fn clearance_does_not_report_contained_pair() {
     // Containment is an intersection: Hard only, never Clearance.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.4; 3], [0.6; 3])),
-    ];
-    let t = ClashTest { clearance: Some(0.5), ..single(&[1, 2]) };
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.4; 3], [0.6; 3]))];
+    let t = ClashTest {
+        clearance: Some(0.5),
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, ClashKind::Hard);
@@ -481,7 +515,11 @@ fn clearance_does_not_report_contained_pair() {
 fn clearance_ignores_tolerance_for_non_intersecting_pair() {
     // Tolerance applies to hard clashes only; a 0.03 gap pair is still reported.
     let ms = gap_pair(0.03);
-    let t = ClashTest { clearance: Some(0.05), tolerance: 0.5, ..single(&[1, 2]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        tolerance: 0.5,
+        ..single(&[1, 2])
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, ClashKind::Clearance);
@@ -506,10 +544,7 @@ fn single_set_reports_all_unordered_pairs_with_a_less_than_b() {
 #[test]
 fn single_set_pairs_reported_once_with_duplicate_ids() {
     // Duplicate id 1 in set_a: the unordered pair {1,2} is tested at most once.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 1, 2]));
     assert_eq!(pairs_of(&out), vec![(1, 2)]);
 }
@@ -553,10 +588,7 @@ fn two_sets_a_is_taken_from_set_a() {
 #[test]
 fn two_sets_element_in_both_sets_smaller_id_is_a() {
     // Both 1 and 2 are in both sets: the pair is reported as (1, 2).
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&two_sets(&[2, 1], &[1, 2]));
     assert_eq!(pairs_of(&out), vec![(1, 2)]);
 }
@@ -594,10 +626,7 @@ fn two_sets_pair_within_set_b_is_not_tested() {
 #[test]
 fn ids_without_mesh_are_ignored() {
     // Id 99 has no mesh: no panic, and the real pair is still reported.
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
     let out = engine_of(&ms).run(&single(&[1, 2, 99]));
     assert_eq!(pairs_of(&out), vec![(1, 2)]);
 }
@@ -615,11 +644,11 @@ fn empty_mesh_id_never_clashes() {
 
 #[test]
 fn ignore_pairs_skips_pair_given_in_either_order() {
-    let ms: Vec<(ElemId, Mesh)> = vec![
-        (1, bx([0.0; 3], [1.0; 3])),
-        (2, bx([0.5; 3], [1.5; 3])),
-    ];
-    let t = ClashTest { ignore_pairs: vec![(2, 1)], ..single(&[1, 2]) };
+    let ms: Vec<(ElemId, Mesh)> = vec![(1, bx([0.0; 3], [1.0; 3])), (2, bx([0.5; 3], [1.5; 3]))];
+    let t = ClashTest {
+        ignore_pairs: vec![(2, 1)],
+        ..single(&[1, 2])
+    };
     assert!(engine_of(&ms).run(&t).is_empty());
 }
 
@@ -631,7 +660,10 @@ fn ignore_pairs_only_skips_named_pairs() {
         (2, bx([0.2; 3], [1.2; 3])),
         (3, bx([0.4; 3], [1.4; 3])),
     ];
-    let t = ClashTest { ignore_pairs: vec![(1, 2), (1, 3)], ..single(&[1, 2, 3]) };
+    let t = ClashTest {
+        ignore_pairs: vec![(1, 2), (1, 3)],
+        ..single(&[1, 2, 3])
+    };
     assert_eq!(pairs_of(&engine_of(&ms).run(&t)), vec![(2, 3)]);
 }
 
@@ -669,7 +701,10 @@ fn output_is_sorted_when_mixing_hard_and_clearance() {
     ];
     // 2 and 3 are 0.03 apart (2 ends at 1.5, 3 starts at 1.53): clearance.
     // 1 and 4 overlap; 1 and 2 overlap; 4 and 3 overlap; 2 and 4 overlap.
-    let t = ClashTest { clearance: Some(0.05), ..single(&[4, 3, 2, 1]) };
+    let t = ClashTest {
+        clearance: Some(0.05),
+        ..single(&[4, 3, 2, 1])
+    };
     let out = engine_of(&ms).run(&t);
     let p = pairs_of(&out);
     let mut sorted = p.clone();
@@ -686,7 +721,10 @@ fn output_is_sorted_when_mixing_hard_and_clearance() {
 fn run_repeated_gives_identical_output() {
     let ms = grid_meshes();
     let e = engine_of(&ms);
-    let t = ClashTest { clearance: Some(0.6), ..single(&grid_ids()) };
+    let t = ClashTest {
+        clearance: Some(0.6),
+        ..single(&grid_ids())
+    };
     assert_eq!(e.run(&t), e.run(&t));
 }
 
@@ -706,9 +744,18 @@ fn run_independent_of_engine_insertion_order() {
 fn run_identical_for_one_and_four_threads() {
     let ms = grid_meshes();
     let e = engine_of(&ms);
-    let t = ClashTest { clearance: Some(0.6), ..single(&grid_ids()) };
-    let p1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("pool");
-    let p4 = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("pool");
+    let t = ClashTest {
+        clearance: Some(0.6),
+        ..single(&grid_ids())
+    };
+    let p1 = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("pool");
+    let p4 = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("pool");
     let r1 = p1.install(|| e.run(&t));
     let r4 = p4.install(|| e.run(&t));
     assert_eq!(r1, r4);
@@ -727,7 +774,10 @@ fn grid_hard_finds_only_planted_overlap() {
 fn grid_clearance_finds_planted_gap_of_half() {
     // Box 1000 is 0.5 from box 63 in x (clearance 0.6 catches it); it overlaps box 53 (Hard).
     let ms = grid_meshes();
-    let t = ClashTest { clearance: Some(0.6), ..single(&grid_ids()) };
+    let t = ClashTest {
+        clearance: Some(0.6),
+        ..single(&grid_ids())
+    };
     let out = engine_of(&ms).run(&t);
     assert_eq!(pairs_of(&out), vec![(53, 1000), (63, 1000)]);
     assert_eq!(out[0].kind, ClashKind::Hard);
@@ -868,7 +918,10 @@ fn tri_intersect_is_symmetric() {
     let t2: [Vec3; 3] = [[0.0, -0.5, -1.0], [0.0, 0.5, -1.0], [0.0, 0.0, 1.0]];
     assert_eq!(triangles_intersect(&t1, &t2), triangles_intersect(&t2, &t1));
     let far: [Vec3; 3] = [[0.0, 0.0, 5.0], [1.0, 0.0, 5.0], [0.0, 1.0, 5.0]];
-    assert_eq!(triangles_intersect(&t1, &far), triangles_intersect(&far, &t1));
+    assert_eq!(
+        triangles_intersect(&t1, &far),
+        triangles_intersect(&far, &t1)
+    );
 }
 
 #[test]
@@ -876,7 +929,10 @@ fn tri_intersect_invariant_under_vertex_rotation() {
     let t1: [Vec3; 3] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
     let t2: [Vec3; 3] = [[0.0, -0.5, -1.0], [0.0, 0.5, -1.0], [0.0, 0.0, 1.0]];
     let rot: [Vec3; 3] = [t2[1], t2[2], t2[0]];
-    assert_eq!(triangles_intersect(&t1, &t2), triangles_intersect(&t1, &rot));
+    assert_eq!(
+        triangles_intersect(&t1, &t2),
+        triangles_intersect(&t1, &rot)
+    );
     assert!(triangles_intersect(&t1, &rot));
 }
 

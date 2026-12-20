@@ -103,17 +103,30 @@ fn ask_line(s: &mut Server<TestHandler>, line: &str) -> Value {
 }
 
 fn assert_no_output(s: &mut Server<TestHandler>, msg: Value) {
-    assert_eq!(s.handle_message(&msg.to_string()), None, "notification must give no output");
+    assert_eq!(
+        s.handle_message(&msg.to_string()),
+        None,
+        "notification must give no output"
+    );
 }
 
 /// Checks the error response shape: jsonrpc 2.0, id echoed, error object, no result.
 fn assert_error(resp: &Value, code: i64, id: Value) {
     assert_eq!(resp["jsonrpc"], "2.0", "{resp}");
-    assert!(resp.get("id").is_some(), "id member must be present: {resp}");
+    assert!(
+        resp.get("id").is_some(),
+        "id member must be present: {resp}"
+    );
     assert_eq!(resp["id"], id, "{resp}");
-    assert!(resp.get("result").is_none(), "error response must not carry result: {resp}");
+    assert!(
+        resp.get("result").is_none(),
+        "error response must not carry result: {resp}"
+    );
     assert_eq!(resp["error"]["code"], code, "{resp}");
-    assert!(resp["error"]["message"].is_string(), "error.message must be a string: {resp}");
+    assert!(
+        resp["error"]["message"].is_string(),
+        "error.message must be a string: {resp}"
+    );
 }
 
 fn init_msg(id: Value, version: &str) -> Value {
@@ -145,7 +158,8 @@ fn text_of(resp: &Value) -> Value {
 fn run_serve(input: &str) -> Vec<Value> {
     let mut s = server();
     let mut out: Vec<u8> = Vec::new();
-    s.serve(Cursor::new(input), &mut out).expect("serve must succeed");
+    s.serve(Cursor::new(input), &mut out)
+        .expect("serve must succeed");
     String::from_utf8(out)
         .expect("output must be UTF-8")
         .lines()
@@ -181,8 +195,14 @@ fn initialize_result_contains_protocol_version_capabilities_and_server_info() {
     let mut s = server();
     let resp = ask(&mut s, init_msg(json!(1), "2025-11-25"));
     assert_eq!(resp["result"]["protocolVersion"], "2025-11-25");
-    assert_eq!(resp["result"]["capabilities"], json!({"tools": {"listChanged": false}}));
-    assert_eq!(resp["result"]["serverInfo"], json!({"name": "acceptance-b", "version": "1.2.3"}));
+    assert_eq!(
+        resp["result"]["capabilities"],
+        json!({"tools": {"listChanged": false}})
+    );
+    assert_eq!(
+        resp["result"]["serverInfo"],
+        json!({"name": "acceptance-b", "version": "1.2.3"})
+    );
 }
 
 #[test]
@@ -200,7 +220,11 @@ fn initialize_result_without_instructions_has_exactly_three_keys() {
     // instructions() is None for TestHandler::default(), so no "instructions" key.
     let mut s = server();
     let resp = ask(&mut s, init_msg(json!(1), "2025-11-25"));
-    let mut keys: Vec<&String> = resp["result"].as_object().expect("result object").keys().collect();
+    let mut keys: Vec<&String> = resp["result"]
+        .as_object()
+        .expect("result object")
+        .keys()
+        .collect();
     keys.sort();
     assert_eq!(keys, vec!["capabilities", "protocolVersion", "serverInfo"]);
 }
@@ -235,7 +259,10 @@ fn initialize_echoes_each_supported_version() {
     for v in SUPPORTED_PROTOCOL_VERSIONS {
         let mut s = server();
         let resp = ask(&mut s, init_msg(json!(1), v));
-        assert_eq!(resp["result"]["protocolVersion"], *v, "version {v} must be echoed");
+        assert_eq!(
+            resp["result"]["protocolVersion"], *v,
+            "version {v} must be echoed"
+        );
     }
 }
 
@@ -303,7 +330,10 @@ fn ping_returns_empty_object_result() {
 #[test]
 fn ping_with_string_id_echoes_the_string() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": "p-9", "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": "p-9", "method": "ping"}),
+    );
     assert_eq!(resp["id"], "p-9");
     assert_eq!(resp["result"], json!({}));
 }
@@ -315,7 +345,10 @@ fn ping_with_string_id_echoes_the_string() {
 #[test]
 fn tools_list_returns_handler_tools_in_order_as_json() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
     assert_eq!(
         resp["result"]["tools"],
         json!([
@@ -336,7 +369,10 @@ fn tools_list_returns_handler_tools_in_order_as_json() {
 #[test]
 fn tools_list_entries_have_exactly_name_description_and_input_schema() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
     for tool in resp["result"]["tools"].as_array().expect("tools array") {
         let mut keys: Vec<&String> = tool.as_object().expect("tool object").keys().collect();
         keys.sort();
@@ -347,7 +383,10 @@ fn tools_list_entries_have_exactly_name_description_and_input_schema() {
 #[test]
 fn tools_list_result_has_only_tools_key_and_no_pagination() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
     assert_eq!(resp["result"].as_object().expect("object").len(), 1);
     assert!(resp["result"].get("nextCursor").is_none());
 }
@@ -366,7 +405,10 @@ fn tools_list_with_no_tools_returns_empty_array() {
 #[test]
 fn tooldef_serializes_input_schema_under_camel_case_key() {
     let v = serde_json::to_value(echo_def()).expect("serialize");
-    assert_eq!(v["inputSchema"], json!({"type": "object", "properties": {"msg": {"type": "string"}}}));
+    assert_eq!(
+        v["inputSchema"],
+        json!({"type": "object", "properties": {"msg": {"type": "string"}}})
+    );
     assert!(v.get("input_schema").is_none());
     assert_eq!(v["name"], "echo");
     assert_eq!(v["description"], "Returns its arguments as JSON text");
@@ -502,7 +544,13 @@ fn tool_result_to_json_allows_empty_text() {
 #[test]
 fn tools_call_success_returns_handler_result_as_json() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(10), json!({"name": "echo", "arguments": {"msg": "hi"}})));
+    let resp = ask(
+        &mut s,
+        call_msg(
+            json!(10),
+            json!({"name": "echo", "arguments": {"msg": "hi"}}),
+        ),
+    );
     assert_eq!(resp["result"]["isError"], false);
     assert_eq!(text_of(&resp), json!({"msg": "hi"}));
 }
@@ -510,7 +558,10 @@ fn tools_call_success_returns_handler_result_as_json() {
 #[test]
 fn tools_call_result_has_content_and_is_error_only() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(10), json!({"name": "echo", "arguments": {}})));
+    let resp = ask(
+        &mut s,
+        call_msg(json!(10), json!({"name": "echo", "arguments": {}})),
+    );
     let mut keys: Vec<&String> = resp["result"].as_object().expect("object").keys().collect();
     keys.sort();
     assert_eq!(keys, vec!["content", "isError"]);
@@ -519,15 +570,27 @@ fn tools_call_result_has_content_and_is_error_only() {
 #[test]
 fn tools_call_passes_name_and_arguments_unchanged_to_handler() {
     let mut s = server();
-    ask(&mut s, call_msg(json!(1), json!({"name": "echo", "arguments": {"msg": "x", "n": 2}})));
-    assert_eq!(s.handler().calls, vec![("echo".to_string(), json!({"msg": "x", "n": 2}))]);
+    ask(
+        &mut s,
+        call_msg(
+            json!(1),
+            json!({"name": "echo", "arguments": {"msg": "x", "n": 2}}),
+        ),
+    );
+    assert_eq!(
+        s.handler().calls,
+        vec![("echo".to_string(), json!({"msg": "x", "n": 2}))]
+    );
 }
 
 #[test]
 fn tools_call_tool_error_is_a_result_with_is_error_true_not_jsonrpc_error() {
     let mut s = server();
     let resp = ask(&mut s, call_msg(json!(11), json!({"name": "fail"})));
-    assert!(resp.get("error").is_none(), "tool error must not be a JSON-RPC error: {resp}");
+    assert!(
+        resp.get("error").is_none(),
+        "tool error must not be a JSON-RPC error: {resp}"
+    );
     assert_eq!(
         resp["result"],
         json!({"content": [{"type": "text", "text": "it failed"}], "isError": true})
@@ -544,14 +607,23 @@ fn tools_call_default_arguments_are_empty_object_when_absent() {
 #[test]
 fn tools_call_explicit_empty_object_arguments_pass_through() {
     let mut s = server();
-    ask(&mut s, call_msg(json!(1), json!({"name": "echo", "arguments": {}})));
+    ask(
+        &mut s,
+        call_msg(json!(1), json!({"name": "echo", "arguments": {}})),
+    );
     assert_eq!(s.handler().calls[0].1, json!({}));
 }
 
 #[test]
 fn tools_call_unicode_arguments_round_trip() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(1), json!({"name": "echo", "arguments": {"msg": "héllo ✓"}})));
+    let resp = ask(
+        &mut s,
+        call_msg(
+            json!(1),
+            json!({"name": "echo", "arguments": {"msg": "héllo ✓"}}),
+        ),
+    );
     assert_eq!(text_of(&resp), json!({"msg": "héllo ✓"}));
 }
 
@@ -588,7 +660,10 @@ fn tools_call_missing_name_gives_32602() {
 #[test]
 fn tools_call_missing_params_gives_32602() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call"}),
+    );
     assert_error(&resp, -32602, json!(16));
 }
 
@@ -609,7 +684,10 @@ fn tools_call_non_string_name_gives_32602() {
 #[test]
 fn tools_call_arguments_array_gives_32602_without_calling_handler() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(19), json!({"name": "echo", "arguments": [1, 2]})));
+    let resp = ask(
+        &mut s,
+        call_msg(json!(19), json!({"name": "echo", "arguments": [1, 2]})),
+    );
     assert_error(&resp, -32602, json!(19));
     assert!(s.handler().calls.is_empty());
 }
@@ -617,14 +695,20 @@ fn tools_call_arguments_array_gives_32602_without_calling_handler() {
 #[test]
 fn tools_call_arguments_string_gives_32602() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(20), json!({"name": "echo", "arguments": "text"})));
+    let resp = ask(
+        &mut s,
+        call_msg(json!(20), json!({"name": "echo", "arguments": "text"})),
+    );
     assert_error(&resp, -32602, json!(20));
 }
 
 #[test]
 fn tools_call_arguments_number_gives_32602() {
     let mut s = server();
-    let resp = ask(&mut s, call_msg(json!(21), json!({"name": "echo", "arguments": 3})));
+    let resp = ask(
+        &mut s,
+        call_msg(json!(21), json!({"name": "echo", "arguments": 3})),
+    );
     assert_error(&resp, -32602, json!(21));
 }
 
@@ -712,7 +796,10 @@ fn wrong_jsonrpc_version_gets_32600_with_request_id_echoed() {
 #[test]
 fn jsonrpc_version_must_be_exact_string_2_0() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0.0", "id": 4, "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0.0", "id": 4, "method": "ping"}),
+    );
     assert_error(&resp, -32600, json!(4));
 }
 
@@ -760,21 +847,30 @@ fn invalid_request_is_checked_before_method_dispatch() {
 #[test]
 fn unknown_method_request_gets_32601_with_id() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 12, "method": "tools/destroy"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 12, "method": "tools/destroy"}),
+    );
     assert_error(&resp, -32601, json!(12));
 }
 
 #[test]
 fn method_names_are_case_sensitive() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 13, "method": "Ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 13, "method": "Ping"}),
+    );
     assert_error(&resp, -32601, json!(13));
 }
 
 #[test]
 fn unknown_method_with_string_id_echoes_the_string() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": "u-1", "method": "resources/list"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": "u-1", "method": "resources/list"}),
+    );
     assert_error(&resp, -32601, json!("u-1"));
 }
 
@@ -785,13 +881,19 @@ fn unknown_method_with_string_id_echoes_the_string() {
 #[test]
 fn notifications_initialized_gets_no_output() {
     let mut s = server();
-    assert_no_output(&mut s, json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    assert_no_output(
+        &mut s,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
 }
 
 #[test]
 fn notification_with_unknown_method_gets_no_output() {
     let mut s = server();
-    assert_no_output(&mut s, json!({"jsonrpc": "2.0", "method": "something/unknown"}));
+    assert_no_output(
+        &mut s,
+        json!({"jsonrpc": "2.0", "method": "something/unknown"}),
+    );
 }
 
 #[test]
@@ -832,7 +934,10 @@ fn notification_with_params_gets_no_output() {
 #[test]
 fn numeric_id_is_echoed_as_number_on_success() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 42, "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 42, "method": "ping"}),
+    );
     assert_eq!(resp["id"].as_i64(), Some(42));
     assert!(resp["id"].is_number());
 }
@@ -840,7 +945,10 @@ fn numeric_id_is_echoed_as_number_on_success() {
 #[test]
 fn string_id_is_echoed_as_string_on_success() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": "abc-7", "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": "abc-7", "method": "ping"}),
+    );
     assert_eq!(resp["id"], "abc-7");
     assert!(resp["id"].is_string());
 }
@@ -848,7 +956,10 @@ fn string_id_is_echoed_as_string_on_success() {
 #[test]
 fn numeric_id_is_echoed_on_error() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 99, "method": "nope"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 99, "method": "nope"}),
+    );
     assert_error(&resp, -32601, json!(99));
 }
 
@@ -863,14 +974,20 @@ fn zero_is_a_valid_numeric_id_and_gets_a_response() {
 #[test]
 fn negative_numeric_id_is_echoed() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": -5, "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": -5, "method": "ping"}),
+    );
     assert_eq!(resp["id"], json!(-5));
 }
 
 #[test]
 fn empty_string_id_is_a_valid_id_and_echoed() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": "", "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": "", "method": "ping"}),
+    );
     assert_eq!(resp["id"], "");
     assert!(resp.get("result").is_some());
 }
@@ -878,7 +995,10 @@ fn empty_string_id_is_a_valid_id_and_echoed() {
 #[test]
 fn large_numeric_id_is_echoed_exactly() {
     let mut s = server();
-    let resp = ask(&mut s, json!({"jsonrpc": "2.0", "id": 9007199254740993_i64, "method": "ping"}));
+    let resp = ask(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 9007199254740993_i64, "method": "ping"}),
+    );
     assert_eq!(resp["id"], json!(9007199254740993_i64));
 }
 
@@ -910,9 +1030,18 @@ fn response_is_compact_with_no_space_after_colon() {
 fn tool_text_with_newline_still_gives_single_line_response() {
     let mut s = server();
     let out = s
-        .handle_message(&call_msg(json!(1), json!({"name": "echo", "arguments": {"msg": "line1\nline2"}})).to_string())
+        .handle_message(
+            &call_msg(
+                json!(1),
+                json!({"name": "echo", "arguments": {"msg": "line1\nline2"}}),
+            )
+            .to_string(),
+        )
         .expect("response");
-    assert!(!out.contains('\n'), "raw newline leaked into response: {out}");
+    assert!(
+        !out.contains('\n'),
+        "raw newline leaked into response: {out}"
+    );
     let resp: Value = serde_json::from_str(&out).expect("json");
     assert_eq!(text_of(&resp), json!({"msg": "line1\nline2"}));
 }
@@ -924,8 +1053,10 @@ fn tool_text_with_newline_still_gives_single_line_response() {
 #[test]
 fn serve_answers_each_request_line_in_order() {
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n"
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n"
     );
     let lines = run_serve(input);
     assert_eq!(lines.len(), 2);
@@ -937,10 +1068,12 @@ fn serve_answers_each_request_line_in_order() {
 fn serve_skips_blank_lines() {
     let input = concat!(
         "\n",
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
         "\n",
         "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n",
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n",
         "\n"
     );
     let lines = run_serve(input);
@@ -961,16 +1094,22 @@ fn serve_with_empty_input_returns_ok_and_writes_nothing() {
 
 #[test]
 fn serve_notification_produces_no_output_line() {
-    let input = concat!(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n");
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n"
+    );
     assert!(run_serve(input).is_empty());
 }
 
 #[test]
 fn serve_mixed_notifications_and_requests_only_answers_requests() {
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n"
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n"
     );
     let lines = run_serve(input);
     assert_eq!(lines.len(), 2);
@@ -982,7 +1121,10 @@ fn serve_mixed_notifications_and_requests_only_answers_requests() {
 fn serve_returns_ok_at_eof() {
     let mut s = server();
     let mut out: Vec<u8> = Vec::new();
-    let r = s.serve(Cursor::new(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#), &mut out);
+    let r = s.serve(
+        Cursor::new(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+        &mut out,
+    );
     assert!(r.is_ok());
 }
 
@@ -997,7 +1139,8 @@ fn serve_answers_final_line_without_trailing_newline() {
 fn serve_invalid_json_line_gets_32700_and_serving_continues() {
     let input = concat!(
         "garbage\n",
-        r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#, "\n"
+        r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#,
+        "\n"
     );
     let lines = run_serve(input);
     assert_eq!(lines.len(), 2);
@@ -1011,8 +1154,10 @@ fn serve_writes_newline_after_every_response() {
     let mut s = server();
     let mut out: Vec<u8> = Vec::new();
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n"
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n"
     );
     s.serve(Cursor::new(input), &mut out).expect("serve");
     assert_eq!(out.last(), Some(&b'\n'));
@@ -1024,19 +1169,29 @@ fn serve_flushes_after_each_response() {
     let mut s = server();
     let mut w = Flushes::default();
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, "\n"
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        "\n"
     );
     s.serve(Cursor::new(input), &mut w).expect("serve");
-    assert!(w.flushes >= 3, "expected a flush per response, got {}", w.flushes);
+    assert!(
+        w.flushes >= 3,
+        "expected a flush per response, got {}",
+        w.flushes
+    );
 }
 
 #[test]
 fn serve_runs_tools_call_end_to_end() {
     let input = format!(
         "{}\n",
-        call_msg(json!(7), json!({"name": "echo", "arguments": {"msg": "wire"}}))
+        call_msg(
+            json!(7),
+            json!({"name": "echo", "arguments": {"msg": "wire"}})
+        )
     );
     let lines = run_serve(&input);
     assert_eq!(lines.len(), 1);
@@ -1048,7 +1203,9 @@ fn serve_runs_tools_call_end_to_end() {
 fn serve_handles_many_requests_in_sequence() {
     let mut input = String::new();
     for i in 0..200 {
-        input.push_str(&format!("{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"ping\"}}\n"));
+        input.push_str(&format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"ping\"}}\n"
+        ));
     }
     let lines = run_serve(&input);
     assert_eq!(lines.len(), 200);
@@ -1073,7 +1230,10 @@ fn serve_error_responses_keep_jsonrpc_envelope() {
 fn handler_accessor_sees_calls_made_through_server() {
     let mut s = server();
     assert!(s.handler().calls.is_empty());
-    ask(&mut s, call_msg(json!(1), json!({"name": "echo", "arguments": {}})));
+    ask(
+        &mut s,
+        call_msg(json!(1), json!({"name": "echo", "arguments": {}})),
+    );
     assert_eq!(s.handler().calls.len(), 1);
 }
 
@@ -1093,5 +1253,8 @@ fn server_name_and_version_come_from_handler_not_constants() {
             .expect("response"),
     )
     .expect("json");
-    assert_eq!(resp["result"]["serverInfo"], json!({"name": "bare", "version": "0.0.1"}));
+    assert_eq!(
+        resp["result"]["serverInfo"],
+        json!({"name": "bare", "version": "0.0.1"})
+    );
 }

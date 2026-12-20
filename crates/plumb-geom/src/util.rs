@@ -15,10 +15,14 @@ const BUDGET: u64 = 1_000_000;
 /// specify one; this keeps malformed options from exhausting memory).
 const MAX_SEGMENTS: u32 = 1024;
 
+/// Upper bound on the points copied into composite curves for one top-level call.
+const POINT_BUDGET: u64 = 1 << 24;
+
 /// Recursion state for one top-level geometry call.
 pub(crate) struct State {
     depth: u32,
     budget: u64,
+    points: u64,
 }
 
 impl State {
@@ -26,6 +30,27 @@ impl State {
         State {
             depth: 0,
             budget: BUDGET,
+            points: POINT_BUDGET,
+        }
+    }
+
+    /// Charges one curve evaluation against the budget.
+    pub(crate) fn charge(&mut self, owner: EntityId) -> Result<(), GeomError> {
+        if self.budget == 0 {
+            return Err(invalid(owner, "geometry nesting too deep or too large"));
+        }
+        self.budget -= 1;
+        Ok(())
+    }
+
+    /// Charges `n` curve points copied into a composite against the point budget.
+    pub(crate) fn charge_points(&mut self, owner: EntityId, n: usize) -> Result<(), GeomError> {
+        match self.points.checked_sub(n as u64) {
+            Some(left) => {
+                self.points = left;
+                Ok(())
+            }
+            None => Err(invalid(owner, "composite curve too large")),
         }
     }
 
@@ -49,6 +74,11 @@ impl State {
 /// Number of sides for circles, ellipses and sweeps.
 pub(crate) fn seg_count(opts: &GeomOptions) -> usize {
     opts.circle_segments.clamp(3, MAX_SEGMENTS) as usize
+}
+
+/// Number of points for a full circle or ellipse, and the base of arc sample counts.
+pub(crate) fn curve_segments(opts: &GeomOptions) -> usize {
+    opts.circle_segments.min(MAX_SEGMENTS) as usize
 }
 
 pub(crate) fn invalid(owner: EntityId, msg: &str) -> GeomError {

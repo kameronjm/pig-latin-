@@ -246,7 +246,10 @@ fn canonical_table_part_three() {
     let table = [
         ("IFCDISTRIBUTIONELEMENT", "IfcDistributionElement"),
         ("IFCDISTRIBUTIONFLOWELEMENT", "IfcDistributionFlowElement"),
-        ("IFCDISTRIBUTIONCONTROLELEMENT", "IfcDistributionControlElement"),
+        (
+            "IFCDISTRIBUTIONCONTROLELEMENT",
+            "IfcDistributionControlElement",
+        ),
         ("IFCFLOWSEGMENT", "IfcFlowSegment"),
         ("IFCFLOWFITTING", "IfcFlowFitting"),
         ("IFCFLOWTERMINAL", "IfcFlowTerminal"),
@@ -318,7 +321,10 @@ fn canonical_unknown_plain_name_capitalises_first_letter() {
 fn canonical_name_is_ascii_case_insensitive_on_input() {
     assert_eq!(canonical_type_name("ifcwall"), "IfcWall");
     assert_eq!(canonical_type_name("ifcfoobar"), "IfcFoobar");
-    assert_eq!(canonical_type_name("IfcWallStandardCase"), "IfcWallStandardCase");
+    assert_eq!(
+        canonical_type_name("IfcWallStandardCase"),
+        "IfcWallStandardCase"
+    );
 }
 
 // ------------------------------------------------- product / spatial / opening tables
@@ -326,10 +332,21 @@ fn canonical_name_is_ascii_case_insensitive_on_input() {
 #[test]
 fn every_spatial_type_is_a_product() {
     let spatial = [
-        "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY", "IFCSPACE",
-        "IFCEXTERNALSPATIALELEMENT", "IFCSPATIALZONE", "IFCFACILITY",
-        "IFCFACILITYPART", "IFCBRIDGE", "IFCBRIDGEPART", "IFCROAD",
-        "IFCROADPART", "IFCRAILWAY", "IFCRAILWAYPART", "IFCMARINEFACILITY",
+        "IFCSITE",
+        "IFCBUILDING",
+        "IFCBUILDINGSTOREY",
+        "IFCSPACE",
+        "IFCEXTERNALSPATIALELEMENT",
+        "IFCSPATIALZONE",
+        "IFCFACILITY",
+        "IFCFACILITYPART",
+        "IFCBRIDGE",
+        "IFCBRIDGEPART",
+        "IFCROAD",
+        "IFCROADPART",
+        "IFCRAILWAY",
+        "IFCRAILWAYPART",
+        "IFCMARINEFACILITY",
     ];
     for t in spatial {
         assert!(is_spatial_type(t), "{t} must be spatial");
@@ -340,7 +357,11 @@ fn every_spatial_type_is_a_product() {
 
 #[test]
 fn every_opening_type_is_a_product_and_not_spatial() {
-    for t in ["IFCOPENINGELEMENT", "IFCOPENINGSTANDARDCASE", "IFCVOIDINGFEATURE"] {
+    for t in [
+        "IFCOPENINGELEMENT",
+        "IFCOPENINGSTANDARDCASE",
+        "IFCVOIDINGFEATURE",
+    ] {
         assert!(is_opening_type(t), "{t}");
         assert!(is_product_type(t), "{t}");
         assert!(!is_spatial_type(t), "{t}");
@@ -350,14 +371,39 @@ fn every_opening_type_is_a_product_and_not_spatial() {
 #[test]
 fn listed_building_element_types_are_products() {
     let names = [
-        "IFCWALL", "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE", "IFCCURTAINWALL",
-        "IFCSLAB", "IFCSLABSTANDARDCASE", "IFCSLABELEMENTEDCASE", "IFCROOF",
-        "IFCCOLUMN", "IFCCOLUMNSTANDARDCASE", "IFCBEAM", "IFCBEAMSTANDARDCASE",
-        "IFCMEMBER", "IFCMEMBERSTANDARDCASE", "IFCPLATE", "IFCPLATESTANDARDCASE",
-        "IFCDOOR", "IFCDOORSTANDARDCASE", "IFCWINDOW", "IFCWINDOWSTANDARDCASE",
-        "IFCSTAIR", "IFCSTAIRFLIGHT", "IFCRAMP", "IFCRAMPFLIGHT", "IFCRAILING",
-        "IFCCOVERING", "IFCFOOTING", "IFCPILE", "IFCCHIMNEY", "IFCSHADINGDEVICE",
-        "IFCBUILDINGELEMENTPROXY", "IFCBUILDINGELEMENTPART", "IFCELEMENTASSEMBLY",
+        "IFCWALL",
+        "IFCWALLSTANDARDCASE",
+        "IFCWALLELEMENTEDCASE",
+        "IFCCURTAINWALL",
+        "IFCSLAB",
+        "IFCSLABSTANDARDCASE",
+        "IFCSLABELEMENTEDCASE",
+        "IFCROOF",
+        "IFCCOLUMN",
+        "IFCCOLUMNSTANDARDCASE",
+        "IFCBEAM",
+        "IFCBEAMSTANDARDCASE",
+        "IFCMEMBER",
+        "IFCMEMBERSTANDARDCASE",
+        "IFCPLATE",
+        "IFCPLATESTANDARDCASE",
+        "IFCDOOR",
+        "IFCDOORSTANDARDCASE",
+        "IFCWINDOW",
+        "IFCWINDOWSTANDARDCASE",
+        "IFCSTAIR",
+        "IFCSTAIRFLIGHT",
+        "IFCRAMP",
+        "IFCRAMPFLIGHT",
+        "IFCRAILING",
+        "IFCCOVERING",
+        "IFCFOOTING",
+        "IFCPILE",
+        "IFCCHIMNEY",
+        "IFCSHADINGDEVICE",
+        "IFCBUILDINGELEMENTPROXY",
+        "IFCBUILDINGELEMENTPART",
+        "IFCELEMENTASSEMBLY",
     ];
     for t in names {
         assert!(is_product_type(t), "{t}");
@@ -367,23 +413,68 @@ fn listed_building_element_types_are_products() {
 #[test]
 fn listed_furniture_distribution_and_other_types_are_products() {
     let names = [
-        "IFCFURNISHINGELEMENT", "IFCFURNITURE", "IFCSYSTEMFURNITUREELEMENT",
-        "IFCTRANSPORTELEMENT", "IFCDISCRETEACCESSORY", "IFCFASTENER",
-        "IFCMECHANICALFASTENER", "IFCREINFORCINGBAR", "IFCREINFORCINGMESH", "IFCTENDON",
-        "IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONFLOWELEMENT",
-        "IFCDISTRIBUTIONCONTROLELEMENT", "IFCFLOWSEGMENT", "IFCFLOWFITTING",
-        "IFCFLOWTERMINAL", "IFCFLOWCONTROLLER", "IFCFLOWMOVINGDEVICE",
-        "IFCFLOWSTORAGEDEVICE", "IFCFLOWTREATMENTDEVICE", "IFCENERGYCONVERSIONDEVICE",
-        "IFCDUCTSEGMENT", "IFCDUCTFITTING", "IFCDUCTSILENCER", "IFCAIRTERMINAL",
-        "IFCAIRTERMINALBOX", "IFCDAMPER", "IFCFAN", "IFCPIPESEGMENT", "IFCPIPEFITTING",
-        "IFCVALVE", "IFCPUMP", "IFCTANK", "IFCSANITARYTERMINAL", "IFCWASTETERMINAL",
-        "IFCFIRESUPPRESSIONTERMINAL", "IFCCABLECARRIERSEGMENT", "IFCCABLECARRIERFITTING",
-        "IFCCABLESEGMENT", "IFCCABLEFITTING", "IFCLIGHTFIXTURE", "IFCLAMP", "IFCOUTLET",
-        "IFCSWITCHINGDEVICE", "IFCELECTRICAPPLIANCE", "IFCSENSOR", "IFCALARM",
-        "IFCCONTROLLER", "IFCACTUATOR", "IFCUNITARYEQUIPMENT", "IFCBOILER", "IFCCHILLER",
-        "IFCCOIL", "IFCHEATEXCHANGER", "IFCSPACEHEATER", "IFCELEMENTCOMPONENT",
-        "IFCGEOGRAPHICELEMENT", "IFCCIVILELEMENT", "IFCVIRTUALELEMENT", "IFCANNOTATION",
-        "IFCGRID", "IFCPROXY",
+        "IFCFURNISHINGELEMENT",
+        "IFCFURNITURE",
+        "IFCSYSTEMFURNITUREELEMENT",
+        "IFCTRANSPORTELEMENT",
+        "IFCDISCRETEACCESSORY",
+        "IFCFASTENER",
+        "IFCMECHANICALFASTENER",
+        "IFCREINFORCINGBAR",
+        "IFCREINFORCINGMESH",
+        "IFCTENDON",
+        "IFCDISTRIBUTIONELEMENT",
+        "IFCDISTRIBUTIONFLOWELEMENT",
+        "IFCDISTRIBUTIONCONTROLELEMENT",
+        "IFCFLOWSEGMENT",
+        "IFCFLOWFITTING",
+        "IFCFLOWTERMINAL",
+        "IFCFLOWCONTROLLER",
+        "IFCFLOWMOVINGDEVICE",
+        "IFCFLOWSTORAGEDEVICE",
+        "IFCFLOWTREATMENTDEVICE",
+        "IFCENERGYCONVERSIONDEVICE",
+        "IFCDUCTSEGMENT",
+        "IFCDUCTFITTING",
+        "IFCDUCTSILENCER",
+        "IFCAIRTERMINAL",
+        "IFCAIRTERMINALBOX",
+        "IFCDAMPER",
+        "IFCFAN",
+        "IFCPIPESEGMENT",
+        "IFCPIPEFITTING",
+        "IFCVALVE",
+        "IFCPUMP",
+        "IFCTANK",
+        "IFCSANITARYTERMINAL",
+        "IFCWASTETERMINAL",
+        "IFCFIRESUPPRESSIONTERMINAL",
+        "IFCCABLECARRIERSEGMENT",
+        "IFCCABLECARRIERFITTING",
+        "IFCCABLESEGMENT",
+        "IFCCABLEFITTING",
+        "IFCLIGHTFIXTURE",
+        "IFCLAMP",
+        "IFCOUTLET",
+        "IFCSWITCHINGDEVICE",
+        "IFCELECTRICAPPLIANCE",
+        "IFCSENSOR",
+        "IFCALARM",
+        "IFCCONTROLLER",
+        "IFCACTUATOR",
+        "IFCUNITARYEQUIPMENT",
+        "IFCBOILER",
+        "IFCCHILLER",
+        "IFCCOIL",
+        "IFCHEATEXCHANGER",
+        "IFCSPACEHEATER",
+        "IFCELEMENTCOMPONENT",
+        "IFCGEOGRAPHICELEMENT",
+        "IFCCIVILELEMENT",
+        "IFCVIRTUALELEMENT",
+        "IFCANNOTATION",
+        "IFCGRID",
+        "IFCPROXY",
     ];
     for t in names {
         assert!(is_product_type(t), "{t}");
@@ -393,8 +484,13 @@ fn listed_furniture_distribution_and_other_types_are_products() {
 #[test]
 fn non_product_types_are_not_products() {
     for t in [
-        "IFCPROJECT", "IFCPROPERTYSET", "IFCRELAGGREGATES", "IFCCARTESIANPOINT",
-        "IFCWALLTYPE", "IFCOWNERHISTORY", "IFCEXTRUDEDAREASOLID",
+        "IFCPROJECT",
+        "IFCPROPERTYSET",
+        "IFCRELAGGREGATES",
+        "IFCCARTESIANPOINT",
+        "IFCWALLTYPE",
+        "IFCOWNERHISTORY",
+        "IFCEXTRUDEDAREASOLID",
     ] {
         assert!(!is_product_type(t), "{t} must not be a product");
         assert!(!is_spatial_type(t), "{t} must not be spatial");
@@ -412,10 +508,21 @@ fn product_check_is_case_insensitive() {
 #[test]
 fn spatial_table_members_are_spatial() {
     for t in [
-        "IFCSITE", "IFCBUILDING", "IFCBUILDINGSTOREY", "IFCSPACE",
-        "IFCEXTERNALSPATIALELEMENT", "IFCSPATIALZONE", "IFCFACILITY",
-        "IFCFACILITYPART", "IFCBRIDGE", "IFCBRIDGEPART", "IFCROAD", "IFCROADPART",
-        "IFCRAILWAY", "IFCRAILWAYPART", "IFCMARINEFACILITY",
+        "IFCSITE",
+        "IFCBUILDING",
+        "IFCBUILDINGSTOREY",
+        "IFCSPACE",
+        "IFCEXTERNALSPATIALELEMENT",
+        "IFCSPATIALZONE",
+        "IFCFACILITY",
+        "IFCFACILITYPART",
+        "IFCBRIDGE",
+        "IFCBRIDGEPART",
+        "IFCROAD",
+        "IFCROADPART",
+        "IFCRAILWAY",
+        "IFCRAILWAYPART",
+        "IFCMARINEFACILITY",
     ] {
         assert!(is_spatial_type(t), "{t}");
     }
@@ -424,7 +531,13 @@ fn spatial_table_members_are_spatial() {
 
 #[test]
 fn spatial_check_rejects_elements_openings_and_project() {
-    for t in ["IFCWALL", "IFCDOOR", "IFCOPENINGELEMENT", "IFCPROJECT", "IFCSLAB"] {
+    for t in [
+        "IFCWALL",
+        "IFCDOOR",
+        "IFCOPENINGELEMENT",
+        "IFCPROJECT",
+        "IFCSLAB",
+    ] {
         assert!(!is_spatial_type(t), "{t}");
     }
 }
@@ -449,7 +562,10 @@ fn type_matches_equal_names_and_ignores_ascii_case() {
 
 #[test]
 fn type_matches_different_names_do_not_match_without_group() {
-    assert!(!type_matches("IFCWALL", "IFCWALLTYPE"), "prefix is not a match");
+    assert!(
+        !type_matches("IFCWALL", "IFCWALLTYPE"),
+        "prefix is not a match"
+    );
     assert!(!type_matches("IFCWALL", "IFCSLAB"));
     // IFCWALLSTANDARDCASE is not a group name, so it does not match its base type.
     assert!(!type_matches("IFCWALLSTANDARDCASE", "IFCWALL"));
@@ -491,9 +607,17 @@ fn type_matches_opening_group_is_standardcase_only() {
 #[test]
 fn type_matches_furnishing_and_flow_segment_groups() {
     assert!(type_matches("IFCFURNISHINGELEMENT", "IFCFURNITURE"));
-    assert!(type_matches("IFCFURNISHINGELEMENT", "IFCSYSTEMFURNITUREELEMENT"));
+    assert!(type_matches(
+        "IFCFURNISHINGELEMENT",
+        "IFCSYSTEMFURNITUREELEMENT"
+    ));
     assert!(!type_matches("IFCFURNISHINGELEMENT", "IFCCOVERING"));
-    for t in ["IFCDUCTSEGMENT", "IFCPIPESEGMENT", "IFCCABLECARRIERSEGMENT", "IFCCABLESEGMENT"] {
+    for t in [
+        "IFCDUCTSEGMENT",
+        "IFCPIPESEGMENT",
+        "IFCCABLECARRIERSEGMENT",
+        "IFCCABLESEGMENT",
+    ] {
         assert!(type_matches("IFCFLOWSEGMENT", t), "{t}");
     }
     assert!(!type_matches("IFCFLOWSEGMENT", "IFCDUCTFITTING"));
@@ -501,12 +625,22 @@ fn type_matches_furnishing_and_flow_segment_groups() {
 
 #[test]
 fn type_matches_flow_fitting_and_terminal_groups() {
-    for t in ["IFCDUCTFITTING", "IFCPIPEFITTING", "IFCCABLECARRIERFITTING", "IFCCABLEFITTING"] {
+    for t in [
+        "IFCDUCTFITTING",
+        "IFCPIPEFITTING",
+        "IFCCABLECARRIERFITTING",
+        "IFCCABLEFITTING",
+    ] {
         assert!(type_matches("IFCFLOWFITTING", t), "{t}");
     }
     for t in [
-        "IFCAIRTERMINAL", "IFCSANITARYTERMINAL", "IFCWASTETERMINAL",
-        "IFCFIRESUPPRESSIONTERMINAL", "IFCLIGHTFIXTURE", "IFCLAMP", "IFCOUTLET",
+        "IFCAIRTERMINAL",
+        "IFCSANITARYTERMINAL",
+        "IFCWASTETERMINAL",
+        "IFCFIRESUPPRESSIONTERMINAL",
+        "IFCLIGHTFIXTURE",
+        "IFCLAMP",
+        "IFCOUTLET",
         "IFCELECTRICAPPLIANCE",
     ] {
         assert!(type_matches("IFCFLOWTERMINAL", t), "{t}");
@@ -517,8 +651,14 @@ fn type_matches_flow_fitting_and_terminal_groups() {
 
 #[test]
 fn type_matches_distribution_element_members() {
-    assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONFLOWELEMENT"));
-    assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCDISTRIBUTIONCONTROLELEMENT"));
+    assert!(type_matches(
+        "IFCDISTRIBUTIONELEMENT",
+        "IFCDISTRIBUTIONFLOWELEMENT"
+    ));
+    assert!(type_matches(
+        "IFCDISTRIBUTIONELEMENT",
+        "IFCDISTRIBUTIONCONTROLELEMENT"
+    ));
     // Flow group names themselves are members.
     assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCFLOWSEGMENT"));
     assert!(type_matches("IFCDISTRIBUTIONELEMENT", "IFCFLOWFITTING"));
@@ -533,11 +673,28 @@ fn type_matches_distribution_element_members() {
 #[test]
 fn type_matches_distribution_element_listed_controllers_and_devices() {
     for t in [
-        "IFCFLOWCONTROLLER", "IFCFLOWMOVINGDEVICE", "IFCFLOWSTORAGEDEVICE",
-        "IFCFLOWTREATMENTDEVICE", "IFCENERGYCONVERSIONDEVICE", "IFCDUCTSILENCER",
-        "IFCAIRTERMINALBOX", "IFCDAMPER", "IFCFAN", "IFCVALVE", "IFCPUMP", "IFCTANK",
-        "IFCSWITCHINGDEVICE", "IFCSENSOR", "IFCALARM", "IFCCONTROLLER", "IFCACTUATOR",
-        "IFCUNITARYEQUIPMENT", "IFCBOILER", "IFCCHILLER", "IFCCOIL", "IFCHEATEXCHANGER",
+        "IFCFLOWCONTROLLER",
+        "IFCFLOWMOVINGDEVICE",
+        "IFCFLOWSTORAGEDEVICE",
+        "IFCFLOWTREATMENTDEVICE",
+        "IFCENERGYCONVERSIONDEVICE",
+        "IFCDUCTSILENCER",
+        "IFCAIRTERMINALBOX",
+        "IFCDAMPER",
+        "IFCFAN",
+        "IFCVALVE",
+        "IFCPUMP",
+        "IFCTANK",
+        "IFCSWITCHINGDEVICE",
+        "IFCSENSOR",
+        "IFCALARM",
+        "IFCCONTROLLER",
+        "IFCACTUATOR",
+        "IFCUNITARYEQUIPMENT",
+        "IFCBOILER",
+        "IFCCHILLER",
+        "IFCCOIL",
+        "IFCHEATEXCHANGER",
         "IFCSPACEHEATER",
     ] {
         assert!(type_matches("IFCDISTRIBUTIONELEMENT", t), "{t}");
@@ -546,7 +703,13 @@ fn type_matches_distribution_element_listed_controllers_and_devices() {
 
 #[test]
 fn type_matches_distribution_element_rejects_non_distribution() {
-    for t in ["IFCWALL", "IFCFURNITURE", "IFCSPACE", "IFCPROJECT", "IFCCOVERING"] {
+    for t in [
+        "IFCWALL",
+        "IFCFURNITURE",
+        "IFCSPACE",
+        "IFCPROJECT",
+        "IFCCOVERING",
+    ] {
         assert!(!type_matches("IFCDISTRIBUTIONELEMENT", t), "{t}");
     }
 }
@@ -554,12 +717,29 @@ fn type_matches_distribution_element_rejects_non_distribution() {
 #[test]
 fn type_matches_building_element_members() {
     for t in [
-        "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE", "IFCSLABSTANDARDCASE",
-        "IFCSLABELEMENTEDCASE", "IFCBEAMSTANDARDCASE", "IFCCOLUMNSTANDARDCASE",
-        "IFCMEMBERSTANDARDCASE", "IFCPLATESTANDARDCASE", "IFCDOORSTANDARDCASE",
-        "IFCWINDOWSTANDARDCASE", "IFCROOF", "IFCSTAIR", "IFCSTAIRFLIGHT", "IFCRAMP",
-        "IFCRAMPFLIGHT", "IFCRAILING", "IFCCOVERING", "IFCCURTAINWALL", "IFCFOOTING",
-        "IFCPILE", "IFCCHIMNEY", "IFCSHADINGDEVICE", "IFCBUILDINGELEMENTPROXY",
+        "IFCWALLSTANDARDCASE",
+        "IFCWALLELEMENTEDCASE",
+        "IFCSLABSTANDARDCASE",
+        "IFCSLABELEMENTEDCASE",
+        "IFCBEAMSTANDARDCASE",
+        "IFCCOLUMNSTANDARDCASE",
+        "IFCMEMBERSTANDARDCASE",
+        "IFCPLATESTANDARDCASE",
+        "IFCDOORSTANDARDCASE",
+        "IFCWINDOWSTANDARDCASE",
+        "IFCROOF",
+        "IFCSTAIR",
+        "IFCSTAIRFLIGHT",
+        "IFCRAMP",
+        "IFCRAMPFLIGHT",
+        "IFCRAILING",
+        "IFCCOVERING",
+        "IFCCURTAINWALL",
+        "IFCFOOTING",
+        "IFCPILE",
+        "IFCCHIMNEY",
+        "IFCSHADINGDEVICE",
+        "IFCBUILDINGELEMENTPROXY",
     ] {
         assert!(type_matches("IFCBUILDINGELEMENT", t), "{t}");
     }
@@ -567,7 +747,13 @@ fn type_matches_building_element_members() {
 
 #[test]
 fn type_matches_building_element_rejects_spatial_and_distribution() {
-    for t in ["IFCSPACE", "IFCBUILDINGSTOREY", "IFCDUCTSEGMENT", "IFCFURNITURE", "IFCDISTRIBUTIONELEMENT"] {
+    for t in [
+        "IFCSPACE",
+        "IFCBUILDINGSTOREY",
+        "IFCDUCTSEGMENT",
+        "IFCFURNITURE",
+        "IFCDISTRIBUTIONELEMENT",
+    ] {
         assert!(!type_matches("IFCBUILDINGELEMENT", t), "{t}");
     }
 }
@@ -575,8 +761,13 @@ fn type_matches_building_element_rejects_spatial_and_distribution() {
 #[test]
 fn type_matches_element_matches_non_spatial_products() {
     for t in [
-        "IFCWALL", "IFCWALLSTANDARDCASE", "IFCDOOR", "IFCDUCTSEGMENT",
-        "IFCBUILDINGELEMENTPROXY", "IFCVIRTUALELEMENT", "IFCOPENINGELEMENT",
+        "IFCWALL",
+        "IFCWALLSTANDARDCASE",
+        "IFCDOOR",
+        "IFCDUCTSEGMENT",
+        "IFCBUILDINGELEMENTPROXY",
+        "IFCVIRTUALELEMENT",
+        "IFCOPENINGELEMENT",
     ] {
         assert!(type_matches("IFCELEMENT", t), "{t}");
     }
@@ -584,14 +775,30 @@ fn type_matches_element_matches_non_spatial_products() {
 
 #[test]
 fn type_matches_element_excludes_annotation_grid_proxy_spatial_and_project() {
-    for t in ["IFCANNOTATION", "IFCGRID", "IFCPROXY", "IFCSPACE", "IFCSITE", "IFCBUILDINGSTOREY", "IFCPROJECT", "IFCPROPERTYSET"] {
+    for t in [
+        "IFCANNOTATION",
+        "IFCGRID",
+        "IFCPROXY",
+        "IFCSPACE",
+        "IFCSITE",
+        "IFCBUILDINGSTOREY",
+        "IFCPROJECT",
+        "IFCPROPERTYSET",
+    ] {
         assert!(!type_matches("IFCELEMENT", t), "{t}");
     }
 }
 
 #[test]
 fn type_matches_product_group_matches_every_product() {
-    for t in ["IFCSPACE", "IFCSITE", "IFCANNOTATION", "IFCPROXY", "IFCOPENINGELEMENT", "IFCWALL"] {
+    for t in [
+        "IFCSPACE",
+        "IFCSITE",
+        "IFCANNOTATION",
+        "IFCPROXY",
+        "IFCOPENINGELEMENT",
+        "IFCWALL",
+    ] {
         assert!(type_matches("IFCPRODUCT", t), "{t}");
     }
     for t in ["IFCPROJECT", "IFCWALLTYPE", "IFCRELAGGREGATES"] {
@@ -1094,7 +1301,11 @@ fn door_fills_opening_takes_host_container() {
          #52=IFCRELFILLSELEMENT('f1',$,$,$,#45,#41);",
     );
     let door = info(&index, 41);
-    assert_eq!(door.container, Some(30), "host is the wall, whose container is the storey");
+    assert_eq!(
+        door.container,
+        Some(30),
+        "host is the wall, whose container is the storey"
+    );
     assert_eq!(door.storey, Some(30));
     assert_eq!(index.fills_pairs(), &[(41, 40)]);
     assert!(index.elements().iter().all(|e| e.id != 45));
@@ -1295,7 +1506,10 @@ fn type_sets_are_marked_from_type() {
     assert_eq!(sets.len(), 1);
     assert!(sets[0].from_type);
     assert_eq!(sets[0].name, "Pset_TypeOnly");
-    assert_eq!(sets[0].properties, vec![("FireRating".to_string(), PropValue::Text("1HR".into()))]);
+    assert_eq!(
+        sets[0].properties,
+        vec![("FireRating".to_string(), PropValue::Text("1HR".into()))]
+    );
 }
 
 #[test]
@@ -1315,7 +1529,10 @@ fn occurrence_sets_precede_type_sets_regardless_of_file_order() {
     let flags: Vec<(String, bool)> = sets.iter().map(|s| (s.name.clone(), s.from_type)).collect();
     assert_eq!(
         flags,
-        vec![("Pset_Occ".to_string(), false), ("Pset_Typ".to_string(), true)]
+        vec![
+            ("Pset_Occ".to_string(), false),
+            ("Pset_Typ".to_string(), true)
+        ]
     );
 }
 
@@ -1424,7 +1641,10 @@ fn assert_rel_value(v: PropValue, expected: f64) {
 #[test]
 fn string_values_typed_and_untyped() {
     assert_eq!(one_value("'abc'"), PropValue::Text("abc".into()));
-    assert_eq!(one_value("IFCLABEL('Concrete')"), PropValue::Text("Concrete".into()));
+    assert_eq!(
+        one_value("IFCLABEL('Concrete')"),
+        PropValue::Text("Concrete".into())
+    );
     assert_eq!(one_value("'it''s'"), PropValue::Text("it's".into()));
 }
 
@@ -1445,7 +1665,10 @@ fn enumerated_values_joined_with_comma_space() {
         enum_value("(IFCLABEL('red'),IFCLABEL('blue'))"),
         PropValue::Text("red, blue".into())
     );
-    assert_eq!(enum_value("('a','b','c')"), PropValue::Text("a, b, c".into()));
+    assert_eq!(
+        enum_value("('a','b','c')"),
+        PropValue::Text("a, b, c".into())
+    );
     assert_eq!(enum_value("(1,2,3)"), PropValue::Text("1, 2, 3".into()));
 }
 
@@ -1459,7 +1682,10 @@ fn enumerated_empty_or_absent_values_are_null() {
 
 #[test]
 fn search_default_query_returns_elements_and_spatial_sorted_by_id() {
-    assert_eq!(hits(&Query::default()), vec![30, 31, 40, 41, 42, 43, 44, 50]);
+    assert_eq!(
+        hits(&Query::default()),
+        vec![30, 31, 40, 41, 42, 43, 44, 50]
+    );
 }
 
 #[test]
@@ -1485,47 +1711,71 @@ fn search_includes_spatial_entries_by_type() {
 
 #[test]
 fn search_name_is_case_insensitive_substring() {
-    let q = Query { name: Some("WALL".into()), ..Default::default() };
+    let q = Query {
+        name: Some("WALL".into()),
+        ..Default::default()
+    };
     assert_eq!(hits(&q), vec![40, 41]);
 }
 
 #[test]
 fn search_name_never_matches_unnamed_element() {
     // Slab 43 has no name at all, so a name filter never selects it (no other entry says "floor").
-    let q = Query { name: Some("floor".into()), ..Default::default() };
+    let q = Query {
+        name: Some("floor".into()),
+        ..Default::default()
+    };
     assert!(hits(&q).is_empty());
 }
 
 #[test]
 fn search_name_matches_spatial_entries() {
-    let q = Query { name: Some("office".into()), ..Default::default() };
+    let q = Query {
+        name: Some("office".into()),
+        ..Default::default()
+    };
     assert_eq!(hits(&q), vec![50]);
 }
 
 #[test]
 fn search_global_ids_exact_match() {
-    let q = Query { global_ids: vec!["wall1".into(), "sp1".into()], ..Default::default() };
+    let q = Query {
+        global_ids: vec!["wall1".into(), "sp1".into()],
+        ..Default::default()
+    };
     assert_eq!(hits(&q), vec![40, 50]);
-    let partial = Query { global_ids: vec!["wall".into()], ..Default::default() };
+    let partial = Query {
+        global_ids: vec!["wall".into()],
+        ..Default::default()
+    };
     assert!(hits(&partial).is_empty());
 }
 
 #[test]
 fn search_empty_global_ids_matches_everything() {
-    let q = Query { global_ids: vec![], ..Default::default() };
+    let q = Query {
+        global_ids: vec![],
+        ..Default::default()
+    };
     assert_eq!(hits(&q), hits(&Query::default()));
 }
 
 #[test]
 fn search_storey_filter_includes_storey_entry_itself() {
     // A storey is its own storey, so "level 01" matches the storey, its contents and nothing else.
-    let q = Query { storey: Some("level 01".into()), ..Default::default() };
+    let q = Query {
+        storey: Some("level 01".into()),
+        ..Default::default()
+    };
     assert_eq!(hits(&q), vec![31, 41, 44]);
 }
 
 #[test]
 fn search_storey_filter_includes_contained_and_aggregated_entries() {
-    let q = Query { storey: Some("LEVEL 00".into()), ..Default::default() };
+    let q = Query {
+        storey: Some("LEVEL 00".into()),
+        ..Default::default()
+    };
     assert_eq!(hits(&q), vec![30, 40, 42, 43, 50]);
 }
 
@@ -1537,12 +1787,18 @@ fn search_property_value_true_matches_bool() {
 
 #[test]
 fn search_property_pset_name_is_case_insensitive_and_value_optional() {
-    assert_eq!(hits(&q_prop(Some("pset_wallcommon"), "isexternal", None)), vec![40]);
+    assert_eq!(
+        hits(&q_prop(Some("pset_wallcommon"), "isexternal", None)),
+        vec![40]
+    );
 }
 
 #[test]
 fn search_property_real_matches_numerically() {
-    assert_eq!(hits(&q_prop(None, "ThermalTransmittance", Some("2.5"))), vec![40]);
+    assert_eq!(
+        hits(&q_prop(None, "ThermalTransmittance", Some("2.5"))),
+        vec![40]
+    );
     assert!(hits(&q_prop(None, "ThermalTransmittance", Some("2.6"))).is_empty());
 }
 
@@ -1554,7 +1810,10 @@ fn search_property_text_matches_case_insensitively() {
 #[test]
 fn search_property_from_type_set_is_searchable() {
     // Door 42 gets Pset_DoorCommon through its type object.
-    assert_eq!(hits(&q_prop(Some("Pset_DoorCommon"), "FireExit", Some("false"))), vec![42]);
+    assert_eq!(
+        hits(&q_prop(Some("Pset_DoorCommon"), "FireExit", Some("false"))),
+        vec![42]
+    );
 }
 
 #[test]
@@ -1608,7 +1867,10 @@ fn search_limit_keeps_lowest_ids() {
 
 #[test]
 fn search_limit_zero_returns_nothing() {
-    let q = Query { limit: Some(0), ..Default::default() };
+    let q = Query {
+        limit: Some(0),
+        ..Default::default()
+    };
     assert!(hits(&q).is_empty());
 }
 
@@ -1688,7 +1950,12 @@ fn counts_sorted_by_count_then_name() {
     let counts: Vec<(&str, usize)> = raw.iter().map(|(n, c)| (n.as_str(), *c)).collect();
     assert_eq!(
         counts,
-        vec![("IfcDoor", 2), ("IfcWall", 2), ("IfcSlab", 1), ("IfcWallStandardCase", 1)]
+        vec![
+            ("IfcDoor", 2),
+            ("IfcWall", 2),
+            ("IfcSlab", 1),
+            ("IfcWallStandardCase", 1)
+        ]
     );
 }
 
@@ -1703,4 +1970,3 @@ fn counts_exclude_spatial_entries_and_openings() {
     let counts = index.counts_by_type();
     assert_eq!(counts, vec![("IfcWall".to_string(), 1)]);
 }
-

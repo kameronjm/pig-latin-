@@ -185,11 +185,11 @@ impl Mat4 {
             return None;
         }
         let mut inv = [[0.0; 4]; 4];
-        for r in 0..4 {
-            for c in 0..4 {
+        for (c, column) in inv.iter_mut().enumerate() {
+            for (r, cell) in column.iter_mut().enumerate() {
                 let sign = if (r + c) % 2 == 0 { 1.0 } else { -1.0 };
                 // Adjugate is the transposed cofactor matrix.
-                inv[c][r] = sign * det3(minor(&self.0, r, c)) / det;
+                *cell = sign * det3(minor(&self.0, r, c)) / det;
             }
         }
         Some(Mat4(inv))
@@ -228,9 +228,9 @@ impl Aabb {
 
     /// Grows the box to contain `p`.
     pub fn expand(&mut self, p: Vec3) {
-        for i in 0..3 {
-            self.min[i] = self.min[i].min(p[i]);
-            self.max[i] = self.max[i].max(p[i]);
+        for (i, &v) in p.iter().enumerate() {
+            self.min[i] = self.min[i].min(v);
+            self.max[i] = self.max[i].max(v);
         }
     }
 

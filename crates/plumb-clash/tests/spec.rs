@@ -1,3 +1,4 @@
+#![allow(clippy::vec_init_then_push)]
 //! Independent acceptance suite for plumb-clash (clash-tester-A).
 //!
 //! Black-box: uses only the public API of plumb-clash (including the plumb_math
@@ -208,7 +209,11 @@ fn box_mesh_is_outward_oriented_with_positive_signed_volume() {
 fn l_prism_is_outward_oriented_with_positive_signed_volume() {
     // Footprint area 3 times height 1.
     let m = l_prism();
-    assert!(m.signed_volume() > 0.0, "signed volume {}", m.signed_volume());
+    assert!(
+        m.signed_volume() > 0.0,
+        "signed volume {}",
+        m.signed_volume()
+    );
     close(m.signed_volume(), 3.0);
 }
 
@@ -452,7 +457,10 @@ fn hard_clash_point_is_centre_of_aabb_intersection() {
 #[test]
 fn face_sharing_boxes_are_hard_with_zero_tolerance() {
     // Shared face x = 1: touching counts as intersecting.
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -462,7 +470,10 @@ fn face_sharing_boxes_are_hard_with_zero_tolerance() {
 #[test]
 fn face_sharing_hard_point_lies_on_the_shared_face() {
     // Intersection AABB is [1,1]x[0,1]x[0,1]; its centre is (1, 0.5, 0.5).
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     close_v(out[0].point, [1.0, 0.5, 0.5]);
@@ -471,7 +482,10 @@ fn face_sharing_hard_point_lies_on_the_shared_face() {
 #[test]
 fn face_sharing_boxes_not_reported_with_tolerance_0_01() {
     // Intersection extent in x is 0 < 0.01.
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_tolerance(single(&[1, 2]), 0.01));
     assert!(out.is_empty());
@@ -480,7 +494,10 @@ fn face_sharing_boxes_not_reported_with_tolerance_0_01() {
 #[test]
 fn boxes_touching_along_an_edge_are_hard_with_zero_tolerance() {
     // Share the edge x = 1, y = 1 for z in [0,1].
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 1.0, 0.0], [2.0, 2.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 1.0, 0.0], [2.0, 2.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -490,7 +507,10 @@ fn boxes_touching_along_an_edge_are_hard_with_zero_tolerance() {
 #[test]
 fn boxes_touching_at_a_corner_are_hard_with_zero_tolerance() {
     // Single shared point (1,1,1).
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 1.0, 1.0], [2.0, 2.0, 2.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 1.0, 1.0], [2.0, 2.0, 2.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -500,7 +520,10 @@ fn boxes_touching_at_a_corner_are_hard_with_zero_tolerance() {
 #[test]
 fn box_inside_another_without_surface_contact_is_hard() {
     // Containment: [0.4,0.6]^3 lies inside [0,1]^3 and touches no face.
-    let list = vec![(1, unit_box()), (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -511,7 +534,10 @@ fn box_inside_another_without_surface_contact_is_hard() {
 #[test]
 fn contained_box_hard_point_is_the_small_box_centre() {
     // Intersection AABB equals the small box [0.4,0.6]^3; centre (0.5,0.5,0.5).
-    let list = vec![(1, unit_box()), (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&single(&[1, 2]));
     close_v(out[0].point, [0.5, 0.5, 0.5]);
@@ -520,7 +546,10 @@ fn contained_box_hard_point_is_the_small_box_centre() {
 #[test]
 fn containment_is_reported_whichever_id_is_the_container() {
     // Container has id 7, contained box id 3: sorted output has a = 3, b = 7.
-    let list = vec![(7, unit_box()), (3, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6]))];
+    let list = vec![
+        (7, unit_box()),
+        (3, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6])),
+    ];
     let engine = engine_meshes(&list);
     assert_eq!(pairs(&engine.run(&single(&[7, 3]))), vec![(3, 7)]);
 }
@@ -528,7 +557,10 @@ fn containment_is_reported_whichever_id_is_the_container() {
 #[test]
 fn hard_tolerance_is_inclusive_of_an_extent_equal_to_it() {
     // Overlap in x is [0.5,1], extent 0.5 exactly; tolerance 0.5 keeps it (>=).
-    let list = vec![(1, unit_box()), (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_tolerance(single(&[1, 2]), 0.5));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -536,9 +568,14 @@ fn hard_tolerance_is_inclusive_of_an_extent_equal_to_it() {
 
 #[test]
 fn hard_tolerance_above_the_extent_suppresses_the_clash() {
-    let list = vec![(1, unit_box()), (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
-    assert!(engine.run(&with_tolerance(single(&[1, 2]), 0.51)).is_empty());
+    assert!(engine
+        .run(&with_tolerance(single(&[1, 2]), 0.51))
+        .is_empty());
 }
 
 #[test]
@@ -567,7 +604,10 @@ fn hard_tolerance_passes_when_every_extent_is_large_enough() {
 #[test]
 fn tolerance_applies_to_the_extent_of_a_contained_box() {
     // Small box extents 0.2 (0.6 - 0.4): tolerance 0.1 keeps it.
-    let list = vec![(1, unit_box()), (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6])),
+    ];
     let engine = engine_meshes(&list);
     assert_eq!(
         pairs(&engine.run(&with_tolerance(single(&[1, 2]), 0.1))),
@@ -577,7 +617,10 @@ fn tolerance_applies_to_the_extent_of_a_contained_box() {
 
 #[test]
 fn tolerance_larger_than_contained_extent_suppresses_it() {
-    let list = vec![(1, unit_box()), (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.4, 0.4, 0.4], [0.6, 0.6, 0.6])),
+    ];
     let engine = engine_meshes(&list);
     assert!(engine.run(&with_tolerance(single(&[1, 2]), 0.3)).is_empty());
 }
@@ -585,7 +628,10 @@ fn tolerance_larger_than_contained_extent_suppresses_it() {
 #[test]
 fn negative_tolerance_is_ignored() {
     // Tolerance applies only if > 0, so a face-sharing pair is still reported.
-    let list = vec![(1, unit_box()), (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_tolerance(single(&[1, 2]), -1.0));
     assert_eq!(pairs(&out), vec![(1, 2)]);
@@ -595,7 +641,10 @@ fn negative_tolerance_is_ignored() {
 fn tolerance_filtered_intersection_is_not_reported_as_clearance() {
     // Overlap 0.1 in x is rejected by tolerance 0.5. Intersecting pairs are never
     // reported as clearance, so with clearance 1.0 the output is still empty.
-    let list = vec![(1, unit_box()), (2, boxed([0.9, 0.0, 0.0], [1.9, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.9, 0.0, 0.0], [1.9, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let t = with_clearance(with_tolerance(single(&[1, 2]), 0.5), 1.0);
     assert!(engine.run(&t).is_empty());
@@ -603,7 +652,10 @@ fn tolerance_filtered_intersection_is_not_reported_as_clearance() {
 
 #[test]
 fn intersecting_pair_is_reported_once_as_hard_when_clearance_is_set() {
-    let list = vec![(1, unit_box()), (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([0.5, 0.0, 0.0], [1.5, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 1.0));
     assert_eq!(out.len(), 1);
@@ -617,7 +669,10 @@ fn intersecting_pair_is_reported_once_as_hard_when_clearance_is_set() {
 
 #[test]
 fn gap_of_0_03_is_a_clearance_clash_within_0_05() {
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 0.05));
     assert_eq!(out.len(), 1);
@@ -628,7 +683,10 @@ fn gap_of_0_03_is_a_clearance_clash_within_0_05() {
 #[test]
 fn clearance_distance_is_the_gap() {
     // Faces at x = 1 and x = 1.03 are the closest faces; distance 0.03.
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 0.05));
     close(out[0].distance, 0.03);
@@ -636,15 +694,23 @@ fn clearance_distance_is_the_gap() {
 
 #[test]
 fn gap_of_0_06_is_not_reported_with_clearance_0_05() {
-    let list = vec![(1, unit_box()), (2, boxed([1.06, 0.0, 0.0], [2.06, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.06, 0.0, 0.0], [2.06, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
-    assert!(engine.run(&with_clearance(single(&[1, 2]), 0.05)).is_empty());
+    assert!(engine
+        .run(&with_clearance(single(&[1, 2]), 0.05))
+        .is_empty());
 }
 
 #[test]
 fn clearance_point_is_midpoint_of_the_closest_points_for_a_face_gap() {
     // Closest points have x = 1 and x = 1.03 (y, z not unique), so the midpoint x is 1.015.
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 0.05));
     close(out[0].point[0], 1.015);
@@ -655,7 +721,10 @@ fn clearance_point_is_midpoint_of_the_closest_points_for_a_face_gap() {
 #[test]
 fn clearance_corner_pair_point_is_unique_midpoint() {
     // Boxes [0,1]^3 and [2,3]^3: unique closest points (1,1,1) and (2,2,2); distance sqrt(3).
-    let list = vec![(1, unit_box()), (2, boxed([2.0, 2.0, 2.0], [3.0, 3.0, 3.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([2.0, 2.0, 2.0], [3.0, 3.0, 3.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 1.8));
     assert_eq!(out.len(), 1);
@@ -665,7 +734,10 @@ fn clearance_corner_pair_point_is_unique_midpoint() {
 
 #[test]
 fn clearance_corner_pair_not_reported_when_clearance_is_below_sqrt3() {
-    let list = vec![(1, unit_box()), (2, boxed([2.0, 2.0, 2.0], [3.0, 3.0, 3.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([2.0, 2.0, 2.0], [3.0, 3.0, 3.0])),
+    ];
     let engine = engine_meshes(&list);
     assert!(engine.run(&with_clearance(single(&[1, 2]), 1.7)).is_empty());
 }
@@ -697,14 +769,20 @@ fn clearance_below_surface_distance_is_not_reported_even_if_aabbs_are_close() {
 #[test]
 fn clearance_gap_exactly_equal_to_clearance_is_not_reported() {
     // Gap 0.5 is exact in binary; the rule is strict (distance < clearance).
-    let list = vec![(1, unit_box()), (2, boxed([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.5, 0.0, 0.0], [2.5, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     assert!(engine.run(&with_clearance(single(&[1, 2]), 0.5)).is_empty());
 }
 
 #[test]
 fn clearance_gap_just_below_clearance_is_reported() {
-    let list = vec![(1, unit_box()), (2, boxed([1.5, 0.0, 0.0], [2.5, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.5, 0.0, 0.0], [2.5, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let out = engine.run(&with_clearance(single(&[1, 2]), 0.5000001));
     assert_eq!(out.len(), 1);
@@ -713,29 +791,43 @@ fn clearance_gap_just_below_clearance_is_reported() {
 
 #[test]
 fn clearance_none_disables_clearance_checks() {
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     assert!(engine.run(&single(&[1, 2])).is_empty());
 }
 
 #[test]
 fn clearance_zero_disables_clearance_checks() {
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     assert!(engine.run(&with_clearance(single(&[1, 2]), 0.0)).is_empty());
 }
 
 #[test]
 fn clearance_negative_disables_clearance_checks() {
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
-    assert!(engine.run(&with_clearance(single(&[1, 2]), -1.0)).is_empty());
+    assert!(engine
+        .run(&with_clearance(single(&[1, 2]), -1.0))
+        .is_empty());
 }
 
 #[test]
 fn clearance_is_not_affected_by_tolerance() {
     // Tolerance is documented only for hard clashes; the clearance pair is still reported.
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let t = with_tolerance(with_clearance(single(&[1, 2]), 0.05), 1.0);
     let out = engine.run(&t);
@@ -745,7 +837,10 @@ fn clearance_is_not_affected_by_tolerance() {
 
 #[test]
 fn clearance_pair_skipped_when_listed_in_ignore_pairs() {
-    let list = vec![(1, unit_box()), (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0]))];
+    let list = vec![
+        (1, unit_box()),
+        (2, boxed([1.03, 0.0, 0.0], [2.03, 1.0, 1.0])),
+    ];
     let engine = engine_meshes(&list);
     let t = with_ignore(with_clearance(single(&[1, 2]), 0.05), &[(2, 1)]);
     assert!(engine.run(&t).is_empty());
@@ -853,8 +948,14 @@ fn parallel_triangles_distance_is_the_plane_separation() {
     let t2 = [[0.0, 0.0, 3.0], [1.0, 0.0, 3.0], [0.0, 1.0, 3.0]];
     let (d, pa, pb) = triangle_distance(&t_unit_z0(), &t2);
     close(d, 3.0);
-    assert!(on_triangle(pa, &t_unit_z0()), "pa {pa:?} must lie on the first triangle");
-    assert!(on_triangle(pb, &t2), "pb {pb:?} must lie on the second triangle");
+    assert!(
+        on_triangle(pa, &t_unit_z0()),
+        "pa {pa:?} must lie on the first triangle"
+    );
+    assert!(
+        on_triangle(pb, &t2),
+        "pb {pb:?} must lie on the second triangle"
+    );
     close(vlen(vsub(pa, pb)), d);
 }
 
@@ -969,17 +1070,26 @@ fn point_in_mesh_l_prism_above_and_below_are_outside() {
 
 #[test]
 fn meshes_intersect_overlapping_boxes() {
-    assert!(meshes_intersect(&unit_box(), &boxed([0.5, 0.5, 0.5], [1.5, 1.5, 1.5])));
+    assert!(meshes_intersect(
+        &unit_box(),
+        &boxed([0.5, 0.5, 0.5], [1.5, 1.5, 1.5])
+    ));
 }
 
 #[test]
 fn meshes_intersect_disjoint_boxes() {
-    assert!(!meshes_intersect(&unit_box(), &boxed([3.0, 0.0, 0.0], [4.0, 1.0, 1.0])));
+    assert!(!meshes_intersect(
+        &unit_box(),
+        &boxed([3.0, 0.0, 0.0], [4.0, 1.0, 1.0])
+    ));
 }
 
 #[test]
 fn meshes_intersect_face_touching_boxes() {
-    assert!(meshes_intersect(&unit_box(), &boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])));
+    assert!(meshes_intersect(
+        &unit_box(),
+        &boxed([1.0, 0.0, 0.0], [2.0, 1.0, 1.0])
+    ));
 }
 
 #[test]
@@ -1130,7 +1240,9 @@ fn grid_with_overlapping_neighbours_gives_1482_hard_clashes() {
     let engine = engine_meshes(&list);
     let out = engine.run(&with_tolerance(single(&all_ids(400)), 0.05));
     assert_eq!(out.len(), 1482);
-    assert!(out.iter().all(|c| c.kind == ClashKind::Hard && c.distance == 0.0));
+    assert!(out
+        .iter()
+        .all(|c| c.kind == ClashKind::Hard && c.distance == 0.0));
 }
 
 #[test]
@@ -1138,7 +1250,9 @@ fn grid_overlaps_are_suppressed_by_tolerance_above_0_1() {
     // Every overlap extent is 0.1, so tolerance 0.15 removes them all.
     let list = grid_boxes(20, 0.9, 1.0);
     let engine = engine_meshes(&list);
-    assert!(engine.run(&with_tolerance(single(&all_ids(400)), 0.15)).is_empty());
+    assert!(engine
+        .run(&with_tolerance(single(&all_ids(400)), 0.15))
+        .is_empty());
 }
 
 #[test]

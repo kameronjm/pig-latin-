@@ -1,6 +1,6 @@
 //! Profile definitions as counter-clockwise outer outlines in metres (xy plane).
 
-use crate::curve::curve_points;
+use crate::curve::{curve_points, MERGE_TOL};
 use crate::place::{operator2d, optional_axis2};
 use crate::util::{ent, is_absent, nonneg_length, seg_count, target, State};
 use crate::{GeomError, GeomOptions};
@@ -160,7 +160,7 @@ fn shape(
         }
         "IFCARBITRARYCLOSEDPROFILEDEF" | "IFCARBITRARYPROFILEDEFWITHVOIDS" => {
             let outer = target(file, id, e.arg(2), "OuterCurve")?;
-            let pts = curve_points(file, outer.id, opts)?;
+            let pts = curve_points(file, outer.id, opts, st)?;
             Ok(pts.into_iter().map(|p| [p[0], p[1]]).collect())
         }
         "IFCDERIVEDPROFILEDEF" => {
@@ -199,11 +199,17 @@ pub(crate) fn apply2(m: &Mat4, p: [f64; 2]) -> [f64; 2] {
     [q[0], q[1]]
 }
 
-/// Removes repeated points (consecutive, and a closing repeat) and orders the outline
-/// counter-clockwise.
-pub(crate) fn clean_outline(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    pts.dedup();
-    while pts.len() > 1 && pts.first() == pts.last() {
+/// Removes repeated points (consecutive within 1e-9 m, and a closing repeat) and orders the
+/// outline counter-clockwise.
+pub(crate) fn clean_outline(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let near = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < MERGE_TOL;
+    let mut pts: Vec<[f64; 2]> = pts.into_iter().fold(Vec::new(), |mut out, p| {
+        if out.last().is_none_or(|q| !near(q, &p)) {
+            out.push(p);
+        }
+        out
+    });
+    while pts.len() > 1 && near(&pts[0], &pts[pts.len() - 1]) {
         pts.pop();
     }
     let area2: f64 = pts

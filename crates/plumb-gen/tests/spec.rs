@@ -167,7 +167,9 @@ fn parse_arg(raw: &str) -> Arg {
         Some('.')
             if s.len() > 2
                 && s.ends_with('.')
-                && s[1..s.len() - 1].chars().all(|c| c.is_ascii_alphabetic() || c == '_') =>
+                && s[1..s.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '_') =>
         {
             Arg::Enum(s[1..s.len() - 1].to_string())
         }
@@ -191,7 +193,10 @@ fn parse_arg(raw: &str) -> Arg {
 fn parse_call(s: &str) -> (String, Vec<Arg>) {
     let open = s.find('(').expect("missing '('");
     let close = s.rfind(')').expect("missing ')'");
-    (s[..open].trim().to_ascii_uppercase(), parse_args(&s[open + 1..close]))
+    (
+        s[..open].trim().to_ascii_uppercase(),
+        parse_args(&s[open + 1..close]),
+    )
 }
 
 #[derive(Debug)]
@@ -212,18 +217,37 @@ struct Frame {
 
 impl Frame {
     fn identity() -> Frame {
-        Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }
+        Frame {
+            o: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        }
     }
     /// Point in this frame's local coordinates to parent coordinates.
     fn apply(&self, p: V3) -> V3 {
-        vadd(self.o, vadd(vmul(self.x, p[0]), vadd(vmul(self.y, p[1]), vmul(self.z, p[2]))))
+        vadd(
+            self.o,
+            vadd(
+                vmul(self.x, p[0]),
+                vadd(vmul(self.y, p[1]), vmul(self.z, p[2])),
+            ),
+        )
     }
     fn dirx(&self, v: V3) -> V3 {
-        vadd(vmul(self.x, v[0]), vadd(vmul(self.y, v[1]), vmul(self.z, v[2])))
+        vadd(
+            vmul(self.x, v[0]),
+            vadd(vmul(self.y, v[1]), vmul(self.z, v[2])),
+        )
     }
     /// `self` is the parent frame, `r` is expressed in it.
     fn compose(&self, r: &Frame) -> Frame {
-        Frame { o: self.apply(r.o), x: self.dirx(r.x), y: self.dirx(r.y), z: self.dirx(r.z) }
+        Frame {
+            o: self.apply(r.o),
+            x: self.dirx(r.x),
+            y: self.dirx(r.y),
+            z: self.dirx(r.z),
+        }
     }
 }
 
@@ -240,7 +264,11 @@ fn vdot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn vcross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn vnorm(a: V3) -> V3 {
     let l = vdot(a, a).sqrt();
@@ -252,8 +280,16 @@ fn vnorm(a: V3) -> V3 {
 }
 
 fn pad3(nums: Vec<f64>) -> V3 {
-    assert!(nums.len() == 2 || nums.len() == 3, "coordinate count {}", nums.len());
-    [nums[0], nums[1], if nums.len() == 3 { nums[2] } else { 0.0 }]
+    assert!(
+        nums.len() == 2 || nums.len() == 3,
+        "coordinate count {}",
+        nums.len()
+    );
+    [
+        nums[0],
+        nums[1],
+        if nums.len() == 3 { nums[2] } else { 0.0 },
+    ]
 }
 
 impl Doc {
@@ -276,11 +312,18 @@ impl Doc {
             }
         }
         let index = data.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
-        Doc { header, data, index }
+        Doc {
+            header,
+            data,
+            index,
+        }
     }
 
     fn get(&self, id: u64) -> &Ent {
-        let i = *self.index.get(&id).unwrap_or_else(|| panic!("entity #{id} missing"));
+        let i = *self
+            .index
+            .get(&id)
+            .unwrap_or_else(|| panic!("entity #{id} missing"));
         &self.data[i]
     }
 
@@ -289,8 +332,11 @@ impl Doc {
     }
 
     fn named(&self, ty: &str, name: &str) -> &Ent {
-        let found: Vec<&Ent> =
-            self.data.iter().filter(|e| e.ty == ty && e.args.get(2).and_then(|a| a.string()) == Some(name)).collect();
+        let found: Vec<&Ent> = self
+            .data
+            .iter()
+            .filter(|e| e.ty == ty && e.args.get(2).and_then(|a| a.string()) == Some(name))
+            .collect();
         assert_eq!(found.len(), 1, "expected exactly one {ty} named {name:?}");
         found[0]
     }
@@ -298,13 +344,27 @@ impl Doc {
     fn point(&self, id: u64) -> V3 {
         let e = self.get(id);
         assert_eq!(e.ty, "IFCCARTESIANPOINT");
-        pad3(e.arg(0).list().expect("coordinate list").iter().map(|a| a.num().expect("number")).collect())
+        pad3(
+            e.arg(0)
+                .list()
+                .expect("coordinate list")
+                .iter()
+                .map(|a| a.num().expect("number"))
+                .collect(),
+        )
     }
 
     fn direction(&self, id: u64) -> V3 {
         let e = self.get(id);
         assert_eq!(e.ty, "IFCDIRECTION");
-        pad3(e.arg(0).list().expect("ratio list").iter().map(|a| a.num().expect("number")).collect())
+        pad3(
+            e.arg(0)
+                .list()
+                .expect("ratio list")
+                .iter()
+                .map(|a| a.num().expect("number"))
+                .collect(),
+        )
     }
 
     fn axis3(&self, id: u64) -> Frame {
@@ -333,7 +393,12 @@ impl Doc {
             None => [1.0, 0.0, 0.0],
         };
         let z = [0.0, 0.0, 1.0];
-        Frame { o, x, y: vcross(z, x), z }
+        Frame {
+            o,
+            x,
+            y: vcross(z, x),
+            z,
+        }
     }
 
     fn local(&self, id: u64) -> Frame {
@@ -405,14 +470,20 @@ fn same_box(a: Bx, b: Bx) -> bool {
 }
 
 fn assert_box(actual: Bx, expected: Bx, what: &str) {
-    assert!(same_box(actual, expected), "{what}: actual {actual:?}, expected {expected:?}");
+    assert!(
+        same_box(actual, expected),
+        "{what}: actual {actual:?}, expected {expected:?}"
+    );
 }
 
 fn assert_same_boxes(actual: &[Bx], expected: &[Bx], what: &str) {
     assert_eq!(actual.len(), expected.len(), "{what}: number of boxes");
     let mut used = vec![false; actual.len()];
     for e in expected {
-        let hit = actual.iter().enumerate().position(|(i, a)| !used[i] && same_box(*a, *e));
+        let hit = actual
+            .iter()
+            .enumerate()
+            .position(|(i, a)| !used[i] && same_box(*a, *e));
         match hit {
             Some(i) => used[i] = true,
             None => panic!("{what}: no actual box equal to {e:?}"),
@@ -476,8 +547,15 @@ fn named_m(doc: &Doc, ty: &str, name: &str, o: &GenOptions) -> Bx {
     box_m(doc, doc.named(ty, name), o)
 }
 
-const PRODUCTS: &[&str] =
-    &["IFCWALL", "IFCSLAB", "IFCCOLUMN", "IFCBEAM", "IFCDOOR", "IFCDUCTSEGMENT", "IFCOPENINGELEMENT"];
+const PRODUCTS: &[&str] = &[
+    "IFCWALL",
+    "IFCSLAB",
+    "IFCCOLUMN",
+    "IFCBEAM",
+    "IFCDOOR",
+    "IFCDUCTSEGMENT",
+    "IFCOPENINGELEMENT",
+];
 
 const ROOTED: &[&str] = &[
     "IFCPROJECT",
@@ -500,7 +578,10 @@ const ROOTED: &[&str] = &[
 ];
 
 fn elements(doc: &Doc) -> Vec<&Ent> {
-    doc.data.iter().filter(|e| PRODUCTS.contains(&e.ty.as_str())).collect()
+    doc.data
+        .iter()
+        .filter(|e| PRODUCTS.contains(&e.ty.as_str()))
+        .collect()
 }
 
 /// Storey entity that contains element `id` through IfcRelContainedInSpatialStructure.
@@ -514,7 +595,16 @@ fn storey_of(doc: &Doc, id: u64) -> &Ent {
 }
 
 fn counts_of(s: &GenSummary) -> [usize; 8] {
-    [s.storeys, s.columns, s.beams, s.slabs, s.walls, s.doors, s.ducts, s.expected_duct_beam_clashes]
+    [
+        s.storeys,
+        s.columns,
+        s.beams,
+        s.slabs,
+        s.walls,
+        s.doors,
+        s.ducts,
+        s.expected_duct_beam_clashes,
+    ]
 }
 
 /// Per-type instance counts written to the file, in the same order as `counts_of`
@@ -554,7 +644,10 @@ fn exp_slab(o: &GenOptions, k: u32) -> Bx {
 fn exp_column(o: &GenOptions, k: u32, i: u32, j: u32) -> Bx {
     let (xi, yj) = (i as f64 * o.bay_size, j as f64 * o.bay_size);
     let z = z_of(o, k);
-    ([xi - 0.2, yj - 0.2, z], [xi + 0.2, yj + 0.2, z + o.storey_height - 0.75])
+    (
+        [xi - 0.2, yj - 0.2, z],
+        [xi + 0.2, yj + 0.2, z + o.storey_height - 0.75],
+    )
 }
 
 /// Beam along x on grid line y_j, spanning bay i.
@@ -563,7 +656,10 @@ fn exp_xbeam(o: &GenOptions, k: u32, i: u32, j: u32) -> Bx {
     let yj = j as f64 * o.bay_size;
     let z = z_of(o, k);
     let h = o.storey_height;
-    ([x0 + 0.2, yj - 0.15, z + h - 0.75], [x1 - 0.2, yj + 0.15, z + h - 0.25])
+    (
+        [x0 + 0.2, yj - 0.15, z + h - 0.75],
+        [x1 - 0.2, yj + 0.15, z + h - 0.25],
+    )
 }
 
 /// Beam along y on grid line x_i, spanning bay j.
@@ -572,7 +668,10 @@ fn exp_ybeam(o: &GenOptions, k: u32, i: u32, j: u32) -> Bx {
     let (y0, y1) = (j as f64 * o.bay_size, (j + 1) as f64 * o.bay_size);
     let z = z_of(o, k);
     let h = o.storey_height;
-    ([xi - 0.15, y0 + 0.2, z + h - 0.75], [xi + 0.15, y1 - 0.2, z + h - 0.25])
+    (
+        [xi - 0.15, y0 + 0.2, z + h - 0.75],
+        [xi + 0.15, y1 - 0.2, z + h - 0.25],
+    )
 }
 
 fn exp_wall(o: &GenOptions, k: u32, side: char) -> Bx {
@@ -601,7 +700,7 @@ fn exp_duct(o: &GenOptions, k: u32, d: u32) -> Bx {
     let z = z_of(o, k);
     let j = d % o.bays_y;
     let yc = (j as f64 + 0.5) * o.bay_size + 0.6 * ((d / o.bays_y) as f64);
-    let (zl, zh) = if o.clash_ducts && d % 2 == 0 {
+    let (zl, zh) = if o.clash_ducts && d.is_multiple_of(2) {
         (z + h - 0.65, z + h - 0.35)
     } else {
         (z + h - 1.15, z + h - 0.85)
@@ -635,8 +734,16 @@ fn expected_beams_storey(o: &GenOptions, k: u32) -> Vec<Bx> {
 
 /// Number of pairs (duct, beam) whose boxes overlap with positive volume.
 fn duct_beam_overlaps(doc: &Doc, o: &GenOptions) -> usize {
-    let ducts: Vec<Bx> = doc.of("IFCDUCTSEGMENT").into_iter().map(|d| box_m(doc, d, o)).collect();
-    let beams: Vec<Bx> = doc.of("IFCBEAM").into_iter().map(|b| box_m(doc, b, o)).collect();
+    let ducts: Vec<Bx> = doc
+        .of("IFCDUCTSEGMENT")
+        .into_iter()
+        .map(|d| box_m(doc, d, o))
+        .collect();
+    let beams: Vec<Bx> = doc
+        .of("IFCBEAM")
+        .into_iter()
+        .map(|b| box_m(doc, b, o))
+        .collect();
     let mut n = 0;
     for a in &ducts {
         for b in &beams {
@@ -692,7 +799,10 @@ fn harness_parses_quotes_nested_lists_typed_and_null_values() {
 #[test]
 fn harness_parses_every_data_line_of_generated_default_file() {
     let (text, _, doc) = build(&default_opts());
-    let lines = text.lines().filter(|l| l.trim_start().starts_with('#')).count();
+    let lines = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .count();
     assert_eq!(doc.data.len(), lines);
     assert_eq!(doc.index.len(), lines, "no duplicate instance ids");
 }
@@ -704,7 +814,11 @@ fn harness_parses_every_data_line_of_generated_default_file() {
 #[test]
 fn header_opens_with_iso_marker_and_ends_with_end_marker() {
     let (text, _, _) = build(&default_opts());
-    let lines: Vec<&str> = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
     assert_eq!(lines.first().copied(), Some("ISO-10303-21;"));
     assert_eq!(lines.get(1).copied(), Some("HEADER;"));
     assert_eq!(lines.last().copied(), Some("END-ISO-10303-21;"));
@@ -721,8 +835,18 @@ fn header_section_precedes_data_section() {
 #[test]
 fn header_file_description_is_view_definition_with_2_1() {
     let (_, _, doc) = build(&default_opts());
-    let fd = doc.header.iter().find(|e| e.ty == "FILE_DESCRIPTION").expect("FILE_DESCRIPTION");
-    let descs: Vec<&str> = fd.arg(0).list().expect("list").iter().filter_map(|a| a.string()).collect();
+    let fd = doc
+        .header
+        .iter()
+        .find(|e| e.ty == "FILE_DESCRIPTION")
+        .expect("FILE_DESCRIPTION");
+    let descs: Vec<&str> = fd
+        .arg(0)
+        .list()
+        .expect("list")
+        .iter()
+        .filter_map(|a| a.string())
+        .collect();
     assert_eq!(descs, vec!["ViewDefinition [DesignTransferView]"]);
     assert_eq!(fd.arg(1).string(), Some("2;1"));
 }
@@ -730,7 +854,11 @@ fn header_file_description_is_view_definition_with_2_1() {
 #[test]
 fn header_file_name_has_name_and_originating_system() {
     let (_, _, doc) = build(&default_opts());
-    let fname = doc.header.iter().find(|e| e.ty == "FILE_NAME").expect("FILE_NAME");
+    let fname = doc
+        .header
+        .iter()
+        .find(|e| e.ty == "FILE_NAME")
+        .expect("FILE_NAME");
     // IFC FILE_NAME order: 0 Name, 1 TimeStamp, 2 Author, 3 Organization,
     // 4 PreprocessorVersion, 5 OriginatingSystem, 6 Authorization.
     assert_eq!(fname.s(0), "plumb-gen.ifc");
@@ -740,8 +868,18 @@ fn header_file_name_has_name_and_originating_system() {
 #[test]
 fn header_file_schema_is_ifc4() {
     let (_, _, doc) = build(&default_opts());
-    let fs = doc.header.iter().find(|e| e.ty == "FILE_SCHEMA").expect("FILE_SCHEMA");
-    let names: Vec<&str> = fs.arg(0).list().expect("list").iter().filter_map(|a| a.string()).collect();
+    let fs = doc
+        .header
+        .iter()
+        .find(|e| e.ty == "FILE_SCHEMA")
+        .expect("FILE_SCHEMA");
+    let names: Vec<&str> = fs
+        .arg(0)
+        .list()
+        .expect("list")
+        .iter()
+        .filter_map(|a| a.string())
+        .collect();
     assert_eq!(names, vec!["IFC4"]);
 }
 
@@ -838,7 +976,10 @@ fn non_square_grid_column_and_beam_counts() {
 fn zero_storeys_gives_all_zero_counts() {
     let (text, s, _) = build(&opts(0, 4, 3, 2, true, true));
     assert_eq!(counts_of(&s), [0; 8]);
-    let lines = text.lines().filter(|l| l.trim_start().starts_with('#')).count();
+    let lines = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .count();
     assert_eq!(s.entities, lines);
 }
 
@@ -891,9 +1032,16 @@ fn file_counts_match_summary_clash_off_wide_grid() {
 
 #[test]
 fn summary_entities_equals_number_of_instance_lines() {
-    for o in [default_opts(), opts(1, 1, 1, 0, true, true), opts(2, 2, 3, 3, false, false)] {
+    for o in [
+        default_opts(),
+        opts(1, 1, 1, 0, true, true),
+        opts(2, 2, 3, 3, false, false),
+    ] {
         let (text, s, _) = build(&o);
-        let lines = text.lines().filter(|l| l.trim_start().starts_with('#')).count();
+        let lines = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with('#'))
+            .count();
         assert_eq!(s.entities, lines);
     }
 }
@@ -1122,8 +1270,14 @@ fn element_predefined_types_are_standard_floor_rigid_opening() {
     let (_, _, doc) = build(&default_opts());
     assert_eq!(doc.of("IFCWALL")[0].arg(8).enum_name(), Some("STANDARD"));
     assert_eq!(doc.of("IFCSLAB")[0].arg(8).enum_name(), Some("FLOOR"));
-    assert_eq!(doc.of("IFCDUCTSEGMENT")[0].arg(8).enum_name(), Some("RIGIDSEGMENT"));
-    assert_eq!(doc.of("IFCOPENINGELEMENT")[0].arg(8).enum_name(), Some("OPENING"));
+    assert_eq!(
+        doc.of("IFCDUCTSEGMENT")[0].arg(8).enum_name(),
+        Some("RIGIDSEGMENT")
+    );
+    assert_eq!(
+        doc.of("IFCOPENINGELEMENT")[0].arg(8).enum_name(),
+        Some("OPENING")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,7 +1285,10 @@ fn element_predefined_types_are_standard_floor_rigid_opening() {
 // ---------------------------------------------------------------------------
 
 fn length_units(doc: &Doc) -> Vec<&Ent> {
-    doc.of("IFCSIUNIT").into_iter().filter(|u| u.arg(1).enum_name() == Some("LENGTHUNIT")).collect()
+    doc.of("IFCSIUNIT")
+        .into_iter()
+        .filter(|u| u.arg(1).enum_name() == Some("LENGTHUNIT"))
+        .collect()
 }
 
 #[test]
@@ -1149,7 +1306,10 @@ fn length_unit_is_plain_metre_when_metres() {
     let units = length_units(&doc);
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].arg(3).enum_name(), Some("METRE"));
-    assert!(units[0].arg(2).is_null(), "no prefix expected in metre mode");
+    assert!(
+        units[0].arg(2).is_null(),
+        "no prefix expected in metre mode"
+    );
 }
 
 #[test]
@@ -1167,7 +1327,11 @@ fn project_units_in_context_reference_the_length_unit() {
 #[test]
 fn area_and_volume_units_are_present() {
     let (_, _, doc) = build(&default_opts());
-    let names: Vec<&str> = doc.of("IFCSIUNIT").into_iter().map(|u| u.arg(3).enum_name().unwrap_or("")).collect();
+    let names: Vec<&str> = doc
+        .of("IFCSIUNIT")
+        .into_iter()
+        .map(|u| u.arg(3).enum_name().unwrap_or(""))
+        .collect();
     assert!(names.contains(&"SQUARE_METRE"));
     assert!(names.contains(&"CUBIC_METRE"));
 }
@@ -1186,15 +1350,37 @@ fn storey_elevations_in_millimetres() {
 #[test]
 fn storey_elevations_in_metres() {
     let (_, _, doc) = build(&opts(3, 4, 3, 2, true, false));
-    assert!(close(doc.named("IFCBUILDINGSTOREY", "Level 1").arg(9).num().unwrap(), 0.0));
-    assert!(close(doc.named("IFCBUILDINGSTOREY", "Level 2").arg(9).num().unwrap(), 3.5));
-    assert!(close(doc.named("IFCBUILDINGSTOREY", "Level 3").arg(9).num().unwrap(), 7.0));
+    assert!(close(
+        doc.named("IFCBUILDINGSTOREY", "Level 1")
+            .arg(9)
+            .num()
+            .unwrap(),
+        0.0
+    ));
+    assert!(close(
+        doc.named("IFCBUILDINGSTOREY", "Level 2")
+            .arg(9)
+            .num()
+            .unwrap(),
+        3.5
+    ));
+    assert!(close(
+        doc.named("IFCBUILDINGSTOREY", "Level 3")
+            .arg(9)
+            .num()
+            .unwrap(),
+        7.0
+    ));
 }
 
 #[test]
 fn storeys_are_named_level_one_to_n() {
     let (_, s, doc) = build(&opts(4, 2, 2, 1, true, true));
-    let mut names: Vec<&str> = doc.of("IFCBUILDINGSTOREY").into_iter().map(|e| e.s(2)).collect();
+    let mut names: Vec<&str> = doc
+        .of("IFCBUILDINGSTOREY")
+        .into_iter()
+        .map(|e| e.s(2))
+        .collect();
     names.sort_unstable();
     assert_eq!(names, vec!["Level 1", "Level 2", "Level 3", "Level 4"]);
     assert_eq!(s.storeys, 4);
@@ -1228,7 +1414,11 @@ fn slab_level_one_box_default() {
     // x [-0.4, 24.4], y [-0.4, 18.4], z [-0.25, 0].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCSLAB", "Slab L1", &o), ([-0.4, -0.4, -0.25], [24.4, 18.4, 0.0]), "Slab L1");
+    assert_box(
+        named_m(&doc, "IFCSLAB", "Slab L1", &o),
+        ([-0.4, -0.4, -0.25], [24.4, 18.4, 0.0]),
+        "Slab L1",
+    );
 }
 
 #[test]
@@ -1236,7 +1426,11 @@ fn slab_level_two_box_default_uses_storey_elevation() {
     // z in [3.5 - 0.25, 3.5] = [3.25, 3.5].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCSLAB", "Slab L2", &o), ([-0.4, -0.4, 3.25], [24.4, 18.4, 3.5]), "Slab L2");
+    assert_box(
+        named_m(&doc, "IFCSLAB", "Slab L2", &o),
+        ([-0.4, -0.4, 3.25], [24.4, 18.4, 3.5]),
+        "Slab L2",
+    );
 }
 
 #[test]
@@ -1254,7 +1448,11 @@ fn column_corner_box_level_one() {
     // C-L1-0-0 at grid (0, 0): x [-0.2, 0.2], y [-0.2, 0.2], z [0, 3.5 - 0.75 = 2.75].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCCOLUMN", "C-L1-0-0", &o), ([-0.2, -0.2, 0.0], [0.2, 0.2, 2.75]), "C-L1-0-0");
+    assert_box(
+        named_m(&doc, "IFCCOLUMN", "C-L1-0-0", &o),
+        ([-0.2, -0.2, 0.0], [0.2, 0.2, 2.75]),
+        "C-L1-0-0",
+    );
 }
 
 #[test]
@@ -1273,7 +1471,12 @@ fn column_interior_box_level_two_far_corner() {
 fn column_names_follow_grid_pattern_per_storey() {
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    let mut got: Vec<&str> = doc.of("IFCCOLUMN").into_iter().map(|c| c.s(2)).filter(|n| n.starts_with("C-L1-")).collect();
+    let mut got: Vec<&str> = doc
+        .of("IFCCOLUMN")
+        .into_iter()
+        .map(|c| c.s(2))
+        .filter(|n| n.starts_with("C-L1-"))
+        .collect();
     got.sort_unstable();
     let mut want: Vec<String> = Vec::new();
     for i in 0..=o.bays_x {
@@ -1308,14 +1511,22 @@ fn beam_boxes_level_one_match_grid_segments() {
     // z in [2.75, 3.25]. Compared as a multiset because beam numbering is not specified.
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_same_boxes(&beam_boxes_storey(&doc, &o, 0), &expected_beams_storey(&o, 0), "beams L1");
+    assert_same_boxes(
+        &beam_boxes_storey(&doc, &o, 0),
+        &expected_beams_storey(&o, 0),
+        "beams L1",
+    );
 }
 
 #[test]
 fn beam_boxes_level_two_in_metres_mode() {
     let o = opts(3, 4, 3, 2, true, false);
     let (_, _, doc) = build(&o);
-    assert_same_boxes(&beam_boxes_storey(&doc, &o, 1), &expected_beams_storey(&o, 1), "beams L2 metres");
+    assert_same_boxes(
+        &beam_boxes_storey(&doc, &o, 1),
+        &expected_beams_storey(&o, 1),
+        "beams L2 metres",
+    );
 }
 
 #[test]
@@ -1323,7 +1534,11 @@ fn beam_boxes_in_grid_with_custom_bay_size() {
     let mut o = opts(1, 3, 2, 0, false, true);
     o.bay_size = 4.5;
     let (_, _, doc) = build(&o);
-    assert_same_boxes(&beam_boxes_storey(&doc, &o, 0), &expected_beams_storey(&o, 0), "beams 4.5 m");
+    assert_same_boxes(
+        &beam_boxes_storey(&doc, &o, 0),
+        &expected_beams_storey(&o, 0),
+        "beams 4.5 m",
+    );
 }
 
 #[test]
@@ -1331,10 +1546,26 @@ fn wall_boxes_level_one_all_four_sides() {
     // S: x [-0.4, 24.4] y [-0.4, -0.2]; N: y [18.2, 18.4]; W: x [-0.4, -0.2] y [-0.2, 18.2]; E: x [24.2, 24.4].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCWALL", "W-L1-S", &o), exp_wall(&o, 0, 'S'), "W-L1-S");
-    assert_box(named_m(&doc, "IFCWALL", "W-L1-N", &o), exp_wall(&o, 0, 'N'), "W-L1-N");
-    assert_box(named_m(&doc, "IFCWALL", "W-L1-W", &o), exp_wall(&o, 0, 'W'), "W-L1-W");
-    assert_box(named_m(&doc, "IFCWALL", "W-L1-E", &o), exp_wall(&o, 0, 'E'), "W-L1-E");
+    assert_box(
+        named_m(&doc, "IFCWALL", "W-L1-S", &o),
+        exp_wall(&o, 0, 'S'),
+        "W-L1-S",
+    );
+    assert_box(
+        named_m(&doc, "IFCWALL", "W-L1-N", &o),
+        exp_wall(&o, 0, 'N'),
+        "W-L1-N",
+    );
+    assert_box(
+        named_m(&doc, "IFCWALL", "W-L1-W", &o),
+        exp_wall(&o, 0, 'W'),
+        "W-L1-W",
+    );
+    assert_box(
+        named_m(&doc, "IFCWALL", "W-L1-E", &o),
+        exp_wall(&o, 0, 'E'),
+        "W-L1-E",
+    );
 }
 
 #[test]
@@ -1342,7 +1573,11 @@ fn wall_boxes_top_of_storey_three() {
     // z in [7.0, 10.25] for storey 3 (k = 2, H = 3.5, top = z + 3.5 - 0.25).
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCWALL", "W-L3-E", &o), ([24.2, -0.2, 7.0], [24.4, 18.2, 10.25]), "W-L3-E");
+    assert_box(
+        named_m(&doc, "IFCWALL", "W-L3-E", &o),
+        ([24.2, -0.2, 7.0], [24.4, 18.2, 10.25]),
+        "W-L3-E",
+    );
 }
 
 #[test]
@@ -1350,7 +1585,11 @@ fn door_box_in_south_wall_default() {
     // centre x = 6/2 = 3: x [2.55, 3.45], y [-0.4, -0.2], z [0, 2.1].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCDOOR", "D-L1", &o), ([2.55, -0.4, 0.0], [3.45, -0.2, 2.1]), "D-L1");
+    assert_box(
+        named_m(&doc, "IFCDOOR", "D-L1", &o),
+        ([2.55, -0.4, 0.0], [3.45, -0.2, 2.1]),
+        "D-L1",
+    );
 }
 
 #[test]
@@ -1382,10 +1621,18 @@ fn opening_box_equals_door_and_voids_the_south_wall() {
         let opening = doc.get(v.r(5));
         assert_eq!(wall.ty, "IFCWALL");
         assert_eq!(opening.ty, "IFCOPENINGELEMENT");
-        let k = wall.s(2).strip_prefix("W-L").and_then(|r| r.strip_suffix("-S")).expect("south wall name");
+        let k = wall
+            .s(2)
+            .strip_prefix("W-L")
+            .and_then(|r| r.strip_suffix("-S"))
+            .expect("south wall name");
         let k: u32 = k.parse::<u32>().expect("storey number") - 1;
         assert_box(box_m(&doc, opening, &o), exp_door(&o, k), "opening box");
-        let fill = doc.of("IFCRELFILLSELEMENT").into_iter().find(|f| f.r(4) == opening.id).expect("fills rel");
+        let fill = doc
+            .of("IFCRELFILLSELEMENT")
+            .into_iter()
+            .find(|f| f.r(4) == opening.id)
+            .expect("fills rel");
         let door = doc.get(fill.r(5));
         assert_eq!(door.ty, "IFCDOOR");
         assert_eq!(door.s(2), format!("D-L{}", k + 1));
@@ -1398,8 +1645,16 @@ fn duct_boxes_level_one_default() {
     // d = 0 (even, clashing): y centre 3.0, z [2.85, 3.15]. d = 1 (odd): j = 1, y centre 9.0, z [2.35, 2.65].
     let o = default_opts();
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCDUCTSEGMENT", "Duct L1-1", &o), ([0.5, 2.8, 2.85], [23.5, 3.2, 3.15]), "Duct L1-1");
-    assert_box(named_m(&doc, "IFCDUCTSEGMENT", "Duct L1-2", &o), ([0.5, 8.8, 2.35], [23.5, 9.2, 2.65]), "Duct L1-2");
+    assert_box(
+        named_m(&doc, "IFCDUCTSEGMENT", "Duct L1-1", &o),
+        ([0.5, 2.8, 2.85], [23.5, 3.2, 3.15]),
+        "Duct L1-1",
+    );
+    assert_box(
+        named_m(&doc, "IFCDUCTSEGMENT", "Duct L1-2", &o),
+        ([0.5, 8.8, 2.35], [23.5, 9.2, 2.65]),
+        "Duct L1-2",
+    );
 }
 
 #[test]
@@ -1432,7 +1687,11 @@ fn duct_x_range_is_building_length_minus_half_metre_each_end() {
     let (_, _, doc) = build(&o);
     for e in doc.of("IFCDUCTSEGMENT") {
         let b = box_m(&doc, e, &o);
-        assert!(close(b.0[0], 0.5) && close(b.1[0], 23.5), "duct x range {:?}", b);
+        assert!(
+            close(b.0[0], 0.5) && close(b.1[0], 23.5),
+            "duct x range {:?}",
+            b
+        );
     }
 }
 
@@ -1446,7 +1705,11 @@ fn clash_ducts_even_ducts_lie_inside_beam_depth_on_every_storey() {
         for d in [0u32, 2] {
             let name = format!("Duct L{}-{}", k + 1, d + 1);
             let b = box_m(&doc, doc.named("IFCDUCTSEGMENT", &name), &o);
-            assert!(b.0[2] >= base + 2.75 - 1e-9 && b.1[2] <= base + 3.25 + 1e-9, "{name} z range {:?}", b);
+            assert!(
+                b.0[2] >= base + 2.75 - 1e-9 && b.1[2] <= base + 3.25 + 1e-9,
+                "{name} z range {:?}",
+                b
+            );
             assert_box(b, exp_duct(&o, k, d), &name);
         }
     }
@@ -1470,7 +1733,10 @@ fn clash_ducts_off_puts_every_duct_below_the_beams() {
             let name = format!("Duct L{}-{}", k + 1, d + 1);
             let b = box_m(&doc, doc.named("IFCDUCTSEGMENT", &name), &o);
             assert_box(b, exp_duct(&o, k, d), &name);
-            assert!(b.1[2] <= z_of(&o, k) + 2.75 + 1e-9, "{name} must not reach beam depth");
+            assert!(
+                b.1[2] <= z_of(&o, k) + 2.75 + 1e-9,
+                "{name} must not reach beam depth"
+            );
         }
     }
 }
@@ -1482,10 +1748,22 @@ fn geometry_with_custom_bay_size_and_storey_height() {
     o.bay_size = 5.0;
     o.storey_height = 4.0;
     let (_, _, doc) = build(&o);
-    assert_box(named_m(&doc, "IFCSLAB", "Slab L2", &o), ([-0.4, -0.4, 3.75], [20.4, 15.4, 4.0]), "Slab L2");
-    assert_box(named_m(&doc, "IFCDOOR", "D-L2", &o), ([2.05, -0.4, 4.0], [2.95, -0.2, 6.1]), "D-L2");
+    assert_box(
+        named_m(&doc, "IFCSLAB", "Slab L2", &o),
+        ([-0.4, -0.4, 3.75], [20.4, 15.4, 4.0]),
+        "Slab L2",
+    );
+    assert_box(
+        named_m(&doc, "IFCDOOR", "D-L2", &o),
+        ([2.05, -0.4, 4.0], [2.95, -0.2, 6.1]),
+        "D-L2",
+    );
     // column z [4.0, 4.0 + 4.0 - 0.75 = 7.25]
-    assert_box(named_m(&doc, "IFCCOLUMN", "C-L2-4-3", &o), ([19.8, 14.8, 4.0], [20.2, 15.2, 7.25]), "C-L2-4-3");
+    assert_box(
+        named_m(&doc, "IFCCOLUMN", "C-L2-4-3", &o),
+        ([19.8, 14.8, 4.0], [20.2, 15.2, 7.25]),
+        "C-L2-4-3",
+    );
 }
 
 #[test]
@@ -1507,7 +1785,10 @@ fn profile_position_centres_rectangle_on_half_dimensions() {
     let wall = doc.named("IFCWALL", "W-L1-S");
     let prof = profile_of(&doc, solid_of(&doc, wall));
     let loc = doc.point(doc.get(prof.r(2)).r(0));
-    assert!(close(loc[0], 12400.0) && close(loc[1], 100.0), "profile centre {loc:?}");
+    assert!(
+        close(loc[0], 12400.0) && close(loc[1], 100.0),
+        "profile centre {loc:?}"
+    );
 }
 
 #[test]
@@ -1515,19 +1796,29 @@ fn extrusion_direction_is_z_axis() {
     let (_, _, doc) = build(&default_opts());
     for e in elements(&doc) {
         let solid = solid_of(&doc, e);
-        assert_eq!(doc.direction(solid.r(2)), [0.0, 0.0, 1.0], "extrusion direction of #{}", e.id);
+        assert_eq!(
+            doc.direction(solid.r(2)),
+            [0.0, 0.0, 1.0],
+            "extrusion direction of #{}",
+            e.id
+        );
     }
 }
 
 #[test]
 fn element_placements_are_relative_to_their_storey() {
     let (_, _, doc) = build(&default_opts());
-    let storey_placements: HashSet<u64> = doc.of("IFCBUILDINGSTOREY").iter().map(|s| s.r(5)).collect();
+    let storey_placements: HashSet<u64> =
+        doc.of("IFCBUILDINGSTOREY").iter().map(|s| s.r(5)).collect();
     for e in elements(&doc) {
         let placement = doc.get(e.r(5));
         assert_eq!(placement.ty, "IFCLOCALPLACEMENT");
         let parent = placement.r(0);
-        assert!(storey_placements.contains(&parent), "#{} placed relative to a non-storey placement", e.id);
+        assert!(
+            storey_placements.contains(&parent),
+            "#{} placed relative to a non-storey placement",
+            e.id
+        );
     }
 }
 
@@ -1537,7 +1828,11 @@ fn storey_origin_at_elevation_and_building_and_site_at_origin() {
     let (_, _, doc) = build(&o);
     let storey = doc.named("IFCBUILDINGSTOREY", "Level 2");
     let f = doc.local(storey.r(5));
-    assert_box(([f.o[0], f.o[1], f.o[2]], [0.0; 3]), ([0.0, 0.0, 3500.0], [0.0; 3]), "storey 2 origin (mm)");
+    assert_box(
+        ([f.o[0], f.o[1], f.o[2]], [0.0; 3]),
+        ([0.0, 0.0, 3500.0], [0.0; 3]),
+        "storey 2 origin (mm)",
+    );
     let building = doc.of("IFCBUILDING")[0];
     let bf = doc.local(building.r(5));
     assert_eq!(bf.o, [0.0, 0.0, 0.0]);
@@ -1595,7 +1890,11 @@ fn element_geometry_is_identical_with_millimetres_off() {
         assert_box(named_m(&doc, "IFCSLAB", &name, &o), exp_slab(&o, k), &name);
         for d in 0..o.ducts_per_storey {
             let name = format!("Duct L{}-{}", k + 1, d + 1);
-            assert_box(named_m(&doc, "IFCDUCTSEGMENT", &name, &o), exp_duct(&o, k, d), &name);
+            assert_box(
+                named_m(&doc, "IFCDUCTSEGMENT", &name, &o),
+                exp_duct(&o, k, d),
+                &name,
+            );
         }
     }
 }
@@ -1648,9 +1947,17 @@ fn geometric_duct_beam_overlaps_zero_when_clash_ducts_off() {
 // Property sets
 // ---------------------------------------------------------------------------
 
-fn pset_props<'a>(doc: &'a Doc, element: u64) -> (&'a Ent, Vec<&'a Ent>) {
-    let rels: Vec<&Ent> = doc.of("IFCRELDEFINESBYPROPERTIES").into_iter().filter(|r| r.refs_at(4).contains(&element)).collect();
-    assert_eq!(rels.len(), 1, "one IfcRelDefinesByProperties for #{element}");
+fn pset_props(doc: &Doc, element: u64) -> (&Ent, Vec<&Ent>) {
+    let rels: Vec<&Ent> = doc
+        .of("IFCRELDEFINESBYPROPERTIES")
+        .into_iter()
+        .filter(|r| r.refs_at(4).contains(&element))
+        .collect();
+    assert_eq!(
+        rels.len(),
+        1,
+        "one IfcRelDefinesByProperties for #{element}"
+    );
     let pset = doc.get(rels[0].r(5));
     assert_eq!(pset.ty, "IFCPROPERTYSET");
     let props = pset.refs_at(4).iter().map(|p| doc.get(*p)).collect();
@@ -1658,7 +1965,11 @@ fn pset_props<'a>(doc: &'a Doc, element: u64) -> (&'a Ent, Vec<&'a Ent>) {
 }
 
 fn prop<'a>(props: &[&'a Ent], name: &str) -> &'a Ent {
-    props.iter().copied().find(|p| p.s(0) == name).unwrap_or_else(|| panic!("property {name} missing"))
+    props
+        .iter()
+        .copied()
+        .find(|p| p.s(0) == name)
+        .unwrap_or_else(|| panic!("property {name} missing"))
 }
 
 #[test]
@@ -1704,8 +2015,16 @@ fn duct_pset_reference_is_upper_case_identifier() {
 fn walls_columns_and_ducts_each_have_exactly_one_property_relation() {
     let o = opts(2, 2, 2, 2, true, true);
     let (_, _, doc) = build(&o);
-    for e in doc.data.iter().filter(|e| ["IFCWALL", "IFCCOLUMN", "IFCDUCTSEGMENT"].contains(&e.ty.as_str())) {
-        let n = doc.of("IFCRELDEFINESBYPROPERTIES").iter().filter(|r| r.refs_at(4).contains(&e.id)).count();
+    for e in doc
+        .data
+        .iter()
+        .filter(|e| ["IFCWALL", "IFCCOLUMN", "IFCDUCTSEGMENT"].contains(&e.ty.as_str()))
+    {
+        let n = doc
+            .of("IFCRELDEFINESBYPROPERTIES")
+            .iter()
+            .filter(|r| r.refs_at(4).contains(&e.id))
+            .count();
         assert_eq!(n, 1, "#{} {} property relations", e.id, e.ty);
     }
 }
@@ -1714,7 +2033,10 @@ fn walls_columns_and_ducts_each_have_exactly_one_property_relation() {
 fn property_relation_count_is_walls_columns_and_ducts() {
     let o = opts(2, 3, 2, 3, true, true);
     let (_, s, doc) = build(&o);
-    assert_eq!(doc.of("IFCRELDEFINESBYPROPERTIES").len(), s.walls + s.columns + s.ducts);
+    assert_eq!(
+        doc.of("IFCRELDEFINESBYPROPERTIES").len(),
+        s.walls + s.columns + s.ducts
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1729,7 +2051,11 @@ fn containment_one_relation_per_storey_lists_its_elements() {
     let per_storey = (5 * 4) + 31 + 1 + 4 + 1 + 2;
     for k in 0..o.storeys {
         let st = doc.named("IFCBUILDINGSTOREY", &format!("Level {}", k + 1));
-        let rels: Vec<&Ent> = doc.of("IFCRELCONTAINEDINSPATIALSTRUCTURE").into_iter().filter(|r| r.r(5) == st.id).collect();
+        let rels: Vec<&Ent> = doc
+            .of("IFCRELCONTAINEDINSPATIALSTRUCTURE")
+            .into_iter()
+            .filter(|r| r.r(5) == st.id)
+            .collect();
         assert_eq!(rels.len(), 1, "one containment relation for storey {k}");
         assert_eq!(rels[0].refs_at(4).len(), per_storey);
     }
@@ -1739,13 +2065,20 @@ fn containment_one_relation_per_storey_lists_its_elements() {
 fn containment_lists_every_non_opening_element_exactly_once() {
     let o = opts(2, 2, 3, 3, true, true);
     let (_, _, doc) = build(&o);
-    let mut listed: Vec<u64> = doc.of("IFCRELCONTAINEDINSPATIALSTRUCTURE").iter().flat_map(|r| r.refs_at(4)).collect();
+    let mut listed: Vec<u64> = doc
+        .of("IFCRELCONTAINEDINSPATIALSTRUCTURE")
+        .iter()
+        .flat_map(|r| r.refs_at(4))
+        .collect();
     listed.sort_unstable();
     let before = listed.len();
     listed.dedup();
     assert_eq!(before, listed.len(), "an element is listed twice");
-    let mut expected: Vec<u64> =
-        elements(&doc).into_iter().filter(|e| e.ty != "IFCOPENINGELEMENT").map(|e| e.id).collect();
+    let mut expected: Vec<u64> = elements(&doc)
+        .into_iter()
+        .filter(|e| e.ty != "IFCOPENINGELEMENT")
+        .map(|e| e.id)
+        .collect();
     expected.sort_unstable();
     assert_eq!(listed, expected);
 }
@@ -1757,7 +2090,10 @@ fn containment_excludes_opening_elements() {
     assert_eq!(openings.len(), 3);
     for rel in doc.of("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
         for id in rel.refs_at(4) {
-            assert!(!openings.contains(&id), "opening #{id} must not be contained in a storey");
+            assert!(
+                !openings.contains(&id),
+                "opening #{id} must not be contained in a storey"
+            );
         }
     }
 }
@@ -1768,7 +2104,10 @@ fn every_element_reaches_its_storey_through_containment() {
     let o = opts(2, 2, 2, 2, true, true);
     let s = unit_scale(&o);
     let (_, _, doc) = build(&o);
-    for e in elements(&doc).into_iter().filter(|e| e.ty != "IFCOPENINGELEMENT") {
+    for e in elements(&doc)
+        .into_iter()
+        .filter(|e| e.ty != "IFCOPENINGELEMENT")
+    {
         let st = storey_of(&doc, e.id);
         assert_eq!(st.ty, "IFCBUILDINGSTOREY");
         let z_min = box_m(&doc, e, &o).0[2];
@@ -1785,7 +2124,11 @@ fn all_columns_match_the_grid_expectation() {
         for i in 0..=o.bays_x {
             for j in 0..=o.bays_y {
                 let name = format!("C-L{}-{}-{}", k + 1, i, j);
-                assert_box(named_m(&doc, "IFCCOLUMN", &name, &o), exp_column(&o, k, i, j), &name);
+                assert_box(
+                    named_m(&doc, "IFCCOLUMN", &name, &o),
+                    exp_column(&o, k, i, j),
+                    &name,
+                );
             }
         }
     }
@@ -1800,7 +2143,12 @@ fn no_dangling_references_in_generated_file() {
             a.collect_refs(&mut refs);
         }
         for r in refs {
-            assert!(doc.index.contains_key(&r), "#{} {} refers to missing #{r}", e.id, e.ty);
+            assert!(
+                doc.index.contains_key(&r),
+                "#{} {} refers to missing #{r}",
+                e.id,
+                e.ty
+            );
         }
     }
 }
@@ -1809,7 +2157,12 @@ fn no_dangling_references_in_generated_file() {
 fn owner_history_is_null_on_every_rooted_entity() {
     let (_, _, doc) = build(&default_opts());
     for e in doc.data.iter().filter(|e| ROOTED.contains(&e.ty.as_str())) {
-        assert!(e.arg(1).is_null(), "#{} {} OwnerHistory must be $", e.id, e.ty);
+        assert!(
+            e.arg(1).is_null(),
+            "#{} {} OwnerHistory must be $",
+            e.id,
+            e.ty
+        );
     }
 }
 
@@ -1832,9 +2185,17 @@ fn global_ids_match_seed_formula_for_seed_seven() {
 #[test]
 fn global_ids_are_unique_across_the_file() {
     let (_, _, doc) = build(&opts(3, 4, 3, 2, true, true));
-    let ids: HashSet<String> =
-        doc.data.iter().filter(|e| ROOTED.contains(&e.ty.as_str())).map(|e| e.s(0).to_string()).collect();
-    let total = doc.data.iter().filter(|e| ROOTED.contains(&e.ty.as_str())).count();
+    let ids: HashSet<String> = doc
+        .data
+        .iter()
+        .filter(|e| ROOTED.contains(&e.ty.as_str()))
+        .map(|e| e.s(0).to_string())
+        .collect();
+    let total = doc
+        .data
+        .iter()
+        .filter(|e| ROOTED.contains(&e.ty.as_str()))
+        .count();
     assert_eq!(ids.len(), total);
 }
 
@@ -1845,7 +2206,8 @@ fn global_ids_are_22_characters_from_ifc_alphabet() {
         let g = e.s(0);
         assert_eq!(g.chars().count(), 22, "GlobalId {g:?}");
         assert!(
-            g.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$'),
+            g.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$'),
             "GlobalId {g:?} has characters outside the IFC alphabet"
         );
     }

@@ -15,7 +15,7 @@
 //!       so the cube covers x in [150, 650] and y in [50, 550] (500 x 500 pixels).
 
 use plumb_render::{
-    color_for_type, render, Aabb, Image, Mesh, RenderItem, RenderOptions, View, Vec3, HIGHLIGHT,
+    color_for_type, render, Aabb, Image, Mesh, RenderItem, RenderOptions, Vec3, View, HIGHLIGHT,
     LIGHT,
 };
 
@@ -230,7 +230,10 @@ fn cam_for(items: &[RenderItem], o: &RenderOptions) -> Cam {
 }
 
 fn count_not(img: &Image, bg: [u8; 3]) -> usize {
-    img.pixels.chunks_exact(3).filter(|p| p[..] != bg[..]).count()
+    img.pixels
+        .chunks_exact(3)
+        .filter(|p| p[..] != bg[..])
+        .count()
 }
 
 fn is_red(c: [u8; 3]) -> bool {
@@ -363,7 +366,10 @@ fn image_put_on_last_pixel_hits_expected_bytes() {
 #[test]
 fn to_png_starts_with_png_signature() {
     let bytes = Image::new(2, 2, WHITE).to_png();
-    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(
+        &bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
 }
 
 #[test]
@@ -556,10 +562,7 @@ fn render_degenerate_triangle_inside_box_leaves_render_unchanged() {
     let m = cube();
     let d = tri([0.5, 0.5, 1.0], [0.5, 0.5, 1.0], [0.5, 0.5, 1.0]);
     let plain = render(&[item(&m, GREY200)], &opts(View::Top));
-    let with_degenerate = render(
-        &[item(&m, GREY200), item(&d, RED)],
-        &opts(View::Top),
-    );
+    let with_degenerate = render(&[item(&m, GREY200), item(&d, RED)], &opts(View::Top));
     assert_eq!(plain, with_degenerate);
 }
 
@@ -568,7 +571,10 @@ fn render_is_deterministic_for_same_scene() {
     let a = cube();
     let b = boxm([2.0, 0.0, 0.0], [3.0, 1.0, 2.0]);
     let items = [item(&a, GREY200), item(&b, RED)];
-    assert_eq!(render(&items, &RenderOptions::default()), render(&items, &RenderOptions::default()));
+    assert_eq!(
+        render(&items, &RenderOptions::default()),
+        render(&items, &RenderOptions::default())
+    );
 }
 
 #[test]
@@ -783,7 +789,10 @@ fn iso_unit_cube_shows_exactly_three_face_shades() {
     ];
     expected.sort();
     assert_eq!(seen, expected);
-    assert_eq!(expected, vec![[123, 123, 123], [136, 136, 136], [169, 169, 169]]);
+    assert_eq!(
+        expected,
+        vec![[123, 123, 123], [136, 136, 136], [169, 169, 169]]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -917,7 +926,10 @@ fn front_nearer_box_smaller_y_wins() {
     // Visible face of the near box is its y = 0 face: 200 -> 136.
     let near = cube();
     let far = boxm([0.0, 2.0, 0.0], [1.0, 3.0, 1.0]);
-    let img = render(&[item(&far, BLUE), item(&near, GREY200)], &opts(View::Front));
+    let img = render(
+        &[item(&far, BLUE), item(&near, GREY200)],
+        &opts(View::Front),
+    );
     assert_eq!(img.get(400, 300), [136, 136, 136]);
 }
 
@@ -953,7 +965,11 @@ fn shade_top_face_full_channel_255_becomes_215() {
 #[test]
 fn shade_face_parallel_to_light_gives_full_colour() {
     // Normal (8/15, -2/3, 1) = (4/3) * (0.4, -0.5, 0.75) is parallel to LIGHT, factor 1.
-    let t = tri([0.0, 0.0, 0.0], [1.0, 0.0, -8.0 / 15.0], [0.0, 1.0, 2.0 / 3.0]);
+    let t = tri(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, -8.0 / 15.0],
+        [0.0, 1.0, 2.0 / 3.0],
+    );
     let o = opts(View::Top);
     let items = [item(&t, CORAL)];
     let img = render(&items, &o);
@@ -964,7 +980,11 @@ fn shade_face_parallel_to_light_gives_full_colour() {
 #[test]
 fn shade_face_opposite_to_light_gives_full_colour() {
     // Reversed winding gives normal -(4/3) LIGHT; two-sided |dot| still gives factor 1.
-    let t = tri([0.0, 0.0, 0.0], [0.0, 1.0, 2.0 / 3.0], [1.0, 0.0, -8.0 / 15.0]);
+    let t = tri(
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 2.0 / 3.0],
+        [1.0, 0.0, -8.0 / 15.0],
+    );
     let o = opts(View::Top);
     let items = [item(&t, CORAL)];
     let img = render(&items, &o);
@@ -1118,7 +1138,11 @@ fn edges_on_changes_only_the_outline_band() {
     );
     for y in 54..=546 {
         for x in 154..=646 {
-            assert_eq!(edged.get(x, y), plain.get(x, y), "interior pixel ({x},{y}) changed");
+            assert_eq!(
+                edged.get(x, y),
+                plain.get(x, y),
+                "interior pixel ({x},{y}) changed"
+            );
         }
     }
 }
@@ -1292,7 +1316,14 @@ fn fallback_for_empty_name_uses_offset_basis() {
 
 #[test]
 fn fallback_channels_stay_within_80_to_200() {
-    for name in ["IfcTank", "IfcFoo", "IfcWallType", "IfcGeneric", "X", "IfcZzzzzz"] {
+    for name in [
+        "IfcTank",
+        "IfcFoo",
+        "IfcWallType",
+        "IfcGeneric",
+        "X",
+        "IfcZzzzzz",
+    ] {
         let c = color_for_type(name);
         for ch in c {
             assert!((80..=200).contains(&ch), "{name} gave {c:?}");
@@ -1323,4 +1354,3 @@ fn fallback_applies_to_name_with_trailing_space() {
     assert_eq!(color_for_type("IfcWall "), fallback_colour("IfcWall "));
     assert_ne!(color_for_type("IfcWall "), [200, 200, 200]);
 }
-

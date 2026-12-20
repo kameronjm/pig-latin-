@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use plumb_geom::{
-    axis2_placement, item_mesh, placement_transform, product_mesh, product_meshes,
-    profile_polygon, triangulate_polygon, GeomError, GeomOptions, Mesh, Vec3,
+    axis2_placement, item_mesh, placement_transform, product_mesh, product_meshes, profile_polygon,
+    triangulate_polygon, GeomError, GeomOptions, Mesh, Vec3,
 };
 use plumb_step::{StepError, StepFile};
 
@@ -149,7 +149,10 @@ fn assert_triangulation(p: &[[f64; 2]], expected_area: f64) {
             assert!((i as usize) < p.len(), "index {i} out of range");
         }
         let a = tri_signed_area(p, *t);
-        assert!(a > 1e-12, "triangle {t:?} is not counter-clockwise (signed area {a})");
+        assert!(
+            a > 1e-12,
+            "triangle {t:?} is not counter-clockwise (signed area {a})"
+        );
         sum += a;
     }
     assert_close(sum, expected_area, "sum of triangle areas");
@@ -225,7 +228,12 @@ fn pt2(d: &mut Doc, x: f64, y: f64) -> u64 {
 }
 
 fn dir3(d: &mut Doc, v: [f64; 3]) -> u64 {
-    d.add(&format!("IFCDIRECTION(({},{},{}))", r(v[0]), r(v[1]), r(v[2])))
+    d.add(&format!(
+        "IFCDIRECTION(({},{},{}))",
+        r(v[0]),
+        r(v[1]),
+        r(v[2])
+    ))
 }
 
 fn dir2(d: &mut Doc, v: [f64; 2]) -> u64 {
@@ -236,7 +244,11 @@ fn place3(d: &mut Doc, loc: [f64; 3], axis: Option<[f64; 3]>, ref_dir: Option<[f
     let loc = pt3(d, loc[0], loc[1], loc[2]);
     let a = axis.map(|v| dir3(d, v));
     let x = ref_dir.map(|v| dir3(d, v));
-    d.add(&format!("IFCAXIS2PLACEMENT3D(#{loc},{},{})", opt(a), opt(x)))
+    d.add(&format!(
+        "IFCAXIS2PLACEMENT3D(#{loc},{},{})",
+        opt(a),
+        opt(x)
+    ))
 }
 
 fn place2(d: &mut Doc, loc: [f64; 2], ref_dir: Option<[f64; 2]>) -> u64 {
@@ -475,7 +487,12 @@ fn axis2_3d_location_only_gives_identity_rotation() {
 fn axis2_3d_refdirection_y_axis_is_right_handed_cross_product() {
     // Axis [0,0,1], RefDirection [0,1,0]: x = [0,1,0], y = cross([0,0,1],[0,1,0]) = [-1,0,0].
     let mut d = Doc::new();
-    let p = place3(&mut d, [0.0; 3], Some([0.0, 0.0, 1.0]), Some([0.0, 1.0, 0.0]));
+    let p = place3(
+        &mut d,
+        [0.0; 3],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let f = d.file();
     let m = axis2_placement(&f, p, &opts()).expect("placement");
     assert_vec_close(m.transform_vector([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0], "x");
@@ -487,7 +504,12 @@ fn axis2_3d_refdirection_y_axis_is_right_handed_cross_product() {
 fn axis2_3d_nonorthogonal_refdirection_is_orthogonalised_and_axis_normalised() {
     // Axis [0,0,2] normalises to z = [0,0,1]. x0 = [1,0,1]; x = x0 - dot(x0,z) z = [1,0,0].
     let mut d = Doc::new();
-    let p = place3(&mut d, [0.0; 3], Some([0.0, 0.0, 2.0]), Some([1.0, 0.0, 1.0]));
+    let p = place3(
+        &mut d,
+        [0.0; 3],
+        Some([0.0, 0.0, 2.0]),
+        Some([1.0, 0.0, 1.0]),
+    );
     let f = d.file();
     let m = axis2_placement(&f, p, &opts()).expect("placement");
     assert_vec_close(m.transform_vector([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0], "x");
@@ -500,7 +522,12 @@ fn axis2_3d_tilted_axis_builds_orthonormal_frame() {
     // Axis [1,0,0] => z = [1,0,0]; RefDirection [0,1,0] is already perpendicular, x = [0,1,0];
     // y = cross(z,x) = [0,0,1]. Local z maps to world x, local x to world y, local y to world z.
     let mut d = Doc::new();
-    let p = place3(&mut d, [0.0; 3], Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0]));
+    let p = place3(
+        &mut d,
+        [0.0; 3],
+        Some([1.0, 0.0, 0.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let f = d.file();
     let m = axis2_placement(&f, p, &opts()).expect("placement");
     assert_vec_close(m.transform_vector([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0], "z");
@@ -516,7 +543,11 @@ fn axis2_3d_location_is_scaled_but_directions_are_not() {
     let f = d.file();
     let m = axis2_placement(&f, p, &mm()).expect("placement");
     assert_vec_close(m.transform_point([0.0; 3]), [1.0, 0.0, 0.0], "origin");
-    assert_vec_close(m.transform_vector([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0], "unit x");
+    assert_vec_close(
+        m.transform_vector([1.0, 0.0, 0.0]),
+        [1.0, 0.0, 0.0],
+        "unit x",
+    );
 }
 
 #[test]
@@ -582,14 +613,23 @@ fn local_placement_child_of_90_degree_rotation_in_millimetres() {
     // Parent: rotation +90 deg about z (x -> +y). Child: translation (1000,0,0) mm = (1,0,0) m in parent space.
     // Child origin = parent(1,0,0) = (0,1,0). Child local (1,0,0) is parent-space (2,0,0) = (0,2,0).
     let mut d = Doc::new();
-    let pax = place3(&mut d, [0.0; 3], Some([0.0, 0.0, 1.0]), Some([0.0, 1.0, 0.0]));
+    let pax = place3(
+        &mut d,
+        [0.0; 3],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let parent = local_placement(&mut d, None, pax);
     let cax = place3(&mut d, [1000.0, 0.0, 0.0], None, None);
     let child = local_placement(&mut d, Some(parent), cax);
     let f = d.file();
     let m = placement_transform(&f, child, &mm()).expect("placement");
     assert_vec_close(m.transform_point([0.0; 3]), [0.0, 1.0, 0.0], "origin");
-    assert_vec_close(m.transform_point([1.0, 0.0, 0.0]), [0.0, 2.0, 0.0], "local x point");
+    assert_vec_close(
+        m.transform_point([1.0, 0.0, 0.0]),
+        [0.0, 2.0, 0.0],
+        "local x point",
+    );
 }
 
 #[test]
@@ -597,14 +637,23 @@ fn local_placement_child_location_is_rotated_by_parent() {
     // Parent rotation R: x->(0,1,0), y->(-1,0,0). Child location (0,1,0) m is parent-space,
     // so origin = R*(0,1,0) = (-1,0,0). Child local x direction is R*(1,0,0) = (0,1,0).
     let mut d = Doc::new();
-    let pax = place3(&mut d, [0.0; 3], Some([0.0, 0.0, 1.0]), Some([0.0, 1.0, 0.0]));
+    let pax = place3(
+        &mut d,
+        [0.0; 3],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let parent = local_placement(&mut d, None, pax);
     let cax = place3(&mut d, [0.0, 1000.0, 0.0], None, None);
     let child = local_placement(&mut d, Some(parent), cax);
     let f = d.file();
     let m = placement_transform(&f, child, &mm()).expect("placement");
     assert_vec_close(m.transform_point([0.0; 3]), [-1.0, 0.0, 0.0], "origin");
-    assert_vec_close(m.transform_vector([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0], "x direction");
+    assert_vec_close(
+        m.transform_vector([1.0, 0.0, 0.0]),
+        [0.0, 1.0, 0.0],
+        "x direction",
+    );
 }
 
 #[test]
@@ -706,7 +755,10 @@ fn rectangle_profile_with_position_is_rotated_and_translated() {
     let f = d.file();
     let poly = profile_polygon(&f, p, &opts()).expect("rectangle");
     assert_close(shoelace(&poly), 6.0, "area");
-    assert!(shoelace(&poly) > 0.0, "still counter-clockwise after rotation");
+    assert!(
+        shoelace(&poly) > 0.0,
+        "still counter-clockwise after rotation"
+    );
     assert_poly_bounds(&poly, [3.5, -1.0], [6.5, 1.0]);
 }
 
@@ -739,7 +791,11 @@ fn circle_profile_area_matches_16_gon_formula() {
     let poly = profile_polygon(&f, p, &opts()).expect("circle");
     assert_eq!(poly.len(), 16, "default circle_segments is 16");
     assert_close(shoelace(&poly), circle_area(16.0, 1.0), "area");
-    assert_close(circle_area(16.0, 1.0), 3.061_467_458_920_718, "formula value");
+    assert_close(
+        circle_area(16.0, 1.0),
+        3.061_467_458_920_718,
+        "formula value",
+    );
 }
 
 #[test]
@@ -887,7 +943,10 @@ fn c_shape_profile_bounds_are_width_by_depth_centred() {
 fn arbitrary_polyline_profile_area_with_repeated_closing_point() {
     // Square 2 x 2 given with the first point repeated at the end: area 4.
     let mut d = Doc::new();
-    let p = polyline_profile(&mut d, &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]]);
+    let p = polyline_profile(
+        &mut d,
+        &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]],
+    );
     let f = d.file();
     let poly = profile_polygon(&f, p, &opts()).expect("arbitrary profile");
     assert_close(shoelace(&poly), 4.0, "area");
@@ -971,9 +1030,13 @@ fn composite_curve_reverses_segment_with_same_sense_false() {
     // (4,2)->(0,2). Outline area 8. Ignoring SameSense would make a self-intersecting outline.
     let mut d = Doc::new();
     let pl1 = polyline_curve(&mut d, &[[0.0, 0.0], [4.0, 0.0], [4.0, 2.0]]);
-    let s1 = d.add(&format!("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#{pl1})"));
+    let s1 = d.add(&format!(
+        "IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#{pl1})"
+    ));
     let pl2 = polyline_curve(&mut d, &[[0.0, 2.0], [4.0, 2.0]]);
-    let s2 = d.add(&format!("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.F.,#{pl2})"));
+    let s2 = d.add(&format!(
+        "IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.F.,#{pl2})"
+    ));
     let cc = d.add(&format!("IFCCOMPOSITECURVE({},.F.)", l(&[s1, s2])));
     let p = arbitrary_profile(&mut d, cc);
     let f = d.file();
@@ -987,7 +1050,9 @@ fn composite_curve_with_circle_segment_is_unsupported() {
     let mut d = Doc::new();
     let pos = place2(&mut d, [0.0, 0.0], None);
     let circ = d.add(&format!("IFCCIRCLE(#{pos},1.0)"));
-    let seg = d.add(&format!("IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#{circ})"));
+    let seg = d.add(&format!(
+        "IFCCOMPOSITECURVESEGMENT(.CONTINUOUS.,.T.,#{circ})"
+    ));
     let cc = d.add(&format!("IFCCOMPOSITECURVE({},.F.)", l(&[seg])));
     let p = arbitrary_profile(&mut d, cc);
     let f = d.file();
@@ -1002,7 +1067,9 @@ fn derived_profile_applies_scale_and_origin_to_parent() {
     let mut d = Doc::new();
     let parent = rect_profile(&mut d, 2.0, 3.0, None);
     let origin = pt2(&mut d, 10.0, 0.0);
-    let op = d.add(&format!("IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{origin},2.0)"));
+    let op = d.add(&format!(
+        "IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{origin},2.0)"
+    ));
     let p = d.add(&format!("IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op})"));
     let f = d.file();
     let poly = profile_polygon(&f, p, &opts()).expect("derived profile");
@@ -1016,7 +1083,9 @@ fn derived_profile_in_millimetres_scales_origin_and_parent() {
     let mut d = Doc::new();
     let parent = rect_profile(&mut d, 2000.0, 3000.0, None);
     let origin = pt2(&mut d, 10000.0, 0.0);
-    let op = d.add(&format!("IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{origin},2.0)"));
+    let op = d.add(&format!(
+        "IFCCARTESIANTRANSFORMATIONOPERATOR2D($,$,#{origin},2.0)"
+    ));
     let p = d.add(&format!("IFCDERIVEDPROFILEDEF(.AREA.,$,#{parent},#{op})"));
     let f = d.file();
     let poly = profile_polygon(&f, p, &mm()).expect("derived profile");
@@ -1115,7 +1184,12 @@ fn extruded_position_rotates_the_solid() {
     // Position: Axis [1,0,0], RefDirection [0,1,0]. Local z -> world x, local x -> world y,
     // local y -> world z. Depth 4 along local z gives x in [0,4]; y in [-1,1]; z in [-1.5,1.5].
     let mut d = Doc::new();
-    let pos = place3(&mut d, [0.0; 3], Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0]));
+    let pos = place3(
+        &mut d,
+        [0.0; 3],
+        Some([1.0, 0.0, 0.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let p = rect_profile(&mut d, 2.0, 3.0, None);
     let e = extrude(&mut d, p, Some(pos), [0.0, 0.0, 1.0], 4.0);
     let f = d.file();
@@ -1142,7 +1216,15 @@ fn extruded_concave_l_polyline_has_exact_volume() {
     let mut d = Doc::new();
     let p = polyline_profile(
         &mut d,
-        &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0], [0.0, 0.0]],
+        &[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+            [0.0, 0.0],
+        ],
     );
     let e = extrude(&mut d, p, None, [0.0, 0.0, 1.0], 2.0);
     let f = d.file();
@@ -1158,7 +1240,9 @@ fn extruded_tapered_uses_swept_area_as_uniform_prism() {
     let mut d = Doc::new();
     let p = rect_profile(&mut d, 2.0, 3.0, None);
     let dr = dir3(&mut d, [0.0, 0.0, 1.0]);
-    let t = d.add(&format!("IFCEXTRUDEDAREASOLIDTAPERED(#{p},$,#{dr},4.0,#{p})"));
+    let t = d.add(&format!(
+        "IFCEXTRUDEDAREASOLIDTAPERED(#{p},$,#{dr},4.0,#{p})"
+    ));
     let f = d.file();
     let m = must_item(&f, t, &opts());
     assert_close(m.volume(), 24.0, "volume");
@@ -1181,7 +1265,10 @@ fn right_circular_cylinder_volume_and_z_range() {
     assert_close(m.aabb().min[2], 0.0, "z min");
     assert_close(m.aabb().max[2], 2.0, "z max");
     for p in &m.positions {
-        assert!(p[0].abs() <= 1.0 + TOL && p[1].abs() <= 1.0 + TOL, "radial extent exceeds radius");
+        assert!(
+            p[0].abs() <= 1.0 + TOL && p[1].abs() <= 1.0 + TOL,
+            "radial extent exceeds radius"
+        );
     }
     assert_closed_solid(&m);
 }
@@ -1245,7 +1332,12 @@ fn block_item_with_rotated_position() {
     // Axis z, RefDirection y: local x -> world y, local y -> world -x, local z -> world z.
     // Local [0,2]x[0,3]x[0,4] becomes world x in [-3,0], y in [0,2], z in [0,4].
     let mut d = Doc::new();
-    let pos = place3(&mut d, [0.0; 3], Some([0.0, 0.0, 1.0]), Some([0.0, 1.0, 0.0]));
+    let pos = place3(
+        &mut d,
+        [0.0; 3],
+        Some([0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    );
     let b = d.add(&format!("IFCBLOCK(#{pos},2.0,3.0,4.0)"));
     let f = d.file();
     let m = must_item(&f, b, &opts());
@@ -1329,7 +1421,10 @@ fn faceted_brep_with_voids_ignores_inner_shell() {
     let outer = prism_shell(&mut d, &SQUARE, 2.0, "IFCFACEOUTERBOUND", false);
     let inner_pts = [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0]];
     let inner = prism_shell(&mut d, &inner_pts, 1.0, "IFCFACEOUTERBOUND", false);
-    let brep = d.add(&format!("IFCFACETEDBREPWITHVOIDS(#{outer},{})", l(&[inner])));
+    let brep = d.add(&format!(
+        "IFCFACETEDBREPWITHVOIDS(#{outer},{})",
+        l(&[inner])
+    ));
     let f = d.file();
     let m = must_item(&f, brep, &opts());
     assert_close(m.volume(), 8.0, "volume (void ignored)");
@@ -1387,7 +1482,10 @@ fn polygonal_face_with_voids_ignores_inner_indices() {
     for (k, q) in CUBE_FACES.iter().enumerate() {
         let idx: Vec<String> = q.iter().map(|i| i.to_string()).collect();
         let body = if k == 0 {
-            format!("IFCINDEXEDPOLYGONALFACEWITHVOIDS(({}),((1,2,3)))", idx.join(","))
+            format!(
+                "IFCINDEXEDPOLYGONALFACEWITHVOIDS(({}),((1,2,3)))",
+                idx.join(",")
+            )
         } else {
             format!("IFCINDEXEDPOLYGONALFACE(({}))", idx.join(","))
         };
@@ -1406,7 +1504,13 @@ fn triangulated_face_set_with_pnindex_remaps_coordinates() {
     let mut d = Doc::new();
     let cl = coord_list3(
         &mut d,
-        &[[9.0, 9.0, 9.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
+        &[
+            [9.0, 9.0, 9.0],
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ],
     );
     let tfs = d.add(&format!(
         "IFCTRIANGULATEDFACESET(#{cl},$,.T.,((1,3,2),(1,2,4),(2,3,4),(3,1,4)),(2,3,4,5))"
@@ -1423,7 +1527,12 @@ fn triangulated_face_set_without_pnindex_uses_coordinates_directly() {
     let mut d = Doc::new();
     let cl = coord_list3(
         &mut d,
-        &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
+        &[
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ],
     );
     let tfs = d.add(&format!(
         "IFCTRIANGULATEDFACESET(#{cl},$,.T.,((1,3,2),(1,2,4),(2,3,4),(3,1,4)),$)"
@@ -1930,9 +2039,18 @@ fn product_meshes_keeps_input_order_and_reports_errors_per_product() {
     assert_eq!(out[0].0, p_box);
     assert_eq!(out[1].0, 999);
     assert_eq!(out[2].0, p_none);
-    let m = out[0].1.as_ref().expect("box ok").as_ref().expect("some geometry");
+    let m = out[0]
+        .1
+        .as_ref()
+        .expect("box ok")
+        .as_ref()
+        .expect("some geometry");
     assert_close(m.volume(), 8.0, "volume");
-    assert!(matches!(out[1].1, Err(GeomError::Missing(999))), "got {:?}", out[1].1);
+    assert!(
+        matches!(out[1].1, Err(GeomError::Missing(999))),
+        "got {:?}",
+        out[1].1
+    );
     assert_eq!(out[2].1, Ok(None));
 }
 
@@ -1947,8 +2065,10 @@ fn product_meshes_matches_sequential_product_mesh_and_is_repeatable() {
     let f = d.file();
     let ids = [p2, p1, p1, p2];
     let parallel = product_meshes(&f, &ids, &opts());
-    let sequential: Vec<(u64, Result<Option<Mesh>, GeomError>)> =
-        ids.iter().map(|&id| (id, product_mesh(&f, id, &opts()))).collect();
+    let sequential: Vec<(u64, Result<Option<Mesh>, GeomError>)> = ids
+        .iter()
+        .map(|&id| (id, product_mesh(&f, id, &opts())))
+        .collect();
     assert_eq!(parallel, sequential);
     assert_eq!(product_meshes(&f, &ids, &opts()), parallel);
 }
@@ -1966,7 +2086,14 @@ fn triangulate_convex_square_covers_area_and_is_ccw() {
 fn triangulate_l_shape_concave_area_3() {
     // L outline: square 2 x 1 (area 2) plus 1 x 1 on top-left (area 1).
     assert_triangulation(
-        &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0]],
+        &[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ],
         3.0,
     );
 }
@@ -2010,7 +2137,14 @@ fn triangulate_zigzag_concave_area_8() {
 fn triangulate_clockwise_input_gives_ccw_triangles() {
     // The L outline reversed (clockwise): same area 3, all triangles counter-clockwise.
     assert_triangulation(
-        &[[0.0, 2.0], [1.0, 2.0], [1.0, 1.0], [2.0, 1.0], [2.0, 0.0], [0.0, 0.0]],
+        &[
+            [0.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 0.0],
+            [0.0, 0.0],
+        ],
         3.0,
     );
 }
@@ -2018,13 +2152,19 @@ fn triangulate_clockwise_input_gives_ccw_triangles() {
 #[test]
 fn triangulate_collinear_points_are_tolerated() {
     // Square with an extra collinear point (1,0) on the bottom edge: area 4.
-    assert_triangulation(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], 4.0);
+    assert_triangulation(
+        &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+        4.0,
+    );
 }
 
 #[test]
 fn triangulate_duplicate_points_are_tolerated() {
     // Unit square with the first corner repeated: area 1.
-    assert_triangulation(&[[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 1.0);
+    assert_triangulation(
+        &[[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        1.0,
+    );
 }
 
 #[test]
