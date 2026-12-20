@@ -5,6 +5,7 @@
 //! tests candidate pairs chosen by a sort-and-sweep broad phase, runs the narrow
 //! phase in parallel, and returns the clashes sorted by `(a, b)`.
 
+mod bvh;
 mod prep;
 mod prim;
 
@@ -13,7 +14,9 @@ use std::collections::BTreeMap;
 
 pub use plumb_math::{Aabb, Mesh, Vec3};
 
-use prep::{best_axis, overlaps_eps, point_in, prepared_distance, prepared_intersect, Prep};
+use prep::{
+    best_axis, cached_prep, overlaps_eps, point_in, prepared_distance, prepared_intersect, Prep,
+};
 use prim::{body_distance, tri_finite, witness, Body, EPS};
 
 /// Element identifier used by the clash engine.
@@ -246,8 +249,11 @@ pub fn triangle_distance(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
 }
 
 /// Parity-of-ray-crossings test for a closed mesh.
+///
+/// The mesh's hierarchy is built on the first call and reused by later calls
+/// on the same thread (see `prep::cached_prep` for how a mesh is recognised).
 pub fn point_in_mesh(p: Vec3, mesh: &Mesh) -> bool {
-    match Prep::from_mesh(mesh) {
+    match cached_prep(mesh) {
         Some(prep) => point_in(p, &prep),
         None => false,
     }

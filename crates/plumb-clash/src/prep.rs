@@ -1,9 +1,16 @@
 //! Per-mesh preprocessing and mesh-level queries: containment, intersection
 //! and surface distance. Malformed input (bad indices, non-finite positions)
 //! is skipped rather than causing a panic.
+//!
+//! Every [`Prep`] carries a bounding-volume hierarchy over its triangles.
+//! Intersection and distance walk pairs of hierarchy nodes, pruning pairs whose
+//! boxes are too far apart; containment casts rays through the hierarchy.
 
+use crate::bvh::{Bvh, Node};
 use crate::prim::{body_distance, finite, tri_finite, witness, Body, EPS};
 use plumb_math::{cross, dot, normalize, sub, Aabb, Mesh, Vec3};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Sanitised triangle data of one mesh, prepared once for repeated queries.
 pub(crate) struct Prep {
@@ -17,6 +24,8 @@ pub(crate) struct Prep {
     pub(crate) boxes: Vec<Aabb>,
     /// Unique vertices referenced by valid triangles.
     pub(crate) verts: Vec<Vec3>,
+    /// Hierarchy over `boxes`; its root is node 0.
+    pub(crate) bvh: Bvh,
 }
 
 impl Prep {
@@ -53,13 +62,15 @@ impl Prep {
         used.dedup();
         let verts = used.iter().map(|&i| mesh.positions[i]).collect();
         let bodies = tris.iter().map(Body::of).collect();
-        let boxes = tris.iter().map(|t| Aabb::from_points(t)).collect();
+        let boxes: Vec<Aabb> = tris.iter().map(|t| Aabb::from_points(t)).collect();
+        let bvh = Bvh::build(&boxes);
         Some(Prep {
             aabb,
             tris,
             bodies,
             boxes,
             verts,
+            bvh,
         })
     }
 }
@@ -94,36 +105,6 @@ pub(crate) fn best_axis<'a>(boxes: impl Iterator<Item = &'a Aabb>) -> usize {
     best
 }
 
-/// Sort-and-sweep over two lists of `(id, box)`. Calls `f(i, j)` for every
-/// pair whose boxes overlap, stopping at the first `true`. Returns whether
-/// any call returned `true`.
-pub(crate) fn sweep_two(
-    a: &[(usize, Aabb)],
-    b: &[(usize, Aabb)],
-    mut f: impl FnMut(usize, usize) -> bool,
-) -> bool {
-    let axis = best_axis(a.iter().chain(b.iter()).map(|(_, bx)| bx));
-    let mut sa = a.to_vec();
-    sa.sort_by(|x, y| x.1.min[axis].total_cmp(&y.1.min[axis]).then(x.0.cmp(&y.0)));
-    let mut sb = b.to_vec();
-    sb.sort_by(|x, y| x.1.min[axis].total_cmp(&y.1.min[axis]).then(x.0.cmp(&y.0)));
-    let mut start = 0;
-    for (i, bi) in &sa {
-        while start < sb.len() && sb[start].1.max[axis] + EPS < bi.min[axis] {
-            start += 1;
-        }
-        for (j, bj) in &sb[start..] {
-            if bj.min[axis] > bi.max[axis] + EPS {
-                break;
-            }
-            if overlaps_eps(bi, bj) && f(*i, *j) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Ray directions used by the parity test. None is axis-aligned; the
 /// alternatives are used only if the primary ray grazes an edge or vertex.
 fn ray_dirs() -> [Vec3; 3] {
@@ -133,6 +114,11 @@ fn ray_dirs() -> [Vec3; 3] {
         normalize([0.2339, -0.5507, 0.7993]),
     ]
 }
+
+/// Slack added to every box when a ray is tested against it, so that a ray
+/// which only touches a triangle within the Möller-Trumbore tolerance is not
+/// culled by the hierarchy.
+const RAY_MARGIN: f64 = 1e-7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RayHit {
@@ -167,16 +153,50 @@ fn ray_hit(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> RayHit {
     RayHit::Crossing
 }
 
-/// Counts ray crossings of `tris`; `ambiguous` is set if any crossing grazes
-/// an edge, a vertex or the origin.
-fn cast(o: Vec3, d: Vec3, tris: &[[Vec3; 3]]) -> (usize, bool) {
+/// True if the forward ray `o + t * d` (`t >= 0`), given by `inv = 1 / d`,
+/// meets the box `b` inflated by `RAY_MARGIN`.
+fn ray_box(o: Vec3, inv: Vec3, b: &Aabb) -> bool {
+    let mut t0 = 0.0_f64;
+    let mut t1 = f64::INFINITY;
+    for k in 0..3 {
+        let a = (b.min[k] - RAY_MARGIN - o[k]) * inv[k];
+        let c = (b.max[k] + RAY_MARGIN - o[k]) * inv[k];
+        t0 = t0.max(a.min(c));
+        t1 = t1.min(a.max(c));
+    }
+    t0 <= t1
+}
+
+/// Counts ray crossings of the triangles of `prep` that the ray can reach;
+/// `ambiguous` is set if any crossing grazes an edge, a vertex or the origin.
+fn cast(o: Vec3, d: Vec3, prep: &Prep) -> (usize, bool) {
+    let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
+    let nodes = &prep.bvh.nodes;
+    // Depth-first walk. The tree is balanced, so its depth is at most about
+    // log2(triangle count) and 64 stack slots are more than enough.
+    let mut stack = [0usize; 64];
+    let mut sp = 1;
     let mut count = 0;
     let mut ambiguous = false;
-    for t in tris {
-        match ray_hit(o, d, t) {
-            RayHit::Crossing => count += 1,
-            RayHit::Miss => {}
-            RayHit::Ambiguous => ambiguous = true,
+    while sp > 0 {
+        sp -= 1;
+        let idx = stack[sp];
+        let node: &Node = &nodes[idx];
+        if !ray_box(o, inv, &node.bounds) {
+            continue;
+        }
+        if node.is_leaf() {
+            for &t in prep.bvh.leaf(node) {
+                match ray_hit(o, d, &prep.tris[t as usize]) {
+                    RayHit::Crossing => count += 1,
+                    RayHit::Miss => {}
+                    RayHit::Ambiguous => ambiguous = true,
+                }
+            }
+        } else {
+            stack[sp] = idx + 1;
+            stack[sp + 1] = node.right as usize;
+            sp += 2;
         }
     }
     (count, ambiguous)
@@ -189,7 +209,7 @@ pub(crate) fn point_in(p: Vec3, prep: &Prep) -> bool {
     }
     let mut primary = false;
     for (k, d) in ray_dirs().iter().enumerate() {
-        let (count, ambiguous) = cast(p, *d, &prep.tris);
+        let (count, ambiguous) = cast(p, *d, prep);
         if k == 0 {
             primary = count % 2 == 1;
         }
@@ -200,26 +220,53 @@ pub(crate) fn point_in(p: Vec3, prep: &Prep) -> bool {
     primary
 }
 
+/// True if `na` (in `a`) and `nb` (in `b`) have a pair of triangles that
+/// intersect, walking only node pairs whose boxes overlap.
+fn nodes_intersect(a: &Prep, b: &Prep, na: usize, nb: usize) -> bool {
+    let (x, y) = (&a.bvh.nodes[na], &b.bvh.nodes[nb]);
+    if !overlaps_eps(&x.bounds, &y.bounds) {
+        return false;
+    }
+    if x.is_leaf() && y.is_leaf() {
+        for &i in a.bvh.leaf(x) {
+            let i = i as usize;
+            for &j in b.bvh.leaf(y) {
+                let j = j as usize;
+                if overlaps_eps(&a.boxes[i], &b.boxes[j])
+                    && witness(&a.bodies[i], &b.bodies[j]).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if split_a(x, y) {
+        nodes_intersect(a, b, na + 1, nb) || nodes_intersect(a, b, x.right as usize, nb)
+    } else {
+        nodes_intersect(a, b, na, nb + 1) || nodes_intersect(a, b, na, y.right as usize)
+    }
+}
+
+/// Which side of a node pair to split next: the inner one, or the larger one
+/// when both are inner.
+fn split_a(x: &Node, y: &Node) -> bool {
+    if x.is_leaf() {
+        false
+    } else if y.is_leaf() {
+        true
+    } else {
+        x.size >= y.size
+    }
+}
+
 /// True if the surfaces of `a` and `b` intersect, or a vertex of one lies
 /// inside the other.
 pub(crate) fn prepared_intersect(a: &Prep, b: &Prep) -> bool {
     if !overlaps_eps(&a.aabb, &b.aabb) {
         return false;
     }
-    let ia: Vec<(usize, Aabb)> = (0..a.tris.len())
-        .filter(|&i| overlaps_eps(&a.boxes[i], &b.aabb))
-        .map(|i| (i, a.boxes[i]))
-        .collect();
-    let ib: Vec<(usize, Aabb)> = (0..b.tris.len())
-        .filter(|&j| overlaps_eps(&b.boxes[j], &a.aabb))
-        .map(|j| (j, b.boxes[j]))
-        .collect();
-    if !ia.is_empty()
-        && !ib.is_empty()
-        && sweep_two(&ia, &ib, |i, j| {
-            witness(&a.bodies[i], &b.bodies[j]).is_some()
-        })
-    {
+    if nodes_intersect(a, b, 0, 0) {
         return true;
     }
     a.verts
@@ -230,7 +277,92 @@ pub(crate) fn prepared_intersect(a: &Prep, b: &Prep) -> bool {
             .any(|&p| within_eps(p, &a.aabb) && point_in(p, a))
 }
 
+/// Best pair found so far: distance, triangle indices (in `a` and `b`) and the
+/// closest points on each.
+#[derive(Clone, Copy)]
+struct Best {
+    d: f64,
+    i: usize,
+    j: usize,
+    p: Vec3,
+    q: Vec3,
+}
+
+/// Branch-and-bound state for the surface distance of two hierarchies.
+struct Search<'s> {
+    a: &'s Prep,
+    b: &'s Prep,
+    /// Only distances strictly below this are reported.
+    max: f64,
+    best: Option<Best>,
+}
+
+impl Search<'_> {
+    /// True if no pair whose boxes are at distance `lb` can improve the result.
+    /// Equal distances are kept so that ties resolve to the smallest index pair.
+    fn prune(&self, lb: f64) -> bool {
+        lb >= self.max || self.best.is_some_and(|b| lb > b.d)
+    }
+
+    /// Offers a triangle pair. Returns true when the search can stop, which
+    /// happens on contact (distance 0).
+    fn offer(&mut self, d: f64, i: usize, j: usize, p: Vec3, q: Vec3) -> bool {
+        if d.is_nan() || d >= self.max {
+            return false;
+        }
+        let better = match self.best {
+            None => true,
+            Some(b) => d < b.d || (d == b.d && (i, j) < (b.i, b.j)),
+        };
+        if better {
+            self.best = Some(Best { d, i, j, p, q });
+        }
+        d <= 0.0
+    }
+
+    /// Visits the node pair `(na, nb)`. Returns true when the search can stop.
+    fn visit(&mut self, na: usize, nb: usize) -> bool {
+        let (a, b) = (self.a, self.b);
+        let (x, y) = (&a.bvh.nodes[na], &b.bvh.nodes[nb]);
+        if self.prune(x.bounds.distance(&y.bounds)) {
+            return false;
+        }
+        if x.is_leaf() && y.is_leaf() {
+            for &i in a.bvh.leaf(x) {
+                let i = i as usize;
+                for &j in b.bvh.leaf(y) {
+                    let j = j as usize;
+                    if self.prune(a.boxes[i].distance(&b.boxes[j])) {
+                        continue;
+                    }
+                    let (d, p, q) = body_distance(&a.bodies[i], &b.bodies[j]);
+                    if self.offer(d, i, j, p, q) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        // Visit the child nearer to the other node first.
+        if split_a(x, y) {
+            let (l, r) = (na + 1, x.right as usize);
+            let dl = a.bvh.nodes[l].bounds.distance(&y.bounds);
+            let dr = a.bvh.nodes[r].bounds.distance(&y.bounds);
+            let (first, second) = if dl <= dr { (l, r) } else { (r, l) };
+            self.visit(first, nb) || self.visit(second, nb)
+        } else {
+            let (l, r) = (nb + 1, y.right as usize);
+            let dl = b.bvh.nodes[l].bounds.distance(&x.bounds);
+            let dr = b.bvh.nodes[r].bounds.distance(&x.bounds);
+            let (first, second) = if dl <= dr { (l, r) } else { (r, l) };
+            self.visit(na, first) || self.visit(na, second)
+        }
+    }
+}
+
 /// Minimum surface distance below `max`, with closest points, or `None`.
+/// Deterministic: a sequential walk, ties broken by the smallest triangle
+/// index pair.
 pub(crate) fn prepared_distance(a: &Prep, b: &Prep, max: f64) -> Option<(f64, Vec3, Vec3)> {
     if max.is_nan() || max <= 0.0 {
         return None;
@@ -238,24 +370,88 @@ pub(crate) fn prepared_distance(a: &Prep, b: &Prep, max: f64) -> Option<(f64, Ve
     if a.aabb.distance(&b.aabb) >= max {
         return None;
     }
-    let mut thr = max;
-    let mut best = None;
-    for i in 0..a.tris.len() {
-        for j in 0..b.tris.len() {
-            if a.boxes[i].distance(&b.boxes[j]) >= thr {
-                continue;
-            }
-            let (d, p, q) = body_distance(&a.bodies[i], &b.bodies[j]);
-            if d < thr {
-                thr = d;
-                best = Some((d, p, q));
-                if d <= 0.0 {
-                    return best;
-                }
-            }
+    let mut search = Search {
+        a,
+        b,
+        max,
+        best: None,
+    };
+    search.visit(0, 0);
+    search.best.map(|s| (s.d, s.p, s.q))
+}
+
+/// Meshes with at most this many triangles are prepared on every
+/// `point_in_mesh` call; larger ones go through the cache.
+const SMALL_MESH: usize = 1024;
+
+/// Cache entries kept per thread.
+const CACHE_SLOTS: usize = 2;
+
+/// Entries of a mesh's buffers hashed to recognise it again.
+const SAMPLES: usize = 512;
+
+/// Identity of a mesh for the containment cache: buffer addresses, lengths
+/// and a hash of evenly spaced entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MeshKey {
+    pos: usize,
+    npos: usize,
+    tri: usize,
+    ntri: usize,
+    sample: u64,
+}
+
+fn mix(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)
+}
+
+fn mesh_key(mesh: &Mesh) -> MeshKey {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let (np, nt) = (mesh.positions.len(), mesh.triangles.len());
+    for k in 0..SAMPLES.min(np) {
+        let p = mesh.positions[k * np / SAMPLES.min(np)];
+        for c in p {
+            h = mix(h, c.to_bits());
         }
     }
-    best
+    for k in 0..SAMPLES.min(nt) {
+        let t = mesh.triangles[k * nt / SAMPLES.min(nt)];
+        for c in t {
+            h = mix(h, u64::from(c));
+        }
+    }
+    MeshKey {
+        pos: mesh.positions.as_ptr() as usize,
+        npos: np,
+        tri: mesh.triangles.as_ptr() as usize,
+        ntri: nt,
+        sample: h,
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<Vec<(MeshKey, Rc<Prep>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Prepared data for `mesh`, reused across calls on the same thread when the
+/// mesh looks unchanged. See [`mesh_key`] for what "unchanged" means.
+pub(crate) fn cached_prep(mesh: &Mesh) -> Option<Rc<Prep>> {
+    if mesh.triangles.len() <= SMALL_MESH {
+        return Prep::from_mesh(mesh).map(Rc::new);
+    }
+    let key = mesh_key(mesh);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, p)) = cache.iter().find(|(k, _)| *k == key) {
+            return Some(Rc::clone(p));
+        }
+        let p = Rc::new(Prep::from_mesh(mesh)?);
+        if cache.len() >= CACHE_SLOTS {
+            cache.remove(0);
+        }
+        cache.push((key, Rc::clone(&p)));
+        Some(p)
+    })
 }
 
 #[cfg(test)]
