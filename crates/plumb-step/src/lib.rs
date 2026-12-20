@@ -334,17 +334,48 @@ impl StepFile {
 
     /// Inserts an entity; errors on a duplicate id or id 0.
     pub fn insert(&mut self, entity: Entity) -> Result<(), StepError> {
-        if entity.id == 0 {
-            return Err(StepError::Parse {
-                line: 0,
-                msg: "entity id 0 is reserved for header entities".to_string(),
-            });
-        }
-        if self.index.contains_key(&entity.id) {
-            return Err(StepError::DuplicateId(entity.id));
-        }
+        self.check_new_id(entity.id)?;
         self.store(entity);
         Ok(())
+    }
+
+    /// Inserts an entity so that it becomes element `min(position, len())` of `iter()`;
+    /// the entities from that index on move one place later. Same errors as `insert`.
+    pub fn insert_at(&mut self, position: usize, entity: Entity) -> Result<(), StepError> {
+        self.check_new_id(entity.id)?;
+        // Slot of the live entity at `position`; past the last live entity, append.
+        let slot = self
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.is_some())
+            .nth(position)
+            .map(|(slot, _)| slot);
+        let Some(slot) = slot else {
+            self.store(entity);
+            return Ok(());
+        };
+        self.next_id = self.next_id.max(entity.id.saturating_add(1));
+        self.entities.insert(slot, Some(entity));
+        // Slots at and after `slot` moved by one; refresh their index entries.
+        for (i, slot) in self.entities.iter().enumerate().skip(slot) {
+            if let Some(entity) = slot {
+                self.index.insert(entity.id, i);
+            }
+        }
+        Ok(())
+    }
+
+    /// Index of the entity with this id in `iter()` order, or `None` if it is absent.
+    pub fn position(&self, id: EntityId) -> Option<usize> {
+        let slot = *self.index.get(&id)?;
+        Some(
+            self.entities
+                .iter()
+                .take(slot)
+                .filter(|s| s.is_some())
+                .count(),
+        )
     }
 
     /// Creates an entity with `next_id()` and returns its id.
@@ -417,6 +448,20 @@ impl StepFile {
         let mut w = std::io::BufWriter::new(file);
         self.write_to(&mut w)?;
         std::io::Write::flush(&mut w)
+    }
+
+    /// Errors unless `id` is non-zero and not present.
+    fn check_new_id(&self, id: EntityId) -> Result<(), StepError> {
+        if id == 0 {
+            return Err(StepError::Parse {
+                line: 0,
+                msg: "entity id 0 is reserved for header entities".to_string(),
+            });
+        }
+        if self.index.contains_key(&id) {
+            return Err(StepError::DuplicateId(id));
+        }
+        Ok(())
     }
 
     /// Adds an entity whose id is known to be free and non-zero.
