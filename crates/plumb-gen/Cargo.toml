@@ -1,0 +1,7 @@
+[package]
+name = "plumb-gen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-ifc = { path = "../plumb-ifc" }

@@ -1,0 +1,10 @@
+[package]
+name = "plumb-step"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+rustc-hash = { workspace = true }
+memchr = { workspace = true }
+rayon = { workspace = true }

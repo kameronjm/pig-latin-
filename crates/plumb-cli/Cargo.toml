@@ -1,0 +1,17 @@
+[package]
+name = "plumb-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-core = { path = "../plumb-core" }
+plumb-gen = { path = "../plumb-gen" }
+plumb-mcp = { path = "../plumb-mcp" }
+plumb-ifc = { path = "../plumb-ifc" }
+clap = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+
+[[bin]]
+name = "plumb"
+path = "src/main.rs"
