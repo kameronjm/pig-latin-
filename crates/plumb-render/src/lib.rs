@@ -1,8 +1,18 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
-//! plumb-render: software rasterizer producing RGB images and PNG. Stub.
+//! plumb-render: software rasterizer producing RGB images and PNG.
+//!
+//! Orthographic views of triangle meshes with flat two-sided shading, a
+//! z-buffer, optional crease-edge lines and a dim-others blend. Output is
+//! deterministic and single-threaded.
 
+mod camera;
+mod color;
+mod raster;
+
+pub use color::color_for_type;
 pub use plumb_math::{Aabb, Mesh, Vec3};
+
+use raster::{Canvas, Ctx, ScreenEdge};
 
 /// Camera view direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,25 +74,112 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
+/// Number of bytes of an RGB buffer of the given size, or `None` on overflow.
+fn rgb_len(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(3)
+}
+
+/// Vector of `n` copies of `v`, or `None` if the allocation fails.
+fn try_filled<T: Clone>(n: usize, v: T) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    out.resize(n, v);
+    Some(out)
+}
+
 impl Image {
     /// Image filled with `background`.
+    ///
+    /// If the size overflows or the allocation fails, `pixels` is left empty.
     pub fn new(width: u32, height: u32, background: [u8; 3]) -> Image {
-        todo!()
+        let pixels = match rgb_len(width, height) {
+            Some(len) => {
+                let mut v = Vec::new();
+                if v.try_reserve_exact(len).is_ok() {
+                    for _ in 0..len / 3 {
+                        v.extend_from_slice(&background);
+                    }
+                    v
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        };
+        Image {
+            width,
+            height,
+            pixels,
+        }
     }
 
-    /// Pixel at (x, y).
+    /// Byte offset of pixel (x, y), or `None` if it is outside the image or
+    /// outside the pixel buffer.
+    fn offset(&self, x: u32, y: u32) -> Option<usize> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let idx = (y as usize)
+            .checked_mul(self.width as usize)?
+            .checked_add(x as usize)?
+            .checked_mul(3)?;
+        if idx.checked_add(3)? <= self.pixels.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    /// Pixel at (x, y). Returns `[0, 0, 0]` when (x, y) is outside the image.
     pub fn get(&self, x: u32, y: u32) -> [u8; 3] {
-        todo!()
+        match self.offset(x, y) {
+            Some(i) => [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]],
+            None => [0, 0, 0],
+        }
     }
 
-    /// Sets pixel (x, y).
+    /// Sets pixel (x, y). Does nothing when (x, y) is outside the image.
     pub fn put(&mut self, x: u32, y: u32, c: [u8; 3]) {
-        todo!()
+        if let Some(i) = self.offset(x, y) {
+            self.pixels[i..i + 3].copy_from_slice(&c);
+        }
     }
 
     /// 8-bit RGB PNG bytes.
+    ///
+    /// The pixel data is taken as `width * height * 3` bytes: missing bytes
+    /// are written as zero and extra bytes are ignored. Returns an empty
+    /// vector if the image cannot be encoded (for example zero width or height).
     pub fn to_png(&self) -> Vec<u8> {
-        todo!()
+        let Some(len) = rgb_len(self.width, self.height) else {
+            return Vec::new();
+        };
+        if self.width == 0 || self.height == 0 {
+            return Vec::new();
+        }
+        let mut data = match try_filled(len, 0u8) {
+            Some(d) => d,
+            None => return Vec::new(),
+        };
+        let n = len.min(self.pixels.len());
+        data[..n].copy_from_slice(&self.pixels[..n]);
+
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = match encoder.write_header() {
+                Ok(w) => w,
+                Err(_) => return Vec::new(),
+            };
+            if writer.write_image_data(&data).is_err() {
+                return Vec::new();
+            }
+        }
+        out
     }
 }
 
@@ -91,12 +188,82 @@ pub const HIGHLIGHT: [u8; 3] = [230, 40, 40];
 /// Light direction (normalised before use).
 pub const LIGHT: Vec3 = [0.4, -0.5, 0.75];
 
-/// Renders items with flat shading and a z-buffer.
-pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
-    todo!()
+/// Region to frame: `focus` if given, else the union of the points of all
+/// non-empty item meshes. `None` if the region is empty or not finite.
+fn region_of(items: &[RenderItem], focus: Option<Aabb>) -> Option<Aabb> {
+    let region = match focus {
+        Some(f) => f,
+        None => {
+            let mut b = Aabb::empty();
+            for item in items {
+                if item.mesh.is_empty() {
+                    continue;
+                }
+                for p in &item.mesh.positions {
+                    if p.iter().all(|v| v.is_finite()) {
+                        b.expand(*p);
+                    }
+                }
+            }
+            b
+        }
+    };
+    let finite = region
+        .min
+        .iter()
+        .chain(region.max.iter())
+        .all(|v| v.is_finite());
+    if region.is_empty() || !finite {
+        None
+    } else {
+        Some(region)
+    }
 }
 
-/// Display colour for a canonical IFC type name.
-pub fn color_for_type(ifc_type: &str) -> [u8; 3] {
-    todo!()
+/// Renders items with flat shading and a z-buffer.
+///
+/// Returns a background-only image when there is nothing to frame, when the
+/// requested size is zero, or when the camera cannot be fitted.
+pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
+    let mut img = Image::new(opts.width, opts.height, opts.background);
+    let expected = rgb_len(opts.width, opts.height);
+    if opts.width == 0 || opts.height == 0 || expected != Some(img.pixels.len()) {
+        return img;
+    }
+    let Some(region) = region_of(items, opts.focus) else {
+        return img;
+    };
+    let Some(cam) = camera::Camera::fit(&region, opts.view, opts.width, opts.height, opts.margin)
+    else {
+        return img;
+    };
+    let Some(mut zbuf) = try_filled(opts.width as usize * opts.height as usize, f64::INFINITY)
+    else {
+        return img;
+    };
+
+    let ctx = Ctx {
+        cam: &cam,
+        light: plumb_math::normalize(LIGHT),
+        background: opts.background,
+        dim_others: opts.dim_others,
+        bias: 1e-6 * cam.scale(),
+    };
+    let mut canvas = Canvas {
+        width: opts.width as usize,
+        height: opts.height as usize,
+        pixels: &mut img.pixels,
+        zbuf: &mut zbuf,
+    };
+
+    let mut edges: Vec<ScreenEdge> = Vec::new();
+    for item in items {
+        raster::draw_faces(&mut canvas, &ctx, item, opts.edges, &mut edges);
+    }
+    if opts.edges {
+        for edge in &edges {
+            raster::draw_edge(&mut canvas, &ctx, edge);
+        }
+    }
+    img
 }

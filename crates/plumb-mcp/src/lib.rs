@@ -1,12 +1,23 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
-//! plumb-mcp: MCP stdio JSON-RPC server and the tool-handler trait. Stub.
+//! plumb-mcp: MCP stdio JSON-RPC server and the tool-handler trait.
+
+use serde_json::{json, Map, Value};
+use std::io::{self, BufRead, Write};
 
 /// Latest MCP protocol version this server reports.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Protocol versions the server accepts from clients.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+/// Fixed text sent if a response value cannot be encoded (never expected in practice).
+const INTERNAL_ERROR_LINE: &str =
+    r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal error"}}"#;
 
 /// Tool definition as listed by `tools/list`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -37,17 +48,34 @@ pub struct ToolResult {
 impl ToolResult {
     /// One text item, not an error.
     pub fn text(s: impl Into<String>) -> ToolResult {
-        todo!()
+        ToolResult {
+            content: vec![Content::Text(s.into())],
+            is_error: false,
+        }
     }
 
     /// One text item, flagged as an error.
     pub fn error(s: impl Into<String>) -> ToolResult {
-        todo!()
+        ToolResult {
+            content: vec![Content::Text(s.into())],
+            is_error: true,
+        }
     }
 
     /// `{"content": [...], "isError": bool}`.
     pub fn to_json(&self) -> serde_json::Value {
-        todo!()
+        let content: Vec<Value> = self.content.iter().map(content_json).collect();
+        json!({ "content": content, "isError": self.is_error })
+    }
+}
+
+fn content_json(item: &Content) -> Value {
+    match item {
+        Content::Text(text) => json!({ "type": "text", "text": text }),
+        Content::Image {
+            data_base64,
+            mime_type,
+        } => json!({ "type": "image", "data": data_base64, "mimeType": mime_type }),
     }
 }
 
@@ -72,33 +100,233 @@ pub struct Server<H: ToolHandler> {
     handler: H,
 }
 
+/// A JSON-RPC error to be reported to the client.
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> RpcError {
+        RpcError {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 impl<H: ToolHandler> Server<H> {
     /// Wraps a handler.
     pub fn new(handler: H) -> Server<H> {
-        todo!()
+        Server { handler }
     }
 
     /// Shared access to the handler.
     pub fn handler(&self) -> &H {
-        todo!()
+        &self.handler
     }
 
     /// Mutable access to the handler.
     pub fn handler_mut(&mut self) -> &mut H {
-        todo!()
+        &mut self.handler
     }
 
     /// Handles one message line; None for notifications.
     pub fn handle_message(&mut self, line: &str) -> Option<String> {
-        todo!()
+        let message: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                return Some(error_response(
+                    Value::Null,
+                    PARSE_ERROR,
+                    "Parse error: invalid JSON",
+                ))
+            }
+        };
+        let Some(object) = message.as_object() else {
+            return Some(error_response(
+                Value::Null,
+                INVALID_REQUEST,
+                "Invalid Request: message must be a JSON object",
+            ));
+        };
+
+        // The id is echoed only when it is a string or a number; otherwise null.
+        let id = object.get("id");
+        let id_is_valid = id.is_none_or(|v| v.is_string() || v.is_number());
+        let echo_id = match id {
+            Some(v) if v.is_string() || v.is_number() => v.clone(),
+            _ => Value::Null,
+        };
+        let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+        let method = object.get("method").and_then(Value::as_str);
+
+        let method = match (jsonrpc_ok, method, id_is_valid) {
+            (true, Some(method), true) => method,
+            _ => {
+                return Some(error_response(
+                    echo_id,
+                    INVALID_REQUEST,
+                    "Invalid Request: expected jsonrpc \"2.0\", a string method and a string or number id",
+                ))
+            }
+        };
+
+        // A message without an id is a notification: it never gets a response.
+        // Notifications are not dispatched at all, so they cannot run tools.
+        let id = id?;
+
+        Some(match self.dispatch(method, object.get("params")) {
+            Ok(result) => success_response(id.clone(), result),
+            Err(err) => error_response(id.clone(), err.code, &err.message),
+        })
     }
 
     /// Reads lines until EOF, writing and flushing each response.
-    pub fn serve<R: std::io::BufRead, W: std::io::Write>(
-        &mut self,
-        reader: R,
-        writer: W,
-    ) -> std::io::Result<()> {
-        todo!()
+    pub fn serve<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> io::Result<()> {
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            if buf.last() == Some(&b'\n') {
+                buf.pop();
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+
+            let response = match std::str::from_utf8(&buf) {
+                Ok(line) => {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    self.handle_message(line)
+                }
+                Err(_) => Some(error_response(
+                    Value::Null,
+                    PARSE_ERROR,
+                    "Parse error: invalid UTF-8",
+                )),
+            };
+
+            if let Some(response) = response {
+                writer.write_all(response.as_bytes())?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+        }
+        writer.flush()
     }
+
+    /// Routes a request to its method. `params` is the raw `params` member, if any.
+    fn dispatch(&mut self, method: &str, params: Option<&Value>) -> Result<Value, RpcError> {
+        match method {
+            "initialize" => Ok(self.initialize(params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": self.tool_list() })),
+            "tools/call" => self.tools_call(params),
+            _ => Err(RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("Method not found: {method}"),
+            )),
+        }
+    }
+
+    fn initialize(&self, params: Option<&Value>) -> Value {
+        let requested = params
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str);
+        let version = match requested {
+            Some(v) if SUPPORTED_PROTOCOL_VERSIONS.contains(&v) => v,
+            _ => LATEST_PROTOCOL_VERSION,
+        };
+
+        let mut result = Map::new();
+        result.insert("protocolVersion".to_string(), json!(version));
+        result.insert(
+            "capabilities".to_string(),
+            json!({ "tools": { "listChanged": false } }),
+        );
+        result.insert(
+            "serverInfo".to_string(),
+            json!({
+                "name": self.handler.server_name(),
+                "version": self.handler.server_version(),
+            }),
+        );
+        if let Some(instructions) = self.handler.instructions() {
+            result.insert("instructions".to_string(), json!(instructions));
+        }
+        Value::Object(result)
+    }
+
+    fn tool_list(&self) -> Vec<Value> {
+        self.handler
+            .tools()
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                })
+            })
+            .collect()
+    }
+
+    fn tools_call(&mut self, params: Option<&Value>) -> Result<Value, RpcError> {
+        let name = params
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                RpcError::new(INVALID_PARAMS, "Invalid params: name must be a string")
+            })?;
+
+        let known = self.handler.tools().iter().any(|tool| tool.name == name);
+        if !known {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("Invalid params: unknown tool \"{name}\""),
+            ));
+        }
+
+        let arguments = match params.and_then(|p| p.get("arguments")) {
+            None => Value::Object(Map::new()),
+            Some(value @ Value::Object(_)) => value.clone(),
+            Some(_) => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "Invalid params: arguments must be an object",
+                ))
+            }
+        };
+
+        Ok(self.handler.call(name, arguments).to_json())
+    }
+}
+
+fn encode(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| INTERNAL_ERROR_LINE.to_string())
+}
+
+// The envelopes are written member by member so the key order matches the contract
+// (`jsonrpc`, `id`, `result` or `error`) regardless of the JSON map type in use.
+
+fn success_response(id: Value, result: Value) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+        encode(&id),
+        encode(&result)
+    )
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":{},\"message\":{}}}}}",
+        encode(&id),
+        code,
+        encode(&Value::String(message.to_string()))
+    )
 }

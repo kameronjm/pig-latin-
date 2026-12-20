@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
-//! plumb-gen: synthetic IFC4 building generator for tests and benchmarks. Stub.
+//! plumb-gen: synthetic IFC4 building generator for tests and benchmarks.
+//!
+//! `generate` writes a complete IFC4 (STEP Part 21) text for a multi-storey building with a
+//! column grid, beams, slabs, walls, a door with its opening, and rigid duct segments. The
+//! output is deterministic: the same options always give byte-identical text.
+
+mod build;
+mod text;
 
 /// Parameters of the generated building.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,5 +61,5 @@ pub struct GenSummary {
 
 /// Generates an IFC4 file text and its summary.
 pub fn generate(opts: &GenOptions) -> (String, GenSummary) {
-    todo!()
+    build::generate(opts)
 }
