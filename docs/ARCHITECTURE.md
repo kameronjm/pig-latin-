@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.2)
+# plumb: architecture and API contract (v0.3)
 
 plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -302,6 +302,7 @@ pub fn is_spatial_type(type_name: &str) -> bool;
 pub fn is_opening_type(type_name: &str) -> bool;
 pub fn type_matches(query: &str, type_name: &str) -> bool;
 pub fn length_unit_scale(file: &StepFile) -> f64;
+pub fn plane_angle_unit_scale(file: &StepFile) -> f64;  // v0.3
 pub fn new_global_id(seed: u64) -> String;             // skeleton implements
 pub fn global_id_to_u128(global_id: &str) -> Option<u128>; // skeleton implements
 pub fn u128_to_global_id(v: u128) -> String;           // skeleton implements
@@ -351,6 +352,7 @@ impl IfcIndex {
     pub fn build(file: &StepFile) -> IfcIndex;
     pub fn schema(&self) -> &str;                       // file.schema(), or "" if missing
     pub fn length_scale(&self) -> f64;                  // length_unit_scale(file)
+    pub fn angle_scale(&self) -> f64;                   // plane_angle_unit_scale(file) (v0.3)
     pub fn elements(&self) -> &[ElementInfo];
     pub fn spatial(&self) -> &[ElementInfo];
     pub fn storeys(&self) -> Vec<StoreyInfo>;
@@ -397,6 +399,8 @@ IfcRoot: 0 GlobalId, 1 OwnerHistory, 2 Name, 3 Description. IfcObject: 4 ObjectT
    - IFCCONVERSIONBASEDUNIT (0 Dimensions, 1 UnitType, 2 Name, 3 ConversionFactor): ConversionFactor is an IFCMEASUREWITHUNIT (0 ValueComponent, 1 UnitComponent). Result = ValueComponent as f64 x the scale of UnitComponent, evaluated by these same rules (recursion depth at most 8). A foot is `IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(0.3048),#si_metre)` -> 0.3048.
 3. If nothing applies, 1.0.
 
+`plane_angle_unit_scale(file)` (v0.3) returns radians per model plane-angle unit by the same rules, with UnitType `PLANEANGLEUNIT` in step 2: an IFCSIUNIT must be named `RADIAN` (otherwise 1.0; prefixes as above), and an IFCCONVERSIONBASEDUNIT is evaluated as above. Revit and ArchiCAD declare degrees: `IFCCONVERSIONBASEDUNIT(#dims,.PLANEANGLEUNIT.,'DEGREE',#m)` with `#m=IFCMEASUREWITHUNIT(IFCPLANEANGLEMEASURE(0.0174532925199433),#si_radian)` gives 0.0174532925199433. If nothing applies, 1.0.
+
 ### GUIDs (implemented in the skeleton)
 
 IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$`, encoding a 128-bit number: the first character holds the top 2 bits (value 0 to 3), then 21 characters hold 6 bits each, most significant first.
@@ -433,7 +437,7 @@ IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRS
 
 ### Acceptance checklist (plumb-ifc)
 
-Canonical names (table and fallback); product, spatial and opening tables; `type_matches` including every group; unit scale for metres, millimetres, centimetres, feet (conversion-based) and the default; elements and spatial lists; container and storey resolution including aggregated sub-elements, spaces and doors that fill openings; storey sorting; occurrence and type property sets, quantities, enumerated values; each search filter alone and combined, limit, ordering; `fills_pairs`; `counts_by_type` ordering; `by_global_id`; IFC2X3 and IFC4 input.
+Canonical names (table and fallback); product, spatial and opening tables; `type_matches` including every group; unit scale for metres, millimetres, centimetres, feet (conversion-based) and the default; plane-angle scale for radians, degrees (conversion-based) and the default (v0.3); elements and spatial lists; container and storey resolution including aggregated sub-elements, spaces and doors that fill openings; storey sorting; occurrence and type property sets, quantities, enumerated values; each search filter alone and combined, limit, ordering; `fills_pairs`; `counts_by_type` ordering; `by_global_id`; IFC2X3 and IFC4 input.
 
 ---
 
@@ -444,8 +448,8 @@ use plumb_step::{EntityId, StepFile};
 pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct GeomOptions { pub length_scale: f64, pub circle_segments: u32 }
-impl Default for GeomOptions { /* length_scale: 1.0, circle_segments: 16 */ }
+pub struct GeomOptions { pub length_scale: f64, pub circle_segments: u32, pub angle_scale: f64 }
+impl Default for GeomOptions { /* length_scale: 1.0, circle_segments: 16, angle_scale: 1.0 */ }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum GeomError {
@@ -468,7 +472,7 @@ pub fn product_meshes(file: &StepFile, products: &[EntityId], opts: &GeomOptions
 
 ### Scaling
 
-All outputs are metres: multiply every length from the file (coordinates, depths, radii, profile dimensions, placement translations) by `opts.length_scale`. Directions, ratios and the `Scale` of transformation operators are unitless.
+All outputs are metres: multiply every length from the file (coordinates, depths, radii, profile dimensions, placement translations) by `opts.length_scale`. Directions, ratios and the `Scale` of transformation operators are unitless. Angles stored as parameter values (trimmed conics, v0.3) are multiplied by `opts.angle_scale` to give radians; callers pass `plumb_ifc::plane_angle_unit_scale(file)`.
 
 ### Placements
 
@@ -497,7 +501,7 @@ All outputs are metres: multiply every length from the file (coordinates, depths
   - IFCARBITRARYCLOSEDPROFILEDEF (0 ProfileType, 1 ProfileName, 2 OuterCurve) and IFCARBITRARYPROFILEDEFWITHVOIDS (outer curve only; voids ignored). OuterCurve:
     - IFCPOLYLINE (0 Points): a repeated closing point is dropped.
     - IFCINDEXEDPOLYCURVE (0 Points IFCCARTESIANPOINTLIST2D (0 CoordList), 1 Segments `$` or a list of IFCLINEINDEX((i, j, ...)) / IFCARCINDEX((i, j, k)) typed lists with 1-based indices, 2 SelfIntersect): `$` segments means all points in order; arcs become the arc through the three points sampled with about `circle_segments / 4` segments.
-    - IFCCOMPOSITECURVE (0 Segments: IFCCOMPOSITECURVESEGMENT (0 Transition, 1 SameSense, 2 ParentCurve)) whose parent curves are IFCPOLYLINE: concatenated, with SameSense `.F.` reversing a segment. Other curves -> `Unsupported`.
+    - IFCCOMPOSITECURVE, IFCCIRCLE, IFCELLIPSE and IFCTRIMMEDCURVE: by the rules in "Curves (v0.3)" below, using x and y. Other curves -> `Unsupported`.
   - IFCDERIVEDPROFILEDEF (0 ProfileType, 1 ProfileName, 2 ParentProfile, 3 Operator IFCCARTESIANTRANSFORMATIONOPERATOR2D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale)): the parent polygon transformed.
 - IFCFACETEDBREP (0 Outer IFCCLOSEDSHELL (0 CfsFaces)) and IFCFACETEDBREPWITHVOIDS (outer shell only): each IFCFACE (0 Bounds) uses its IFCFACEOUTERBOUND, or its first bound if none is outer (0 Bound IFCPOLYLOOP (0 Polygon), 1 Orientation). Reverse the loop if Orientation is `.F.`. Triangulate the 3D polygon by projecting it onto the axis plane most perpendicular to its Newell normal; output triangles keep the loop's winding. Inner bounds are ignored.
 - IFCSHELLBASEDSURFACEMODEL (0 SbsmBoundary: IFCOPENSHELL / IFCCLOSEDSHELL) and IFCFACEBASEDSURFACEMODEL (0 FbsmFaces: IFCCONNECTEDFACESET (0 CfsFaces)): all faces as above.
@@ -506,14 +510,27 @@ All outputs are metres: multiply every length from the file (coordinates, depths
 - IFCMAPPEDITEM (0 MappingSource IFCREPRESENTATIONMAP (0 MappingOrigin, 1 MappedRepresentation), 1 MappingTarget): the items of MappedRepresentation (all of them) meshed and transformed by `Target * Origin`. MappingOrigin is an IFCAXIS2PLACEMENT3D/2D. MappingTarget is IFCCARTESIANTRANSFORMATIONOPERATOR3D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale `$` = 1, 4 Axis3) or IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM (5 Scale2, 6 Scale3; `$` = Scale): axes built like IFCAXIS2PLACEMENT3D (z from Axis3, x from Axis1), columns scaled by Scale, Scale2, Scale3, translation = LocalOrigin x length_scale.
 - IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT (0 Operator, 1 FirstOperand, 2 SecondOperand): DIFFERENCE and INTERSECTION -> the FirstOperand mesh only (the subtraction is not computed); UNION -> both operands appended.
 - IFCBOUNDINGBOX (0 Corner, 1 XDim, 2 YDim, 3 ZDim): the box from Corner. IFCBLOCK (0 Position, 1 XLength, 2 YLength, 3 ZLength): a box from the Position origin along +x, +y, +z. IFCRIGHTCIRCULARCYLINDER (0 Position, 1 Height, 2 Radius): z from 0 to Height, `circle_segments` sides.
-- IFCSWEPTDISKSOLID (0 Directrix IFCPOLYLINE or IFCINDEXEDPOLYCURVE in 3D, 1 Radius, 2 InnerRadius, 3 StartParam, 4 EndParam): one closed `circle_segments`-sided prism per directrix segment (joints may overlap); InnerRadius and the parameters are ignored.
+- IFCSWEPTDISKSOLID (0 Directrix: any curve of "Curves (v0.3)" or IFCINDEXEDPOLYCURVE, in 3D, 1 Radius, 2 InnerRadius, 3 StartParam, 4 EndParam): one closed `circle_segments`-sided prism per directrix segment (joints may overlap); InnerRadius and the parameters are ignored.
 - Anything else -> `Err(Unsupported(type_name, id))`. Degenerate faces or caps (fewer than 3 distinct points, zero area) are skipped without error. Non-finite numbers -> `Invalid`.
+
+### Curves (v0.3)
+
+Curves become point lists in metres, after their own Position; a profile uses the x and y of each point.
+- IFCPOLYLINE (0 Points) and IFCINDEXEDPOLYCURVE: as in the profile rules.
+- IFCCIRCLE (0 Position IFCAXIS2PLACEMENT2D or IFCAXIS2PLACEMENT3D, 1 Radius) and IFCELLIPSE (0 Position, 1 SemiAxis1, 2 SemiAxis2): the full closed curve as `circle_segments` points at `t_k = 2*pi*k/n`, `point(t) = Position * (a cos t, b sin t, 0)` with `a = b = Radius` for a circle. That is counter-clockwise in the Position frame, first point on its +x axis.
+- IFCTRIMMEDCURVE (0 BasisCurve, 1 Trim1, 2 Trim2, 3 SenseAgreement, 4 MasterRepresentation): each trim is a list that may hold an IFCCARTESIANPOINT reference and an `IFCPARAMETERVALUE(x)` value (untyped numbers count as parameter values). Use the parameters when MasterRepresentation is `.PARAMETER.` and both trims have one, the points when it is `.CARTESIAN.` and both have one; otherwise the parameters if both have one, else the points if both have one, else `Invalid`.
+  - BasisCurve IFCLINE (0 Pnt IFCCARTESIANPOINT, 1 Dir IFCVECTOR (0 Orientation IFCDIRECTION, 1 Magnitude)): parameter `t` gives `Pnt + t * Magnitude * normalize(Orientation)`; a point trim is used as given. The result is the 2 points `[start, end]`, start from Trim1 and end from Trim2.
+  - BasisCurve IFCCIRCLE or IFCELLIPSE: a parameter is an angle, `t = x * opts.angle_scale` radians; a point trim gives `t = atan2(y_l / b, x_l / a)` for the point's coordinates `(x_l, y_l)` in the Position frame. The sweep is `d = t2 - t1`: with SenseAgreement `.T.` add or subtract 2*pi until `0 < d <= 2*pi` (counter-clockwise); with `.F.` until `-2*pi <= d < 0` (clockwise). Sample `m = max(2, ceil(circle_segments * |d| / (2*pi)))` segments: the `m + 1` points at `t1 + k * d / m`, `k = 0..=m`. For example, with `length_scale` 1.0 and `angle_scale` 0.0174532925199433 (degrees), a circle of radius 16.5 centred at (122.1, 21.45) trimmed from 270 to 0 with `.T.` is the quarter arc from (122.1, 4.95) to (138.6, 21.45), sampled with 4 segments at the default 16 `circle_segments`.
+  - Any other BasisCurve -> `Unsupported` with its type name.
+- IFCCOMPOSITECURVE (0 Segments: IFCCOMPOSITECURVESEGMENT (0 Transition, 1 SameSense, 2 ParentCurve), 1 SelfIntersect): each ParentCurve by these rules (IFCCOMPOSITECURVE may nest, at most 16 levels deep, deeper -> `Invalid`), its points reversed when SameSense is `.F.`, concatenated in order.
+- Joining: consecutive points closer than 1e-9 m are merged into one. For a profile, a last point equal to the first (within 1e-9 m) is dropped; the profile rules then apply (counter-clockwise output).
+- A parent or basis curve that is missing -> `Missing`; one of another type -> `Unsupported`.
 
 `triangulate_polygon(points)`: ear clipping for simple polygons (convex or concave), either input orientation. Returned triangles are counter-clockwise in the xy plane. Duplicate and collinear points are tolerated. Fewer than 3 points or zero area -> empty.
 
 ### Acceptance checklist (plumb-geom)
 
-Placement chains with a 90 degree rotation about z and a millimetre scale; every item type above; profile areas (rectangle exactly XDim x YDim; circle equals `n/2 * r^2 * sin(2pi/n)`; I-shape exactly `2*B*tf + (D - 2*tf)*tw`); a concave L-shaped polyline extrusion with exact volume; a faceted-brep cube's volume; a triangulated face set with PnIndex; a mapped item with scale and translation; boolean clipping uses the first operand; representation choice (Body preferred over Axis and Box); outward orientation (`signed_volume() > 0` for extrusions and closed breps); `Ok(None)` without a representation; `Unsupported` carrying the type name; `product_meshes` order.
+Placement chains with a 90 degree rotation about z and a millimetre scale; every item type above; every curve rule of "Curves (v0.3)" (full circle and ellipse, trimmed lines by parameter and by point, trimmed circles in both senses with degree parameters, a Revit-style composite of polylines and quarter arcs with exact end points, nested composites); profile areas (rectangle exactly XDim x YDim; circle equals `n/2 * r^2 * sin(2pi/n)`; I-shape exactly `2*B*tf + (D - 2*tf)*tw`); a concave L-shaped polyline extrusion with exact volume; a faceted-brep cube's volume; a triangulated face set with PnIndex; a mapped item with scale and translation; boolean clipping uses the first operand; representation choice (Body preferred over Axis and Box); outward orientation (`signed_volume() > 0` for extrusions and closed breps); `Ok(None)` without a representation; `Unsupported` carrying the type name; `product_meshes` order.
 
 ---
 
@@ -566,7 +583,7 @@ pub fn mesh_distance(a: &Mesh, b: &Mesh, max_distance: f64) -> Option<(f64, Vec3
 - Output: for two-set tests, `a` is the element taken from `set_a` (if both elements are in both sets, `a` is the smaller id); for single-set tests, `a < b`. Sorted by `(a, b)`. Identical results whatever the thread count.
 - `triangles_intersect`: true if the two closed triangles share at least one point (touching counts). Handles coplanar triangles (2D overlap test) and degenerate triangles (segments or points) without panicking. Geometric epsilon 1e-9.
 - `triangle_distance`: the minimum distance between two triangles and a closest point on each (`0.0` if they intersect).
-- `point_in_mesh`: parity of ray crossings from `p` along a fixed non-axis-aligned direction (for example `normalize([1.0, 0.3713, 0.1927])`), for closed meshes. Points on the surface may give either answer.
+- `point_in_mesh`: parity of ray crossings from `p` along a fixed non-axis-aligned direction (for example `normalize([1.0, 0.3713, 0.1927])`), for closed meshes. Points on the surface may give either answer. Like every free function here it is pure: it keeps no state between calls (no cache keyed on the mesh), so a mesh edited in place between calls is always seen as it now is.
 - `meshes_intersect(a, b)`: some triangle of `a` intersects some triangle of `b`, or a vertex of `a` is inside `b`, or a vertex of `b` is inside `a` (containment). False if either mesh is empty.
 - `mesh_distance(a, b, max)`: the minimum distance between the two surfaces and a closest point on each, if it is `< max`; otherwise `None`. Containment is not considered.
 - Performance target: 20,000 axis-aligned boxes (12 triangles each) on a grid where about 5% touch or overlap a neighbour, single-set test, under 2 s in a release build on 4 cores. Use a broad phase (sort-and-sweep or a BVH on AABBs) and per-mesh triangle acceleration for large meshes.
@@ -973,7 +990,7 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 - `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>`, the id is returned when `index().element(id)` exists. Otherwise it is looked up with `index().by_global_id`. Anything else is `None`.
 - `row(id)`: the `ElementRow` of an entry of `elements()` or `spatial()`, else `None`. `search(query)` is `index().search(file(), query)` mapped to rows, same order.
 - `details(id)`: `None` unless `row(id)` exists; `property_sets` from `index().property_sets`; `bounds` = `mesh(id)`'s AABB.
-- `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
+- `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), angle_scale: index().angle_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
 - `bounds()`: the union of the AABBs of the meshes of every entry of `elements()` (not `spatial()`); `None` if there are none. Meshes for many elements are computed with `product_meshes` (parallel) and cached.
 - `summary()`: the fields as commented; `path` is `path()` as a lossy string.
 - `clash(spec)`:
