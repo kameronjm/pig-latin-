@@ -1,89 +1,220 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
 //! plumb-ifc: IFC semantics: element index, spatial tree, properties, search, units, GUIDs.
 //!
-//! The GUID helpers (`new_global_id`, `global_id_to_u128`, `u128_to_global_id`) are
-//! implemented. Everything else is a stub with `todo!()` bodies.
+//! Contract: docs/ARCHITECTURE.md, section "plumb-ifc".
 
-use plumb_step::{EntityId, StepFile};
+mod tables;
+
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+
+use plumb_step::{Entity, EntityId, StepFile, Value};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// Maximum number of steps when walking aggregation or storey chains.
+const MAX_STEPS: usize = 64;
+/// Maximum nesting depth of containment resolution.
+const MAX_DEPTH: usize = 64;
+/// Maximum nesting depth of conversion-based units.
+const MAX_UNIT_DEPTH: u32 = 8;
+
+/// ASCII-uppercased copy of `s`, borrowed when it is already free of lowercase letters.
+fn upper(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_lowercase()) {
+        Cow::Owned(s.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// ASCII case-insensitive membership in a list of upper-case names.
+fn in_list(list: &[&str], name: &str) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(name))
+}
+
+/// Canonical name table, keyed by upper-case IFC type name.
+fn canonical_map() -> &'static FxHashMap<&'static str, &'static str> {
+    static MAP: OnceLock<FxHashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| tables::CANONICAL.iter().copied().collect())
+}
+
+/// Product types other than spatial and opening types, keyed by upper-case name.
+fn product_set() -> &'static FxHashSet<&'static str> {
+    static SET: OnceLock<FxHashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| tables::PRODUCT.iter().copied().collect())
+}
+
+/// `"WALL"` -> `"Wall"`: first character upper case, the rest lower case.
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => {
+            let mut out = String::with_capacity(s.len());
+            out.push(first.to_ascii_uppercase());
+            out.push_str(&chars.as_str().to_ascii_lowercase());
+            out
+        }
+    }
+}
 
 /// Canonical IFC CamelCase name for an upper-case type name, e.g. `IFCWALL` -> `IfcWall`.
 pub fn canonical_type_name(type_name: &str) -> String {
-    todo!()
+    let up = upper(type_name);
+    if let Some(canonical) = canonical_map().get(&*up) {
+        return (*canonical).to_string();
+    }
+    match up.strip_prefix("IFC") {
+        Some(rest) => format!("Ifc{}", capitalize(rest)),
+        None => capitalize(&up),
+    }
 }
 
 /// True for product types (spatial and opening types included).
 pub fn is_product_type(type_name: &str) -> bool {
-    todo!()
+    if is_spatial_type(type_name) || is_opening_type(type_name) {
+        return true;
+    }
+    let up = upper(type_name);
+    product_set().contains(&*up)
 }
 
 /// True for IfcSite, IfcBuilding, IfcBuildingStorey, IfcSpace and similar.
 pub fn is_spatial_type(type_name: &str) -> bool {
-    todo!()
+    in_list(tables::SPATIAL, type_name)
 }
 
 /// True for IfcOpeningElement, IfcOpeningStandardCase, IfcVoidingFeature.
 pub fn is_opening_type(type_name: &str) -> bool {
-    todo!()
+    in_list(tables::OPENING, type_name)
 }
 
 /// True if `query` equals `type_name` or names a group containing it.
 pub fn type_matches(query: &str, type_name: &str) -> bool {
-    todo!()
+    if query.eq_ignore_ascii_case(type_name) {
+        return true;
+    }
+    let t = type_name;
+    let q = upper(query);
+    match &*q {
+        "IFCWALL" => in_list(&["IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE"], t),
+        "IFCSLAB" => in_list(&["IFCSLABSTANDARDCASE", "IFCSLABELEMENTEDCASE"], t),
+        "IFCBEAM" => in_list(&["IFCBEAMSTANDARDCASE"], t),
+        "IFCCOLUMN" => in_list(&["IFCCOLUMNSTANDARDCASE"], t),
+        "IFCMEMBER" => in_list(&["IFCMEMBERSTANDARDCASE"], t),
+        "IFCPLATE" => in_list(&["IFCPLATESTANDARDCASE"], t),
+        "IFCDOOR" => in_list(&["IFCDOORSTANDARDCASE"], t),
+        "IFCWINDOW" => in_list(&["IFCWINDOWSTANDARDCASE"], t),
+        "IFCOPENINGELEMENT" => in_list(&["IFCOPENINGSTANDARDCASE"], t),
+        "IFCFURNISHINGELEMENT" => in_list(&["IFCFURNITURE", "IFCSYSTEMFURNITUREELEMENT"], t),
+        "IFCFLOWSEGMENT" => in_list(tables::FLOW_SEGMENT_GROUP, t),
+        "IFCFLOWFITTING" => in_list(tables::FLOW_FITTING_GROUP, t),
+        "IFCFLOWTERMINAL" => in_list(tables::FLOW_TERMINAL_GROUP, t),
+        "IFCDISTRIBUTIONELEMENT" => {
+            in_list(tables::DISTRIBUTION_ELEMENT_EXTRA, t)
+                || in_list(tables::FLOW_SEGMENT_GROUP, t)
+                || in_list(tables::FLOW_FITTING_GROUP, t)
+                || in_list(tables::FLOW_TERMINAL_GROUP, t)
+        }
+        "IFCBUILDINGELEMENT" => {
+            in_list(tables::BUILDING_ELEMENT_GROUP_MEMBERS, t)
+                || in_list(tables::BUILDING_ELEMENT_EXTRA, t)
+        }
+        "IFCELEMENT" => {
+            is_product_type(t) && !is_spatial_type(t) && !in_list(tables::ELEMENT_GROUP_EXCLUDED, t)
+        }
+        "IFCPRODUCT" => is_product_type(t),
+        "IFCSPATIALELEMENT" | "IFCSPATIALSTRUCTUREELEMENT" => is_spatial_type(t),
+        _ => false,
+    }
+}
+
+/// Scale factor of an SI prefix, e.g. `MILLI` -> 1e-3.
+fn prefix_scale(prefix: &str) -> Option<f64> {
+    Some(match prefix {
+        "EXA" => 1e18,
+        "PETA" => 1e15,
+        "TERA" => 1e12,
+        "GIGA" => 1e9,
+        "MEGA" => 1e6,
+        "KILO" => 1e3,
+        "HECTO" => 1e2,
+        "DECA" => 1e1,
+        "DECI" => 1e-1,
+        "CENTI" => 1e-2,
+        "MILLI" => 1e-3,
+        "MICRO" => 1e-6,
+        "NANO" => 1e-9,
+        "PICO" => 1e-12,
+        "FEMTO" => 1e-15,
+        "ATTO" => 1e-18,
+        _ => return None,
+    })
+}
+
+/// Metres per unit of a length unit entity (IFCSIUNIT or IFCCONVERSIONBASEDUNIT).
+fn unit_scale(file: &StepFile, unit: &Entity, depth: u32) -> f64 {
+    if depth > MAX_UNIT_DEPTH {
+        return 1.0;
+    }
+    if unit.is("IFCSIUNIT") {
+        if unit.arg(3).and_then(Value::as_enum) != Some("METRE") {
+            return 1.0;
+        }
+        return match unit.arg(2).and_then(Value::as_enum) {
+            None => 1.0,
+            Some(prefix) => prefix_scale(prefix).unwrap_or(1.0),
+        };
+    }
+    if unit.is("IFCCONVERSIONBASEDUNIT") {
+        let Some(measure) = unit.ref_at(3).and_then(|id| file.get(id)) else {
+            return 1.0;
+        };
+        if !measure.is("IFCMEASUREWITHUNIT") {
+            return 1.0;
+        }
+        let Some(value) = measure.arg(0).and_then(Value::as_f64) else {
+            return 1.0;
+        };
+        let component = match measure.ref_at(1).and_then(|id| file.get(id)) {
+            Some(component) => unit_scale(file, component, depth + 1),
+            None => 1.0,
+        };
+        let factor = value * component;
+        return if factor.is_finite() && factor > 0.0 {
+            factor
+        } else {
+            1.0
+        };
+    }
+    1.0
 }
 
 /// Metres per model length unit of the file (1.0 if unknown).
 pub fn length_unit_scale(file: &StepFile) -> f64 {
-    todo!()
-}
-
-const GUID_ALPHABET: &[u8; 64] =
-    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
-
-/// Deterministic 22-character IFC GlobalId from a seed (splitmix64).
-pub fn new_global_id(seed: u64) -> String {
-    let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    let assignment = file
+        .iter()
+        .find(|e| e.is("IFCPROJECT"))
+        .and_then(|project| project.ref_at(8))
+        .and_then(|id| file.get(id))
+        .filter(|e| e.is("IFCUNITASSIGNMENT"))
+        .or_else(|| file.iter().find(|e| e.is("IFCUNITASSIGNMENT")));
+    let Some(assignment) = assignment else {
+        return 1.0;
     };
-    let hi = next();
-    let lo = next();
-    u128_to_global_id(((hi as u128) << 64) | (lo as u128))
-}
-
-/// Decodes a 22-character GlobalId; `None` unless it is 22 alphabet characters with first value 0..=3.
-pub fn global_id_to_u128(global_id: &str) -> Option<u128> {
-    let bytes = global_id.as_bytes();
-    if bytes.len() != 22 {
-        return None;
+    let Some(units) = assignment.list_at(0) else {
+        return 1.0;
+    };
+    for unit_ref in units {
+        let Some(unit) = unit_ref.as_ref_id().and_then(|id| file.get(id)) else {
+            continue;
+        };
+        if unit.arg(1).and_then(Value::as_enum) == Some("LENGTHUNIT") {
+            return unit_scale(file, unit, 0);
+        }
     }
-    let mut digits = [0u8; 22];
-    for (i, &b) in bytes.iter().enumerate() {
-        digits[i] = GUID_ALPHABET.iter().position(|&a| a == b)? as u8;
-    }
-    if digits[0] > 3 {
-        return None;
-    }
-    let mut v: u128 = 0;
-    for d in digits {
-        v = (v << 6) | d as u128;
-    }
-    Some(v)
-}
-
-/// Encodes 128 bits as a 22-character IFC GlobalId.
-pub fn u128_to_global_id(v: u128) -> String {
-    let mut out = String::with_capacity(22);
-    out.push(GUID_ALPHABET[((v >> 126) & 3) as usize] as char);
-    for k in 1..22u32 {
-        let shift = 126 - 6 * k;
-        out.push(GUID_ALPHABET[((v >> shift) & 63) as usize] as char);
-    }
-    out
+    1.0
 }
 
 /// One element (product) of the model.
@@ -161,6 +292,23 @@ pub struct PropertyFilter {
     pub value: Option<String>,
 }
 
+/// Relationship lookup tables, built once per file.
+#[derive(Debug, Clone, Default)]
+struct Links {
+    /// Element -> containing structure (first IfcRelContainedInSpatialStructure wins).
+    containment: FxHashMap<EntityId, EntityId>,
+    /// Child -> aggregating parent (first IfcRelAggregates wins).
+    aggregates: FxHashMap<EntityId, EntityId>,
+    /// Opening -> host element (first IfcRelVoidsElement wins).
+    voids: FxHashMap<EntityId, EntityId>,
+    /// Filler -> host, for fillers of openings that have a host (first wins).
+    fill_host: FxHashMap<EntityId, EntityId>,
+    /// Object -> IfcRelDefinesByProperties ids, in file order.
+    defines_props: FxHashMap<EntityId, Vec<EntityId>>,
+    /// Object -> type object ids, in file order.
+    defines_type: FxHashMap<EntityId, Vec<EntityId>>,
+}
+
 /// Element index built once per file.
 #[derive(Debug, Clone)]
 pub struct IfcIndex {
@@ -169,68 +317,557 @@ pub struct IfcIndex {
     elements: Vec<ElementInfo>,
     spatial: Vec<ElementInfo>,
     fills: Vec<(EntityId, EntityId)>,
+    storeys: Vec<StoreyInfo>,
+    element_pos: FxHashMap<EntityId, usize>,
+    spatial_pos: FxHashMap<EntityId, usize>,
+    /// GlobalId -> (is spatial, index into that list); first in file order wins.
+    global_pos: FxHashMap<String, (bool, usize)>,
+    links: Links,
+}
+
+/// Argument references: a single `Ref` or the `Ref`s of a list.
+fn refs_of(value: Option<&Value>) -> Vec<EntityId> {
+    match value {
+        Some(Value::Ref(id)) => vec![*id],
+        Some(Value::List(items)) => items.iter().filter_map(Value::as_ref_id).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Appends `id` unless it is already the last element.
+fn push_unique(list: &mut Vec<EntityId>, id: EntityId) {
+    if list.last() != Some(&id) {
+        list.push(id);
+    }
+}
+
+/// The value with any `Typed` wrappers removed.
+fn untyped(value: &Value) -> &Value {
+    let mut v = value;
+    while let Value::Typed(_, inner) = v {
+        v = &**inner;
+    }
+    v
+}
+
+fn is_type(file: &StepFile, id: EntityId, type_name: &str) -> bool {
+    file.get(id).is_some_and(|e| e.is(type_name))
+}
+
+fn is_spatial_entity(file: &StepFile, id: EntityId) -> bool {
+    file.get(id).is_some_and(|e| is_spatial_type(&e.type_name))
+}
+
+fn is_product_entity(file: &StepFile, id: EntityId) -> bool {
+    file.get(id).is_some_and(|e| is_product_type(&e.type_name))
+}
+
+/// Container of a product: containment, then aggregating non-spatial product parent,
+/// then the host of an opening it fills. Cycle-safe through `visited` and `depth`.
+fn resolve_container(
+    file: &StepFile,
+    links: &Links,
+    id: EntityId,
+    depth: usize,
+    visited: &mut Vec<EntityId>,
+) -> Option<EntityId> {
+    if depth > MAX_DEPTH || visited.contains(&id) {
+        return None;
+    }
+    visited.push(id);
+    if let Some(&structure) = links.containment.get(&id) {
+        return Some(structure);
+    }
+    if let Some(&parent) = links.aggregates.get(&id) {
+        if is_spatial_entity(file, parent) {
+            return Some(parent);
+        }
+        if is_product_entity(file, parent) {
+            if let Some(found) = resolve_container(file, links, parent, depth + 1, visited) {
+                return Some(found);
+            }
+        }
+    }
+    if let Some(&host) = links.fill_host.get(&id) {
+        return resolve_container(file, links, host, depth + 1, visited);
+    }
+    None
+}
+
+/// First IfcBuildingStorey reached from `start` by following aggregation parents.
+fn storey_of(file: &StepFile, links: &Links, start: Option<EntityId>) -> Option<EntityId> {
+    let mut current = start;
+    for _ in 0..MAX_STEPS {
+        let id = current?;
+        if is_type(file, id, "IFCBUILDINGSTOREY") {
+            return Some(id);
+        }
+        current = links.aggregates.get(&id).copied();
+    }
+    None
+}
+
+/// Builds a PropertySet from an IFCPROPERTYSET or IFCELEMENTQUANTITY entity.
+fn property_set(file: &StepFile, id: EntityId, from_type: bool) -> Option<PropertySet> {
+    let e = file.get(id)?;
+    let (name, properties) = if e.is("IFCPROPERTYSET") {
+        let properties = refs_of(e.arg(4))
+            .into_iter()
+            .filter_map(|p| file.get(p))
+            .filter_map(property_entry)
+            .collect();
+        (e.str_at(2).unwrap_or("").to_owned(), properties)
+    } else if e.is("IFCELEMENTQUANTITY") {
+        let properties = refs_of(e.arg(5))
+            .into_iter()
+            .filter_map(|q| file.get(q))
+            .filter_map(quantity_entry)
+            .collect();
+        (e.str_at(2).unwrap_or("").to_owned(), properties)
+    } else {
+        return None;
+    };
+    Some(PropertySet {
+        id,
+        name,
+        properties,
+        from_type,
+    })
+}
+
+/// A property (IfcProperty subtype) as (name, value). Unnamed properties are skipped.
+fn property_entry(p: &Entity) -> Option<(String, PropValue)> {
+    let name = p.str_at(0)?.to_owned();
+    let value = if p.is("IFCPROPERTYSINGLEVALUE") {
+        single_value(p.arg(2))
+    } else if p.is("IFCPROPERTYENUMERATEDVALUE") {
+        enumerated_value(p.arg(2))
+    } else {
+        PropValue::Null
+    };
+    Some((name, value))
+}
+
+fn single_value(value: Option<&Value>) -> PropValue {
+    match value.map(untyped) {
+        None | Some(Value::Null) | Some(Value::Derived) => PropValue::Null,
+        Some(Value::Integer(i)) => PropValue::Int(*i),
+        Some(Value::Real(x)) => PropValue::Real(*x),
+        Some(Value::String(s)) => PropValue::Text(s.clone()),
+        Some(Value::Enum(s)) => match s.as_str() {
+            "T" => PropValue::Bool(true),
+            "F" => PropValue::Bool(false),
+            "U" => PropValue::Null,
+            other => PropValue::Text(other.to_owned()),
+        },
+        Some(_) => PropValue::Null,
+    }
+}
+
+fn enumerated_value(value: Option<&Value>) -> PropValue {
+    let Some(items) = value.and_then(Value::as_list) else {
+        return PropValue::Null;
+    };
+    let parts: Vec<String> = items
+        .iter()
+        .filter_map(|item| match untyped(item) {
+            Value::String(s) | Value::Enum(s) => Some(s.clone()),
+            Value::Integer(i) => Some(i.to_string()),
+            Value::Real(x) => Some(x.to_string()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        PropValue::Null
+    } else {
+        PropValue::Text(parts.join(", "))
+    }
+}
+
+/// A quantity as (name, value). Unnamed quantities are skipped.
+fn quantity_entry(q: &Entity) -> Option<(String, PropValue)> {
+    let name = q.str_at(0)?.to_owned();
+    let is_quantity = [
+        "IFCQUANTITYLENGTH",
+        "IFCQUANTITYAREA",
+        "IFCQUANTITYVOLUME",
+        "IFCQUANTITYCOUNT",
+        "IFCQUANTITYWEIGHT",
+        "IFCQUANTITYTIME",
+    ]
+    .iter()
+    .any(|t| q.is(t));
+    let value = match q.f64_at(3) {
+        Some(x) if is_quantity => PropValue::Real(x),
+        _ => PropValue::Null,
+    };
+    Some((name, value))
+}
+
+/// Case-insensitive (Unicode-aware) equality.
+fn eq_ci(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// Case-insensitive (Unicode-aware) substring test.
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// Whether a property value matches the textual value of a filter.
+fn value_matches(value: &PropValue, wanted: &str) -> bool {
+    match value {
+        PropValue::Bool(b) => eq_ci(if *b { "true" } else { "false" }, wanted),
+        PropValue::Int(i) => i.to_string() == wanted,
+        PropValue::Real(a) => match wanted.parse::<f64>() {
+            Ok(b) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+            Err(_) => false,
+        },
+        PropValue::Text(s) => eq_ci(s, wanted),
+        PropValue::Null => false,
+    }
+}
+
+fn property_filter_matches(set: &PropertySet, filter: &PropertyFilter) -> bool {
+    if let Some(pset) = &filter.pset {
+        if !eq_ci(&set.name, pset) {
+            return false;
+        }
+    }
+    set.properties.iter().any(|(name, value)| {
+        eq_ci(name, &filter.name)
+            && filter
+                .value
+                .as_deref()
+                .is_none_or(|wanted| value_matches(value, wanted))
+    })
 }
 
 impl IfcIndex {
     /// Builds the index for `file`.
     pub fn build(file: &StepFile) -> IfcIndex {
-        todo!()
+        // Pass 1: relationships.
+        let mut links = Links::default();
+        let mut fills: Vec<(EntityId, EntityId)> = Vec::new();
+        for e in file.iter() {
+            if e.is("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
+                if let Some(structure) = e.ref_at(5) {
+                    for id in refs_of(e.arg(4)) {
+                        links.containment.entry(id).or_insert(structure);
+                    }
+                }
+            } else if e.is("IFCRELAGGREGATES") {
+                if let Some(parent) = e.ref_at(4) {
+                    for child in refs_of(e.arg(5)) {
+                        links.aggregates.entry(child).or_insert(parent);
+                    }
+                }
+            } else if e.is("IFCRELVOIDSELEMENT") {
+                if let (Some(host), Some(opening)) = (e.ref_at(4), e.ref_at(5)) {
+                    links.voids.entry(opening).or_insert(host);
+                }
+            } else if e.is("IFCRELFILLSELEMENT") {
+                if let (Some(opening), Some(filler)) = (e.ref_at(4), e.ref_at(5)) {
+                    fills.push((opening, filler));
+                }
+            } else if e.is("IFCRELDEFINESBYPROPERTIES") {
+                for object in refs_of(e.arg(4)) {
+                    push_unique(links.defines_props.entry(object).or_default(), e.id);
+                }
+            } else if e.is("IFCRELDEFINESBYTYPE") {
+                if let Some(type_id) = e.ref_at(5) {
+                    for object in refs_of(e.arg(4)) {
+                        push_unique(links.defines_type.entry(object).or_default(), type_id);
+                    }
+                }
+            }
+        }
+
+        let mut fills_pairs = Vec::new();
+        for (opening, filler) in fills {
+            if let Some(&host) = links.voids.get(&opening) {
+                fills_pairs.push((filler, host));
+                links.fill_host.entry(filler).or_insert(host);
+            }
+        }
+
+        // Pass 2: element and spatial entries, in file order.
+        let mut elements: Vec<ElementInfo> = Vec::new();
+        let mut spatial: Vec<ElementInfo> = Vec::new();
+        let mut storeys: Vec<StoreyInfo> = Vec::new();
+        let mut element_pos: FxHashMap<EntityId, usize> = FxHashMap::default();
+        let mut spatial_pos: FxHashMap<EntityId, usize> = FxHashMap::default();
+        let mut global_pos: FxHashMap<String, (bool, usize)> = FxHashMap::default();
+        let mut visited: Vec<EntityId> = Vec::new();
+        for e in file.iter() {
+            let is_spatial = is_spatial_type(&e.type_name);
+            let is_element =
+                !is_spatial && !is_opening_type(&e.type_name) && is_product_type(&e.type_name);
+            if !is_spatial && !is_element {
+                continue;
+            }
+            let Some(global_id) = e.str_at(0).map(str::to_owned) else {
+                continue;
+            };
+            let ifc_type = canonical_type_name(&e.type_name);
+            let name = e.str_at(2).map(str::to_owned);
+            if is_spatial {
+                let is_storey = e.is("IFCBUILDINGSTOREY");
+                let container = links.aggregates.get(&e.id).copied();
+                let storey = if is_storey {
+                    storeys.push(StoreyInfo {
+                        id: e.id,
+                        global_id: global_id.clone(),
+                        name: name.clone(),
+                        elevation: e.f64_at(9),
+                    });
+                    Some(e.id)
+                } else {
+                    storey_of(file, &links, container)
+                };
+                spatial_pos.insert(e.id, spatial.len());
+                global_pos
+                    .entry(global_id.clone())
+                    .or_insert((true, spatial.len()));
+                spatial.push(ElementInfo {
+                    id: e.id,
+                    global_id,
+                    ifc_type,
+                    name,
+                    object_type: e.str_at(4).map(str::to_owned),
+                    tag: None,
+                    container,
+                    storey,
+                });
+            } else {
+                visited.clear();
+                let container = resolve_container(file, &links, e.id, 0, &mut visited);
+                let storey = storey_of(file, &links, container);
+                element_pos.insert(e.id, elements.len());
+                global_pos
+                    .entry(global_id.clone())
+                    .or_insert((false, elements.len()));
+                elements.push(ElementInfo {
+                    id: e.id,
+                    global_id,
+                    ifc_type,
+                    name,
+                    object_type: e.str_at(4).map(str::to_owned),
+                    tag: e.str_at(7).map(str::to_owned),
+                    container,
+                    storey,
+                });
+            }
+        }
+
+        storeys.sort_by(|a, b| match (a.elevation, b.elevation) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+
+        IfcIndex {
+            schema: file.schema().unwrap_or_default(),
+            length_scale: length_unit_scale(file),
+            elements,
+            spatial,
+            fills: fills_pairs,
+            storeys,
+            element_pos,
+            spatial_pos,
+            global_pos,
+            links,
+        }
     }
 
     /// `file.schema()`, or "" if missing.
     pub fn schema(&self) -> &str {
-        todo!()
+        &self.schema
     }
 
     /// Metres per model unit.
     pub fn length_scale(&self) -> f64 {
-        todo!()
+        self.length_scale
     }
 
     /// Product elements (not spatial, not openings), in file order.
     pub fn elements(&self) -> &[ElementInfo] {
-        todo!()
+        &self.elements
     }
 
     /// Spatial structure entries, in file order.
     pub fn spatial(&self) -> &[ElementInfo] {
-        todo!()
+        &self.spatial
     }
 
     /// Storeys sorted by elevation ascending.
     pub fn storeys(&self) -> Vec<StoreyInfo> {
-        todo!()
+        self.storeys.clone()
     }
 
     /// Element or spatial entry with this id.
     pub fn element(&self, id: EntityId) -> Option<&ElementInfo> {
-        todo!()
+        if let Some(&i) = self.element_pos.get(&id) {
+            return self.elements.get(i);
+        }
+        self.spatial_pos.get(&id).and_then(|&i| self.spatial.get(i))
     }
 
     /// Element or spatial entry with this GlobalId.
     pub fn by_global_id(&self, global_id: &str) -> Option<&ElementInfo> {
-        todo!()
+        let &(is_spatial, i) = self.global_pos.get(global_id)?;
+        if is_spatial {
+            self.spatial.get(i)
+        } else {
+            self.elements.get(i)
+        }
     }
 
     /// Property sets (occurrence then type) of entity `id`.
     pub fn property_sets(&self, file: &StepFile, id: EntityId) -> Vec<PropertySet> {
-        todo!()
+        let mut out = Vec::new();
+        for rel_id in self.links.defines_props.get(&id).into_iter().flatten() {
+            let Some(rel) = file.get(*rel_id) else {
+                continue;
+            };
+            for def in refs_of(rel.arg(5)) {
+                if let Some(set) = property_set(file, def, false) {
+                    out.push(set);
+                }
+            }
+        }
+        for type_id in self.links.defines_type.get(&id).into_iter().flatten() {
+            let Some(type_object) = file.get(*type_id) else {
+                continue;
+            };
+            for def in refs_of(type_object.arg(5)) {
+                if let Some(set) = property_set(file, def, true) {
+                    out.push(set);
+                }
+            }
+        }
+        out
     }
 
     /// Elements and spatial entries matching every filter, ordered by id.
     pub fn search(&self, file: &StepFile, query: &Query) -> Vec<&ElementInfo> {
-        todo!()
+        let mut candidates: Vec<&ElementInfo> =
+            self.elements.iter().chain(self.spatial.iter()).collect();
+        candidates.sort_by_key(|info| info.id);
+        let mut out = Vec::new();
+        for info in candidates {
+            if let Some(limit) = query.limit {
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            if self.matches(file, info, query) {
+                out.push(info);
+            }
+        }
+        out
+    }
+
+    fn matches(&self, file: &StepFile, info: &ElementInfo, query: &Query) -> bool {
+        if !query.types.is_empty() && !query.types.iter().any(|t| type_matches(t, &info.ifc_type)) {
+            return false;
+        }
+        if let Some(name) = &query.name {
+            match &info.name {
+                Some(own) if contains_ci(own, name) => {}
+                _ => return false,
+            }
+        }
+        if !query.global_ids.is_empty() && !query.global_ids.contains(&info.global_id) {
+            return false;
+        }
+        if let Some(storey_query) = &query.storey {
+            let storey_name = info
+                .storey
+                .and_then(|s| file.get(s))
+                .and_then(|e| e.str_at(2));
+            match storey_name {
+                Some(own) if contains_ci(own, storey_query) => {}
+                _ => return false,
+            }
+        }
+        if let Some(filter) = &query.property {
+            let sets = self.property_sets(file, info.id);
+            if !sets.iter().any(|set| property_filter_matches(set, filter)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// `(filler, host)` pairs, e.g. `(door, wall)`.
     pub fn fills_pairs(&self) -> &[(EntityId, EntityId)] {
-        todo!()
+        &self.fills
     }
 
     /// Element counts per canonical type, count descending then name ascending.
     pub fn counts_by_type(&self) -> Vec<(String, usize)> {
-        todo!()
+        let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
+        for e in &self.elements {
+            *counts.entry(e.ifc_type.as_str()).or_insert(0) += 1;
+        }
+        let mut out: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
     }
+}
+
+const GUID_ALPHABET: &[u8; 64] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+
+/// Deterministic 22-character IFC GlobalId from a seed (splitmix64).
+pub fn new_global_id(seed: u64) -> String {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let hi = next();
+    let lo = next();
+    u128_to_global_id(((hi as u128) << 64) | (lo as u128))
+}
+
+/// Decodes a 22-character GlobalId; `None` unless it is 22 alphabet characters with first value 0..=3.
+pub fn global_id_to_u128(global_id: &str) -> Option<u128> {
+    let bytes = global_id.as_bytes();
+    if bytes.len() != 22 {
+        return None;
+    }
+    let mut digits = [0u8; 22];
+    for (i, &b) in bytes.iter().enumerate() {
+        digits[i] = GUID_ALPHABET.iter().position(|&a| a == b)? as u8;
+    }
+    if digits[0] > 3 {
+        return None;
+    }
+    let mut v: u128 = 0;
+    for d in digits {
+        v = (v << 6) | d as u128;
+    }
+    Some(v)
+}
+
+/// Encodes 128 bits as a 22-character IFC GlobalId.
+pub fn u128_to_global_id(v: u128) -> String {
+    let mut out = String::with_capacity(22);
+    out.push(GUID_ALPHABET[((v >> 126) & 3) as usize] as char);
+    for k in 1..22u32 {
+        let shift = 126 - 6 * k;
+        out.push(GUID_ALPHABET[((v >> shift) & 63) as usize] as char);
+    }
+    out
 }
 
 #[cfg(test)]
