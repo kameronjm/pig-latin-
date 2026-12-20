@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.1)
+# plumb: architecture and API contract (v0.2)
 
 plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -29,8 +29,8 @@ crates/plumb-render     software rasterizer -> RGB image -> PNG
 crates/plumb-edit       edit operations, atomic transactions, undo/redo
 crates/plumb-mcp        MCP (Model Context Protocol) stdio JSON-RPC server and tool-handler trait
 crates/plumb-gen        synthetic IFC4 building generator for tests and benchmarks
-crates/plumb-core       Session tying everything together (specified in v0.2 of this document)
-crates/plumb-cli        the `plumb` binary (specified in v0.2 of this document)
+crates/plumb-core       Session tying everything together, and the MCP tool handler
+crates/plumb-cli        the `plumb` binary
 fixtures/               small hand-written IFC files with documented expected facts
 docs/                   this document
 ```
@@ -836,6 +836,199 @@ Header and schema; `GenSummary` counts for several option sets; the number of `=
 
 ---
 
-## plumb-core and plumb-cli
+## plumb-core: the Session (v0.2)
 
-Specified in v0.2 of this document, after the crates above exist. The skeleton creates `plumb-core` as a library with no public items and `plumb-cli` as a binary named `plumb` that prints `plumb 0.1.0` and exits 0.
+```rust
+use plumb_step::{EntityId, StepFile};
+pub use plumb_clash::ClashKind;
+pub use plumb_edit::{Changeset, EditOp, PropertyValue};
+pub use plumb_ifc::{ElementInfo, IfcIndex, PropValue, PropertyFilter, PropertySet, Query, StoreyInfo};
+pub use plumb_math::{Aabb, Mesh};
+pub use plumb_render::{Image, View};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error(transparent)]
+    Step(#[from] plumb_step::StepError),
+    #[error(transparent)]
+    Edit(#[from] plumb_edit::EditError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ElementRow {
+    pub id: EntityId,
+    pub global_id: String,
+    pub ifc_type: String,
+    pub name: Option<String>,
+    pub storey: Option<String>,            // name of ElementInfo::storey, if that storey has a name
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ElementDetails {
+    #[serde(flatten)]
+    pub row: ElementRow,
+    pub object_type: Option<String>,
+    pub tag: Option<String>,
+    pub container: Option<EntityId>,
+    pub property_sets: Vec<PropertySet>,
+    pub bounds: Option<Aabb>,              // AABB of the element's mesh, metres
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ModelSummary {
+    pub path: Option<String>,
+    pub schema: String,
+    pub entities: usize,                   // file().len()
+    pub elements: usize,                   // index().elements().len()
+    pub spatial: usize,                    // index().spatial().len()
+    pub length_unit_scale: f64,
+    pub storeys: Vec<StoreyInfo>,
+    pub counts_by_type: Vec<(String, usize)>,
+    pub bounds: Option<Aabb>,              // Session::bounds()
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ClashSpec {
+    #[serde(default)]
+    pub a: Query,
+    #[serde(default)]
+    pub b: Option<Query>,
+    #[serde(default)]
+    pub tolerance: f64,
+    #[serde(default)]
+    pub clearance: Option<f64>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ClashRow { pub a: ElementRow, pub b: ElementRow, pub kind: ClashKind, pub distance: f64, pub point: [f64; 3] }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ClashReport { pub set_a: usize, pub set_b: usize, pub total: usize, pub clashes: Vec<ClashRow> }
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RenderSpec {
+    #[serde(default)]
+    pub view: Option<String>,              // "top" | "front" | "right" | "iso" (case-insensitive); None = "iso"
+    #[serde(default)]
+    pub width: Option<u32>,                // None = 800
+    #[serde(default)]
+    pub height: Option<u32>,               // None = 600
+    #[serde(default)]
+    pub highlight: Vec<String>,            // element references
+    #[serde(default)]
+    pub focus: Vec<String>,                // element references
+    #[serde(default)]
+    pub dim_others: Option<bool>,          // None = !highlight.is_empty()
+}
+
+pub struct Session { /* private */ }
+impl Session {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Session, CoreError>;
+    pub fn from_bytes(bytes: &[u8]) -> Result<Session, CoreError>;
+    pub fn from_file(file: StepFile) -> Session;
+    pub fn path(&self) -> Option<&std::path::Path>;
+    pub fn file(&self) -> &StepFile;
+    pub fn index(&self) -> &IfcIndex;
+    pub fn resolve(&self, reference: &str) -> Option<EntityId>;
+    pub fn row(&self, id: EntityId) -> Option<ElementRow>;
+    pub fn search(&self, query: &Query) -> Vec<ElementRow>;
+    pub fn details(&mut self, id: EntityId) -> Option<ElementDetails>;
+    pub fn mesh(&mut self, id: EntityId) -> Option<&Mesh>;
+    pub fn bounds(&mut self) -> Option<Aabb>;
+    pub fn summary(&mut self) -> ModelSummary;
+    pub fn clash(&mut self, spec: &ClashSpec) -> ClashReport;
+    pub fn render(&mut self, spec: &RenderSpec) -> Result<Image, CoreError>;
+    pub fn apply(&mut self, ops: &[EditOp]) -> Result<Changeset, CoreError>;
+    pub fn undo(&mut self) -> Option<Changeset>;
+    pub fn redo(&mut self) -> Option<Changeset>;
+    pub fn undo_depth(&self) -> usize;
+    pub fn redo_depth(&self) -> usize;
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), CoreError>;
+}
+
+/// The MCP tool handler: four tools over one open Session.
+pub struct PlumbTools { /* private */ }
+impl PlumbTools {
+    pub fn new(session: Session) -> PlumbTools;
+    pub fn session(&self) -> &Session;
+    pub fn session_mut(&mut self) -> &mut Session;
+}
+impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
+```
+
+### Session semantics
+
+- `open(path)` reads and parses the file (`StepFile::read`) and remembers `path`. `from_bytes` parses bytes; `from_file` wraps a parsed file. Both leave `path()` as `None`. The session owns a `plumb_edit::Editor` over the file and an `IfcIndex` built from it. After every successful `apply`, `undo` and `redo` the index is rebuilt and every cached mesh is dropped.
+- `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>`, the id is returned when `index().element(id)` exists. Otherwise it is looked up with `index().by_global_id`. Anything else is `None`.
+- `row(id)`: the `ElementRow` of an entry of `elements()` or `spatial()`, else `None`. `search(query)` is `index().search(file(), query)` mapped to rows, same order.
+- `details(id)`: `None` unless `row(id)` exists; `property_sets` from `index().property_sets`; `bounds` = `mesh(id)`'s AABB.
+- `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
+- `bounds()`: the union of the AABBs of the meshes of every entry of `elements()` (not `spatial()`); `None` if there are none. Meshes for many elements are computed with `product_meshes` (parallel) and cached.
+- `summary()`: the fields as commented; `path` is `path()` as a lossy string.
+- `clash(spec)`:
+  - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh. `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test).
+  - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
+  - `ClashReport`: `set_a`/`set_b` are the set sizes; `total` is the number of clashes; `clashes` is the engine's output in its order, truncated to `spec.limit` when given, each id turned into its `ElementRow`.
+- `render(spec)`:
+  - Items: every entry of `elements()` that has a mesh, in `elements()` order, coloured with `color_for_type(ifc_type)`, highlighted when its id is in the resolved `highlight` list.
+  - View names map to `View`. Width and height must be in 1..=4096. An unknown view, a size out of range or a reference that does not resolve -> `CoreError::Invalid`.
+  - `focus`: when non-empty, `RenderOptions::focus` = the union of the focused elements' mesh AABBs, inflated by 0.5 m. `Invalid` if none of them has a mesh.
+  - `dim_others` defaults to `!highlight.is_empty()`. Every other render option keeps its default.
+- `apply(ops)` = `Editor::apply`, errors as `CoreError::Edit`. `undo`/`redo` = the editor's. `undo_depth`/`redo_depth` = `undo_len`/`redo_len`.
+- `save(path)` writes `file()` with `StepFile::write`; it does not change `path()`.
+
+### MCP tools
+
+`server_name()` is `"plumb"`, `server_version()` is `"0.1.0"`, and `instructions()` says in a few sentences that the server holds one open IFC model and how the four tools relate. Every tool returns its JSON as one `Text` item (compact `serde_json::to_string`). Invalid arguments, unresolved references and edit errors return `ToolResult::error(message)`; they never panic.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `query` | `{}`, or `{"element": ref}`, or `{"filter": Query, "properties": bool}` | `{}` -> `ModelSummary`. `element` -> `ElementDetails` (error if it does not resolve). `filter` -> `{"count": n, "truncated": bool, "elements": [...]}`, where `n` is the number of matches ignoring `filter.limit`, and `elements` holds the first `filter.limit` (default 100) `ElementRow`s, each with an extra `"property_sets"` member when `properties` is true. Giving both `element` and `filter` is an error. |
+| `clash` | `ClashSpec` (`limit` default 100) | `ClashReport` |
+| `render` | `RenderSpec` | Two items: an `Image` (`image/png`, standard base64 of `Image::to_png`) then a `Text` line `"<view> <width>x<height>, <n> elements, <h> highlighted"`. |
+| `edit` | exactly one of `{"ops": [EditOp, ...]}`, `{"undo": true}`, `{"redo": true}`, `{"save": path}`; plus optional `"preview": bool` (default true) | `ops`/`undo`/`redo` -> `{"changeset": Changeset, "undo_depth": n, "redo_depth": m}`; nothing to undo or redo is an error. When `preview` is true and at least one preview element has a mesh, a second item: an `Image` rendered like `render` with `view: "iso"`, `highlight` and `focus` = the preview elements (those of them that have meshes). Preview elements: for `ops`, the distinct op `id`s that still exist in `elements()`; for `undo`/`redo`, the changeset's `added` and `modified` ids that are in `elements()`. `save` -> `{"saved": path, "bytes": n}`. |
+
+Input schemas (`inputSchema`) are JSON Schema objects (`"type": "object"`) describing the arguments above, with a `description` on every property.
+
+### Acceptance checklist (plumb-core)
+
+Open, from_bytes and from_file; resolve by `#id`, bare id and GlobalId; rows and search; details with property sets and bounds; mesh caching dropped after an edit; bounds of a generated model equal to its extents; summary fields; clash on a `plumb-gen` model finds exactly `expected_duct_beam_clashes` duct/beam hard clashes (ducts in `a`, beams in `b`) and none between doors and their host walls; render size, highlight and invalid arguments; apply/undo/redo/save round trip (saved file re-opens with the edit applied); each MCP tool's success and error results; preview images.
+
+---
+
+## plumb-cli: the `plumb` binary (v0.2)
+
+clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::open`. Errors print `error: <message>` on stderr and exit with status 1. With `--json`, stdout holds exactly one compact JSON document followed by `\n`; without it the output is human-readable text (format free, but stable and informative).
+
+```
+plumb --version                       prints "plumb 0.1.0"
+plumb info <FILE> [--json]
+plumb search <FILE> [--type T]... [--name S] [--storey S] [--guid G]... [--prop [PSET.]NAME[=VALUE]] [--limit N] [--json]
+plumb clash <FILE> [--a TYPES] [--b TYPES] [--tolerance M] [--clearance M] [--limit N] [--fail-on-clash] [--json]
+plumb render <FILE> -o <PNG> [--view top|front|right|iso] [--width W] [--height H] [--highlight REF]... [--focus REF]...
+plumb edit <FILE> --ops <JSON_FILE> -o <OUT_IFC> [--json]
+plumb gen -o <OUT_IFC> [--storeys N] [--bays-x N] [--bays-y N] [--bay-size M] [--storey-height M] [--ducts N] [--no-clash-ducts] [--metres] [--seed N] [--json]
+plumb mcp <FILE>
+plumb bench <FILE> [--runs N] [--json]
+```
+
+- `info --json`: the `ModelSummary`.
+- `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: `{"count": n, "elements": [ElementRow, ...]}` with `limit` applied by the query.
+- `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none). `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
+- `render`: writes the PNG of `Session::render`; prints the output path.
+- `edit`: reads a JSON array of `EditOp`, applies it as one transaction, writes `-o`. `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
+- `gen`: writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
+- `mcp`: `plumb_mcp::Server::new(PlumbTools::new(session)).serve(stdin.lock(), stdout)`.
+- `bench`: times each stage `--runs` times (default 5) in-process and reports medians in milliseconds: `parse` (`StepFile::parse` from bytes already in memory), `index` (`IfcIndex::build`), `geometry` (`product_meshes` over all elements), `clash` (single-set test over all elements with meshes, tolerance 0.0, `fills_pairs` ignored), `render` (Iso, 800x600, all elements), `write` (`to_step_string`). `--json`: `{"file": path, "bytes": n, "runs": r, "entities": e, "elements": m, "meshes": k, "clashes": c, "parse_ms": ..., "index_ms": ..., "geometry_ms": ..., "clash_ms": ..., "render_ms": ..., "write_ms": ..., "parse_mb_per_s": ...}`.
+
+### Acceptance checklist (plumb-cli)
+
+`--version`; each subcommand's `--json` output on a generated model (counts, clash totals equal to `expected_duct_beam_clashes`, edit round trip, gen summary); `--fail-on-clash` exit status; errors (missing file, bad ops JSON) exit 1 with `error:` on stderr; `render` writes a decodable PNG of the requested size; `mcp` answers `initialize`, `tools/list` (four tools) and a `query` call over stdin/stdout.
