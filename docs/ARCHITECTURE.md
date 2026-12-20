@@ -204,6 +204,8 @@ impl StepFile {
     pub fn max_id(&self) -> EntityId;
     pub fn next_id(&self) -> EntityId;
     pub fn insert(&mut self, entity: Entity) -> Result<(), StepError>;
+    pub fn insert_at(&mut self, position: usize, entity: Entity) -> Result<(), StepError>;
+    pub fn position(&self, id: EntityId) -> Option<usize>;
     pub fn add(&mut self, type_name: &str, args: Vec<Value>) -> EntityId;
     pub fn remove(&mut self, id: EntityId) -> Option<Entity>;
     pub fn replace(&mut self, entity: Entity) -> Option<Entity>;
@@ -227,6 +229,7 @@ pub fn decode_string(raw: &str) -> String;
 - `of_type(t)` returns entities whose `type_name` equals `t` ASCII-case-insensitively, in `iter()` order.
 - `max_id()` is the largest id currently present (0 if none). `next_id()` is 1 + the largest id ever present in this `StepFile`, including removed ones (1 for an empty file). `add` creates `Entity::new(next_id(), type_name, args)` and returns its id.
 - `insert` returns `Err(StepError::DuplicateId(id))` if the id is present, and `Err(StepError::Parse { line: 0, msg })` for id 0.
+- `insert_at(position, entity)` is `insert` (same errors), except that the entity becomes element `min(position, len())` of `iter()`; the entities from that index on move one place later. `position(id)` is the index of `id` in `iter()` order (`None` if absent). Together they let an editor put a removed entity back exactly where it was.
 - `get_mut` callers must not change `id`.
 - `inverse_refs()` maps each referenced id (present or dangling) to the ids of the entities that reference it, each referencing id listed once, in `iter()` order.
 - `read` reads the file into memory and calls `parse`.
@@ -284,7 +287,7 @@ END-ISO-10303-21;
 
 ### Acceptance checklist (plumb-step)
 
-Every `Value` variant parsed and written; nested and empty lists; typed parameters including nested typed values; complex instances; comments and whitespace everywhere; CRLF; header entities and `schema()`; every string escape listed; errors and line numbers (unterminated string, duplicate id, missing semicolon); the `format_real` examples and random round trips; `encode_string`/`decode_string` inverse on Unicode; `insert`/`add`/`remove`/`replace`/`next_id` (never reuses an id, even after removing the largest); `of_type` case-insensitivity; `inverse_refs`; `get_mut`; iteration order; write -> parse round trip of a realistic IFC snippet; `Value` accessors including looking through `Typed`.
+Every `Value` variant parsed and written; nested and empty lists; typed parameters including nested typed values; complex instances; comments and whitespace everywhere; CRLF; header entities and `schema()`; every string escape listed; errors and line numbers (unterminated string, duplicate id, missing semicolon); the `format_real` examples and random round trips; `encode_string`/`decode_string` inverse on Unicode; `insert`/`insert_at`/`position`/`add`/`remove`/`replace`/`next_id` (never reuses an id, even after removing the largest); `of_type` case-insensitivity; `inverse_refs`; `get_mut`; iteration order; write -> parse round trip of a realistic IFC snippet; `Value` accessors including looking through `Typed`.
 
 ---
 
@@ -695,7 +698,7 @@ JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property"
 ### Semantics
 
 - An op's target `id` must exist (`NotFound`) and have a 22-character String at argument 0 (`NotRooted`).
-- `apply` is atomic: on `Err` the file and the history are unchanged. On `Ok` the transaction is pushed onto the undo stack and the redo stack is cleared. An empty `ops` slice returns an empty `Changeset` and records nothing.
+- `apply` is atomic: on `Err` the file and the history are unchanged (file equality, including `iter()` order; use `StepFile::position` and `insert_at` to put removed entities back in place). On `Ok` the transaction is pushed onto the undo stack and the redo stack is cleared. An empty `ops` slice returns an empty `Changeset` and records nothing.
 - `Changeset`: `added` = ids that did not exist before and exist after; `removed` = ids that existed before and not after; `modified` = ids that exist in both with different content. Each list sorted ascending; the lists are disjoint.
 - `undo()` restores the state before the last transaction and returns the `Changeset` of that restoration (ids the transaction added appear in `removed`, and so on); `None` if nothing to undo. `redo()` re-applies the last undone transaction and returns its `Changeset`. After `undo` then `redo`, the file equals the state after the original `apply`.
 - `SetName`/`SetDescription`/`SetObjectType`/`SetTag` write argument 2/3/4/7: `Some(s)` -> `String(s)`, `None` -> `Null`. `Invalid` if the entity has too few arguments.
