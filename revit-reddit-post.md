@@ -1,23 +1,22 @@
-Claude edits Revit exports blind, so I built [TOOL_NAME] to fix that
+[TOOL_NAME] now has a native [NATIVE_FEATURE] that runs on the exported model, so Claude can check its own edits before anyone opens [REVIT].
 
-Full disclosure, I built [TOOL_NAME]. It's an open-source tool for Revit (BIM) users who work with Claude.
+When Claude edits an exported [EXPORT_FORMAT] file, it works blind. Nothing checks clashes or clearances until someone reopens the model in [REVIT], often [X] minutes and [N] rounds of fixes later.
 
-You export from Revit (IFC or schedule exports), hand the files to Claude, and it edits raw data it has no view of. It can't see the model, so it can't tell whether a change clashes with anything. Each fix turns into another round of guessing, and every round costs tokens.
+[TOOL_NAME] runs [NATIVE_FEATURE] directly on the [EXPORT_FORMAT] export in about [X] s. Claude reads the results through [INTERFACE] and can fix violations before anyone opens the model.
 
-[TOOL_NAME] gives Claude structured access to the export instead of raw files. Each edit shows a preview with [CHECKS, e.g. clearance or clash checks] before you accept it. It reads [INPUT_FORMATS] and saves back to [OUTPUT_FORMATS].
+Test setup: [N] blind [TASK_TYPE] tasks, [MODEL_VERSION], [N] runs each.
 
-Benchmarks on [N] blind tasks with [MODEL]:
+| Metric | [REVIT] workflow | [TOOL_NAME] | Gain |
+|:--|:--|:--|:--|
+| Total tokens | [X] | [X] | [X] |
+| Billed API cost | [X] | [X] | [X] |
+| Wall time | [X] s | [X] s | [X] |
+| Errors | [N] | [N] | [N] |
 
-| Metric | [BASELINE_TOOL] | [TOOL_NAME] | Gain |
-|:-|:-|:-|:-|
-| Total tokens | [BASE_TOKENS] | [TOOL_TOKENS] | [TOKEN_GAIN]% fewer |
-| Billed API cost | [BASE_COST] | [TOOL_COST] | [COST_GAIN]x cheaper |
-| Total wall time | [BASE_TIME] | [TOOL_TIME] | [TIME_GAIN]x faster |
+Known limits: [LIMIT_1], [LIMIT_2], [LIMIT_3].
 
-Open source under [LICENSE] ([STAGE, e.g. early beta]). Revit is an Autodesk product, and [TOOL_NAME] is not affiliated with or endorsed by Autodesk.
+License: [LICENSE] | Site: [WEBSITE_URL] | Source: [GITHUB_URL] | Team: [TEAM_SIZE]
 
-Website: [WEBSITE_URL]
+[TOOL_NAME] is not affiliated with or endorsed by Autodesk.
 
-Source: [GITHUB_URL]
-
-What do you export from Revit today, and would this fit that workflow?
+BIM folks: which clash or clearance checks would you trust an AI assistant to run on an exported model?
