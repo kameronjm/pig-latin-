@@ -1,0 +1,360 @@
+//! Implementations of the `plumb` subcommands other than `bench`.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use plumb_core::PlumbTools;
+use plumb_core::{ClashSpec, EditOp, ElementRow, Query, RenderSpec, Session};
+use plumb_gen::{GenOptions, GenSummary};
+use plumb_mcp::Server;
+use serde_json::json;
+
+use crate::output::{
+    check_non_negative, describe_bounds, describe_row, parse_prop, print_json, split_types,
+};
+
+/// Exit status of a successful command.
+const OK: u8 = 0;
+/// Exit status of `clash --fail-on-clash` when clashes were found.
+const CLASHES_FOUND: u8 = 2;
+
+/// Opens an IFC file, adding the path to any error message.
+fn open(file: &Path) -> Result<Session> {
+    Session::open(file).with_context(|| format!("cannot open '{}'", file.display()))
+}
+
+/// Writes a line of human-readable output on stdout.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        let mut out = io::stdout().lock();
+        writeln!(out, $($arg)*)?;
+    }};
+}
+
+/// `plumb info`: model summary.
+pub fn info(file: &Path, json: bool) -> Result<u8> {
+    let mut session = open(file)?;
+    let summary = session.summary();
+    if json {
+        print_json(&summary)?;
+        return Ok(OK);
+    }
+    say!("file: {}", file.display());
+    say!("schema: {}", summary.schema);
+    say!("entities: {}", summary.entities);
+    say!("elements: {}", summary.elements);
+    say!("spatial: {}", summary.spatial);
+    say!(
+        "length unit: {} m per model unit",
+        summary.length_unit_scale
+    );
+    say!("storeys: {}", summary.storeys.len());
+    for storey in &summary.storeys {
+        let name = storey.name.as_deref().unwrap_or("-");
+        match storey.elevation {
+            Some(e) => say!(
+                "  {} elevation {:.3} m",
+                name,
+                e * summary.length_unit_scale
+            ),
+            None => say!("  {name} elevation -"),
+        }
+    }
+    say!("types: {}", summary.counts_by_type.len());
+    for (ty, count) in &summary.counts_by_type {
+        say!("  {ty} {count}");
+    }
+    say!("bounds: {}", describe_bounds(summary.bounds));
+    say!(
+        "undo depth: {}, redo depth: {}",
+        summary.undo_depth,
+        summary.redo_depth
+    );
+    Ok(OK)
+}
+
+/// Arguments of `plumb search`.
+pub struct SearchArgs {
+    pub types: Vec<String>,
+    pub name: Option<String>,
+    pub storey: Option<String>,
+    pub guids: Vec<String>,
+    pub prop: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// `plumb search`: elements matching every given filter.
+pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
+    let session = open(file)?;
+    let property = args.prop.as_deref().map(parse_prop).transpose()?;
+    let query = Query {
+        types: args.types,
+        name: args.name,
+        global_ids: args.guids,
+        storey: args.storey,
+        property,
+        limit: args.limit,
+    };
+    let rows: Vec<ElementRow> = session.search(&query);
+    if json {
+        print_json(&json!({ "count": rows.len(), "elements": rows }))?;
+        return Ok(OK);
+    }
+    say!("{} element(s)", rows.len());
+    for row in &rows {
+        say!("{}", describe_row(row));
+    }
+    Ok(OK)
+}
+
+/// Arguments of `plumb clash`.
+pub struct ClashArgs {
+    pub a: Option<String>,
+    pub b: Option<String>,
+    pub tolerance: Option<f64>,
+    pub clearance: Option<f64>,
+    pub limit: Option<usize>,
+    pub fail_on_clash: bool,
+}
+
+/// Parses an optional comma-separated type list into a query; an empty list is an error.
+fn type_query(flag: &str, list: Option<&str>) -> Result<Option<Query>> {
+    let Some(list) = list else {
+        return Ok(None);
+    };
+    let types = split_types(list);
+    if types.is_empty() {
+        bail!("{flag} needs at least one IFC type name");
+    }
+    Ok(Some(Query {
+        types,
+        ..Query::default()
+    }))
+}
+
+/// `plumb clash`: hard clashes and clearance violations.
+pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
+    let mut session = open(file)?;
+    let tolerance = check_non_negative("--tolerance", args.tolerance.unwrap_or(0.0))?;
+    let clearance = args
+        .clearance
+        .map(|c| check_non_negative("--clearance", c))
+        .transpose()?;
+    let a = type_query("--a", args.a.as_deref())?.unwrap_or_default();
+    let b = type_query("--b", args.b.as_deref())?;
+    let single_set = b.is_none();
+    let spec = ClashSpec {
+        a,
+        b,
+        tolerance,
+        clearance,
+        limit: args.limit,
+    };
+    let report = session.clash(&spec);
+    if json {
+        print_json(&report)?;
+    } else {
+        say!(
+            "set A: {} element(s); set B: {} element(s){}",
+            report.set_a,
+            report.set_b,
+            if single_set { " (single-set test)" } else { "" }
+        );
+        say!(
+            "clashes: {} (showing {})",
+            report.total,
+            report.clashes.len()
+        );
+        for c in &report.clashes {
+            say!(
+                "  #{} {} {} <-> #{} {} {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3})",
+                c.a.id,
+                c.a.ifc_type,
+                c.a.global_id,
+                c.b.id,
+                c.b.ifc_type,
+                c.b.global_id,
+                c.kind,
+                c.distance,
+                c.point[0],
+                c.point[1],
+                c.point[2]
+            );
+        }
+    }
+    if args.fail_on_clash && report.total > 0 {
+        return Ok(CLASHES_FOUND);
+    }
+    Ok(OK)
+}
+
+/// Arguments of `plumb render`.
+pub struct RenderArgs {
+    pub view: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub highlight: Vec<String>,
+    pub focus: Vec<String>,
+}
+
+/// `plumb render`: writes a PNG and prints its path.
+pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
+    let mut session = open(file)?;
+    let spec = RenderSpec {
+        view: args.view,
+        width: args.width,
+        height: args.height,
+        highlight: args.highlight,
+        focus: args.focus,
+        dim_others: None,
+    };
+    let image = session.render(&spec)?;
+    let png = image.to_png();
+    if png.is_empty() {
+        bail!("cannot encode the image as PNG");
+    }
+    fs::write(output, &png).with_context(|| format!("cannot write '{}'", output.display()))?;
+    say!("{}", output.display());
+    Ok(OK)
+}
+
+/// `plumb edit`: applies a JSON list of operations as one transaction and writes the result.
+pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u8> {
+    let mut session = open(file)?;
+    let text = fs::read_to_string(ops_path)
+        .with_context(|| format!("cannot read ops file '{}'", ops_path.display()))?;
+    let ops: Vec<EditOp> = serde_json::from_str(&text)
+        .with_context(|| format!("invalid ops JSON in '{}'", ops_path.display()))?;
+    let changeset = session.apply(&ops)?;
+    session
+        .save(output)
+        .with_context(|| format!("cannot write '{}'", output.display()))?;
+    let entities = session.file().len();
+    if json {
+        print_json(&json!({ "changeset": changeset, "entities": entities }))?;
+    } else {
+        say!(
+            "applied {} operation(s) to '{}': added {}, modified {}, removed {}",
+            ops.len(),
+            file.display(),
+            changeset.added.len(),
+            changeset.modified.len(),
+            changeset.removed.len()
+        );
+        say!("wrote '{}' ({} entities)", output.display(), entities);
+    }
+    Ok(OK)
+}
+
+/// Arguments of `plumb gen`; `None` keeps the `GenOptions::default()` value.
+pub struct GenArgs {
+    pub storeys: Option<u32>,
+    pub bays_x: Option<u32>,
+    pub bays_y: Option<u32>,
+    pub bay_size: Option<f64>,
+    pub storey_height: Option<f64>,
+    pub ducts: Option<u32>,
+    pub no_clash_ducts: bool,
+    pub metres: bool,
+    pub seed: Option<u64>,
+}
+
+/// Builds the generator options from the flags, rejecting values that cannot describe a building.
+fn gen_options(args: &GenArgs) -> Result<GenOptions> {
+    let mut opts = GenOptions::default();
+    if let Some(v) = args.storeys {
+        opts.storeys = v;
+    }
+    if let Some(v) = args.bays_x {
+        opts.bays_x = v;
+    }
+    if let Some(v) = args.bays_y {
+        opts.bays_y = v;
+    }
+    if let Some(v) = args.bay_size {
+        opts.bay_size = v;
+    }
+    if let Some(v) = args.storey_height {
+        opts.storey_height = v;
+    }
+    if let Some(v) = args.ducts {
+        opts.ducts_per_storey = v;
+    }
+    if let Some(v) = args.seed {
+        opts.seed = v;
+    }
+    opts.clash_ducts = !args.no_clash_ducts;
+    opts.millimetres = !args.metres;
+    if opts.storeys == 0 {
+        bail!("--storeys must be at least 1");
+    }
+    if opts.bays_x == 0 || opts.bays_y == 0 {
+        bail!("--bays-x and --bays-y must be at least 1");
+    }
+    for (flag, value) in [
+        ("--bay-size", opts.bay_size),
+        ("--storey-height", opts.storey_height),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            bail!("{flag} must be a finite number > 0, got {value}");
+        }
+    }
+    Ok(opts)
+}
+
+/// `plumb gen`: writes a synthetic IFC4 building.
+pub fn gen(output: &Path, args: GenArgs, json: bool) -> Result<u8> {
+    let opts = gen_options(&args)?;
+    let (text, summary) = plumb_gen::generate(&opts);
+    fs::write(output, text).with_context(|| format!("cannot write '{}'", output.display()))?;
+    if json {
+        print_json(&gen_summary_json(&summary))?;
+    } else {
+        say!("wrote '{}'", output.display());
+        say!(
+            "storeys {}, columns {}, beams {}, slabs {}, walls {}, doors {}",
+            summary.storeys,
+            summary.columns,
+            summary.beams,
+            summary.slabs,
+            summary.walls,
+            summary.doors
+        );
+        say!(
+            "ducts {}, expected duct/beam clashes {}, entities {}",
+            summary.ducts,
+            summary.expected_duct_beam_clashes,
+            summary.entities
+        );
+    }
+    Ok(OK)
+}
+
+/// The generation summary as a JSON object keyed by its field names.
+fn gen_summary_json(s: &GenSummary) -> serde_json::Value {
+    json!({
+        "storeys": s.storeys,
+        "columns": s.columns,
+        "beams": s.beams,
+        "slabs": s.slabs,
+        "walls": s.walls,
+        "doors": s.doors,
+        "ducts": s.ducts,
+        "expected_duct_beam_clashes": s.expected_duct_beam_clashes,
+        "entities": s.entities,
+    })
+}
+
+/// `plumb mcp`: serves the model over MCP on stdin and stdout until stdin closes.
+pub fn mcp(file: &Path) -> Result<u8> {
+    let session = open(file)?;
+    let mut server = Server::new(PlumbTools::new(session));
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    server
+        .serve(stdin.lock(), stdout.lock())
+        .context("MCP transport failed")?;
+    Ok(OK)
+}

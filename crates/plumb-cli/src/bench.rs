@@ -1,0 +1,184 @@
+//! `plumb bench`: in-process timings of the parse, index, geometry, clash, render and write
+//! stages, reported as medians over repeated runs.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use plumb_clash::{ClashEngine, ClashTest};
+use plumb_core::{Mesh, Session};
+use plumb_geom::GeomOptions;
+use plumb_ifc::IfcIndex;
+use plumb_render::{color_for_type, render, RenderItem, RenderOptions};
+use plumb_step::EntityId;
+use plumb_step::StepFile;
+use serde_json::json;
+
+use crate::output::print_json;
+
+/// Repetitions per stage when `--runs` is absent.
+const DEFAULT_RUNS: usize = 5;
+
+/// Median of a non-empty list of durations in milliseconds.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    if n % 2 == 1 {
+        values[n / 2]
+    } else {
+        (values[n / 2 - 1] + values[n / 2]) / 2.0
+    }
+}
+
+/// Runs `stage` once and then `runs - 1` more times (at least once in total), returning the
+/// median time in milliseconds and the result of the last run.
+fn timed<T>(runs: usize, mut stage: impl FnMut() -> T) -> (f64, T) {
+    let mut times = Vec::with_capacity(runs.max(1));
+    let start = Instant::now();
+    let mut last = stage();
+    times.push(start.elapsed().as_secs_f64() * 1000.0);
+    for _ in 1..runs {
+        let start = Instant::now();
+        last = stage();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    (median(times), last)
+}
+
+/// The timings of one `plumb bench` run.
+struct Report {
+    bytes: u64,
+    runs: usize,
+    entities: usize,
+    elements: usize,
+    meshes: usize,
+    clashes: usize,
+    parse_ms: f64,
+    index_ms: f64,
+    geometry_ms: f64,
+    clash_ms: f64,
+    render_ms: f64,
+    write_ms: f64,
+}
+
+/// `plumb bench FILE [--runs N] [--json]`.
+pub fn run(file: &Path, runs: Option<usize>, json: bool) -> Result<u8> {
+    let runs = runs.unwrap_or(DEFAULT_RUNS);
+    if runs == 0 {
+        bail!("--runs must be at least 1");
+    }
+    let session =
+        Session::open(file).with_context(|| format!("cannot open '{}'", file.display()))?;
+    let bytes = fs::read(file).with_context(|| format!("cannot read '{}'", file.display()))?;
+    let report = measure(&bytes, &session, runs);
+    if json {
+        print_json(&json!({
+            "file": file.to_string_lossy(),
+            "bytes": report.bytes,
+            "runs": report.runs,
+            "entities": report.entities,
+            "elements": report.elements,
+            "meshes": report.meshes,
+            "clashes": report.clashes,
+            "parse_ms": report.parse_ms,
+            "index_ms": report.index_ms,
+            "geometry_ms": report.geometry_ms,
+            "clash_ms": report.clash_ms,
+            "render_ms": report.render_ms,
+            "write_ms": report.write_ms,
+            "parse_mb_per_s": report.bytes as f64 / 1e6 / (report.parse_ms.max(1e-9) / 1000.0),
+        }))?;
+    } else {
+        let mut out = io::stdout().lock();
+        writeln!(out, "file: {}", file.display())?;
+        writeln!(
+            out,
+            "bytes: {}, entities: {}, elements: {}, meshes: {}, clashes: {}",
+            report.bytes, report.entities, report.elements, report.meshes, report.clashes
+        )?;
+        writeln!(out, "median of {} run(s):", report.runs)?;
+        writeln!(out, "  parse     {:>10.3} ms", report.parse_ms)?;
+        writeln!(out, "  index     {:>10.3} ms", report.index_ms)?;
+        writeln!(out, "  geometry  {:>10.3} ms", report.geometry_ms)?;
+        writeln!(out, "  clash     {:>10.3} ms", report.clash_ms)?;
+        writeln!(out, "  render    {:>10.3} ms", report.render_ms)?;
+        writeln!(out, "  write     {:>10.3} ms", report.write_ms)?;
+    }
+    Ok(0)
+}
+
+/// Times each stage. The session supplies the already-parsed file and index.
+fn measure(bytes: &[u8], session: &Session, runs: usize) -> Report {
+    let (parse_ms, _) = timed(runs, || StepFile::parse(bytes).map(|f| f.len()));
+    let (index_ms, _) = timed(runs, || IfcIndex::build(session.file()).elements().len());
+
+    let index = session.index();
+    let element_ids: Vec<EntityId> = index.elements().iter().map(|e| e.id).collect();
+    let types: Vec<String> = index
+        .elements()
+        .iter()
+        .map(|e| e.ifc_type.clone())
+        .collect();
+    let opts = GeomOptions {
+        length_scale: index.length_scale(),
+        angle_scale: index.angle_scale(),
+        ..GeomOptions::default()
+    };
+    let file_ref = session.file();
+    let (geometry_ms, results) = timed(runs, || {
+        plumb_geom::product_meshes(file_ref, &element_ids, &opts)
+    });
+    // Elements with a mesh, in element order, paired with their type for colouring.
+    let meshed: Vec<(EntityId, &str, Mesh)> = results
+        .into_iter()
+        .zip(types.iter())
+        .filter_map(|((id, result), ty)| match result {
+            Ok(Some(mesh)) => Some((id, ty.as_str(), mesh)),
+            _ => None,
+        })
+        .collect();
+    let meshes = meshed.len();
+
+    let clash_ids: Vec<plumb_clash::ElemId> = meshed.iter().map(|(id, _, _)| *id).collect();
+    let (clash_ms, clashes) = timed(runs, || {
+        let engine = ClashEngine::new(meshed.iter().map(|(id, _, m)| (*id, m)));
+        let test = ClashTest {
+            name: "bench".to_owned(),
+            set_a: clash_ids.clone(),
+            tolerance: 0.0,
+            ..ClashTest::default()
+        };
+        engine.run(&test).len()
+    });
+
+    let (render_ms, _) = timed(runs, || {
+        let items: Vec<RenderItem> = meshed
+            .iter()
+            .map(|(_, ty, m)| RenderItem {
+                mesh: m,
+                color: color_for_type(ty),
+                highlight: false,
+            })
+            .collect();
+        render(&items, &RenderOptions::default()).pixels.len()
+    });
+
+    let (write_ms, _) = timed(runs, || session.file().to_step_string().len());
+
+    Report {
+        bytes: bytes.len() as u64,
+        runs,
+        entities: session.file().len(),
+        elements: element_ids.len(),
+        meshes,
+        clashes,
+        parse_ms,
+        index_ms,
+        geometry_ms,
+        clash_ms,
+        render_ms,
+        write_ms,
+    }
+}

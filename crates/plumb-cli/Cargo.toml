@@ -8,7 +8,12 @@ plumb-core = { path = "../plumb-core" }
 plumb-gen = { path = "../plumb-gen" }
 plumb-mcp = { path = "../plumb-mcp" }
 plumb-ifc = { path = "../plumb-ifc" }
+plumb-step = { path = "../plumb-step" }
+plumb-geom = { path = "../plumb-geom" }
+plumb-clash = { path = "../plumb-clash" }
+plumb-render = { path = "../plumb-render" }
 clap = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 

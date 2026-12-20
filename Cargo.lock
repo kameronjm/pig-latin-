@@ -254,10 +254,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "plumb-clash",
  "plumb-core",
  "plumb-gen",
+ "plumb-geom",
  "plumb-ifc",
  "plumb-mcp",
+ "plumb-render",
+ "plumb-step",
+ "serde",
  "serde_json",
 ]
 
