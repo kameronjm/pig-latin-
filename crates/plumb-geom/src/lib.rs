@@ -1,9 +1,18 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
-//! plumb-geom: IFC geometry to world-space triangle meshes in metres. Stub.
+//! plumb-geom: IFC geometry to world-space triangle meshes in metres.
+
+mod curve;
+mod item;
+mod place;
+mod product;
+mod profile;
+mod tri;
+mod util;
 
 pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{EntityId, StepFile};
+use rayon::prelude::*;
+use util::State;
 
 /// Geometry options. `length_scale` multiplies every file length (metres per model unit).
 #[derive(Debug, Clone, PartialEq)]
@@ -37,13 +46,23 @@ pub enum GeomError {
     Invalid(EntityId, String),
 }
 
+/// Rejects options that would make every length non-finite.
+fn check_opts(opts: &GeomOptions) -> Result<(), GeomError> {
+    if opts.length_scale.is_finite() {
+        Ok(())
+    } else {
+        Err(GeomError::Invalid(0, "length_scale must be finite".into()))
+    }
+}
+
 /// World transform of an IfcLocalPlacement chain. Errors: Missing, Invalid (depth > 64), Unsupported (IfcGridPlacement).
 pub fn placement_transform(
     file: &StepFile,
     placement: EntityId,
     opts: &GeomOptions,
 ) -> Result<Mat4, GeomError> {
-    todo!()
+    check_opts(opts)?;
+    place::local_placement(file, placement, opts)
 }
 
 /// Transform of an IfcAxis2Placement3D or 2D, with lengths scaled.
@@ -52,7 +71,8 @@ pub fn axis2_placement(
     id: EntityId,
     opts: &GeomOptions,
 ) -> Result<Mat4, GeomError> {
-    todo!()
+    check_opts(opts)?;
+    place::axis2(file, id, opts)
 }
 
 /// Outer boundary of a profile as a counter-clockwise polygon in metres.
@@ -61,17 +81,19 @@ pub fn profile_polygon(
     profile: EntityId,
     opts: &GeomOptions,
 ) -> Result<Vec<[f64; 2]>, GeomError> {
-    todo!()
+    check_opts(opts)?;
+    profile::profile(file, profile, opts, &mut State::new())
 }
 
 /// Ear-clipping triangulation of a simple polygon; triangles are counter-clockwise in xy.
 pub fn triangulate_polygon(points: &[[f64; 2]]) -> Vec<[u32; 3]> {
-    todo!()
+    tri::triangulate_polygon(points)
 }
 
 /// Mesh of one representation item, in the item's representation space, metres.
 pub fn item_mesh(file: &StepFile, item: EntityId, opts: &GeomOptions) -> Result<Mesh, GeomError> {
-    todo!()
+    check_opts(opts)?;
+    item::item(file, item, opts, &mut State::new())
 }
 
 /// World-space mesh of a product; Ok(None) if it has no usable representation.
@@ -80,7 +102,8 @@ pub fn product_mesh(
     product: EntityId,
     opts: &GeomOptions,
 ) -> Result<Option<Mesh>, GeomError> {
-    todo!()
+    check_opts(opts)?;
+    product::product(file, product, opts, &mut State::new())
 }
 
 /// product_mesh for many products in parallel; results in input order.
@@ -89,5 +112,8 @@ pub fn product_meshes(
     products: &[EntityId],
     opts: &GeomOptions,
 ) -> Vec<(EntityId, Result<Option<Mesh>, GeomError>)> {
-    todo!()
+    products
+        .par_iter()
+        .map(|&id| (id, product_mesh(file, id, opts)))
+        .collect()
 }

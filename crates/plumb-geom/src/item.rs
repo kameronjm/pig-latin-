@@ -1,0 +1,500 @@
+//! Representation items: solids, faceted and tessellated surfaces, mapped items, booleans and
+//! primitives. Each item is meshed in its own representation space, in metres.
+
+use crate::curve::curve_points;
+use crate::place::{axis2, operator3d, optional_axis2};
+use crate::profile::{ellipse, profile};
+use crate::tri::loop_triangles;
+use crate::util::{
+    append_mesh, coords, ent, invalid, is_absent, list, nonneg_length, seg_count, target, State,
+};
+use crate::{GeomError, GeomOptions};
+use plumb_math::{add, length, scale, sub, Aabb, Mat4, Mesh, Vec3};
+use plumb_step::{Entity, EntityId, StepFile, Value};
+
+/// Mesh of one representation item (nested items go through `st`).
+pub(crate) fn item(
+    file: &StepFile,
+    id: EntityId,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    st.nested(id, |st| item_body(file, id, opts, st))
+}
+
+fn item_body(
+    file: &StepFile,
+    id: EntityId,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let e = ent(file, id)?;
+    let ls = opts.length_scale;
+    match e.type_name.to_ascii_uppercase().as_str() {
+        "IFCEXTRUDEDAREASOLID" | "IFCEXTRUDEDAREASOLIDTAPERED" => extruded(file, id, e, opts, st),
+        "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => {
+            let shell = target(file, id, e.arg(0), "outer shell")?;
+            shell_mesh(file, shell, ls)
+        }
+        "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => {
+            let mut mesh = Mesh::new();
+            for v in list(id, e.arg(0), "shells")? {
+                let shell = target(file, id, Some(v), "shell")?;
+                let part = shell_mesh(file, shell, ls)?;
+                append_mesh(&mut mesh, id, &part)?;
+            }
+            Ok(mesh)
+        }
+        "IFCTRIANGULATEDFACESET" => triangulated_face_set(file, id, e, ls),
+        "IFCPOLYGONALFACESET" => polygonal_face_set(file, id, e, ls),
+        "IFCMAPPEDITEM" => mapped(file, id, e, opts, st),
+        "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => boolean(file, id, e, opts, st),
+        "IFCBOUNDINGBOX" => bounding_box(file, id, e, ls),
+        "IFCBLOCK" => block(file, id, e, opts),
+        "IFCRIGHTCIRCULARCYLINDER" => cylinder(file, id, e, opts),
+        "IFCSWEPTDISKSOLID" => swept_disk(file, id, e, opts),
+        _ => Err(GeomError::Unsupported(e.type_name.clone(), id)),
+    }
+}
+
+/// Meshes a list of item references. Failing items are skipped when at least one item
+/// succeeds; when every item fails the first error is returned. An empty list gives an
+/// empty mesh.
+pub(crate) fn collect_items(
+    file: &StepFile,
+    owner: EntityId,
+    items: &[Value],
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let mut mesh = Mesh::new();
+    let mut first_err: Option<GeomError> = None;
+    let mut any_ok = false;
+    for v in items {
+        let r = match v.as_ref_id() {
+            Some(child) => item(file, child, opts, st),
+            None => Err(invalid(owner, "representation item must be a reference")),
+        };
+        match r {
+            Ok(part) => {
+                any_ok = true;
+                append_mesh(&mut mesh, owner, &part)?;
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    match first_err {
+        Some(err) if !any_ok => Err(err),
+        _ => Ok(mesh),
+    }
+}
+
+/// Reverses a triangle list if the mesh volume is negative, so the mesh is outward oriented.
+pub(crate) fn orient_outward(mesh: &mut Mesh) {
+    if mesh.signed_volume() < 0.0 {
+        for t in mesh.triangles.iter_mut() {
+            t.swap(1, 2);
+        }
+    }
+}
+
+/// A closed prism between two rings with the same vertex count. Both rings must be
+/// counter-clockwise seen from the direction of travel; `caps` triangulates that ring
+/// counter-clockwise. The bottom cap is reversed.
+pub(crate) fn prism(bottom: &[Vec3], top: &[Vec3], caps: &[[u32; 3]]) -> Mesh {
+    let n = bottom.len() as u32;
+    let mut positions = Vec::with_capacity(2 * bottom.len());
+    positions.extend_from_slice(bottom);
+    positions.extend_from_slice(top);
+    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(2 * caps.len() + 2 * bottom.len());
+    for t in caps {
+        triangles.push([t[0], t[2], t[1]]);
+    }
+    for t in caps {
+        triangles.push([t[0] + n, t[1] + n, t[2] + n]);
+    }
+    for k in 0..n {
+        let j = (k + 1) % n;
+        triangles.push([k, j, n + j]);
+        triangles.push([k, n + j, n + k]);
+    }
+    Mesh {
+        positions,
+        triangles,
+    }
+}
+
+/// Fan triangulation of a convex counter-clockwise ring with `n` vertices.
+fn fan(n: usize) -> Vec<[u32; 3]> {
+    (1..n.saturating_sub(1))
+        .map(|k| [0, k as u32, k as u32 + 1])
+        .collect()
+}
+
+/// IfcExtrudedAreaSolid (the tapered variant uses SweptArea for both caps).
+fn extruded(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let ls = opts.length_scale;
+    let swept = target(file, id, e.arg(0), "SweptArea")?;
+    let outline = profile(file, swept.id, opts, st)?;
+    let position = optional_axis2(file, id, e.arg(1), opts)?;
+    let dir = crate::util::opt_coords(file, id, e.arg(2), 1.0, "ExtrudedDirection")?
+        .ok_or_else(|| invalid(id, "ExtrudedDirection is missing"))?;
+    let dir_len = length(dir);
+    if dir_len <= 1e-12 {
+        return Err(invalid(id, "zero-length ExtrudedDirection"));
+    }
+    let depth = crate::util::length(id, e.arg(3), "Depth", ls)?;
+    if depth == 0.0 || outline.len() < 3 {
+        return Ok(Mesh::new());
+    }
+    let caps = crate::tri::triangulate_polygon(&outline);
+    if caps.is_empty() {
+        return Ok(Mesh::new());
+    }
+    let v = scale(dir, depth / dir_len);
+    let bottom: Vec<Vec3> = outline.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let top: Vec<Vec3> = bottom.iter().map(|p| add(*p, v)).collect();
+    let mut mesh = prism(&bottom, &top, &caps);
+    if let Some(m) = position {
+        mesh.transform(&m);
+    }
+    orient_outward(&mut mesh);
+    Ok(mesh)
+}
+
+/// Outward-oriented mesh of an IfcClosedShell or IfcOpenShell (or connected face set).
+fn shell_mesh(file: &StepFile, shell: &Entity, ls: f64) -> Result<Mesh, GeomError> {
+    let mut mesh = Mesh::new();
+    for f in list(shell.id, shell.arg(0), "CfsFaces")? {
+        let face = target(file, shell.id, Some(f), "face")?;
+        add_face(file, face, ls, &mut mesh)?;
+    }
+    Ok(mesh)
+}
+
+/// Triangulates one face: its outer bound (or its first bound), reversed for `.F.`.
+fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<(), GeomError> {
+    let bounds = list(face.id, face.arg(0), "face bounds")?;
+    let resolved = bounds
+        .iter()
+        .map(|b| target(file, face.id, Some(b), "face bound"))
+        .collect::<Result<Vec<&Entity>, GeomError>>()?;
+    let chosen = resolved
+        .iter()
+        .copied()
+        .find(|b| b.is("IFCFACEOUTERBOUND"))
+        .or_else(|| resolved.first().copied());
+    let Some(bound) = chosen else {
+        return Ok(());
+    };
+    let lp = target(file, bound.id, bound.arg(0), "face loop")?;
+    let reversed = bound.arg(1).and_then(Value::as_bool) == Some(false);
+    let mut pts = loop_points(file, lp, ls)?;
+    if reversed {
+        pts.reverse();
+    }
+    append_loop(mesh, lp.id, &pts)
+}
+
+/// The points of an IfcPolyLoop.
+fn loop_points(file: &StepFile, lp: &Entity, ls: f64) -> Result<Vec<Vec3>, GeomError> {
+    if !lp.is("IFCPOLYLOOP") {
+        return Err(GeomError::Unsupported(lp.type_name.clone(), lp.id));
+    }
+    list(lp.id, lp.arg(0), "polygon points")?
+        .iter()
+        .map(|v| coords(file, lp.id, Some(v), ls, "loop point"))
+        .collect()
+}
+
+/// Appends the triangulation of a planar loop as its own vertices.
+fn append_loop(mesh: &mut Mesh, owner: EntityId, pts: &[Vec3]) -> Result<(), GeomError> {
+    let triangles = loop_triangles(pts);
+    if triangles.is_empty() {
+        return Ok(());
+    }
+    let part = Mesh {
+        positions: pts.to_vec(),
+        triangles,
+    };
+    append_mesh(mesh, owner, &part)
+}
+
+/// Coordinate list of a point-list entity (IfcCartesianPointList2D or 3D), in metres.
+fn coord_points(
+    file: &StepFile,
+    owner: EntityId,
+    v: Option<&Value>,
+    ls: f64,
+) -> Result<Vec<Vec3>, GeomError> {
+    let pl = target(file, owner, v, "coordinate list")?;
+    let mut out = Vec::new();
+    for row in list(owner, pl.arg(0), "CoordList")? {
+        let r = row
+            .as_list()
+            .ok_or_else(|| invalid(owner, "coordinate row must be a list"))?;
+        out.push(crate::util::coords3(owner, r, ls)?);
+    }
+    Ok(out)
+}
+
+/// Optional PnIndex: a 0-based coordinate index for every 1-based PnIndex value.
+fn pn_map(
+    owner: EntityId,
+    v: Option<&Value>,
+    count: usize,
+) -> Result<Option<Vec<usize>>, GeomError> {
+    if is_absent(v) {
+        return Ok(None);
+    }
+    let mut map = Vec::new();
+    for x in list(owner, v, "PnIndex")? {
+        let n = x
+            .as_i64()
+            .ok_or_else(|| invalid(owner, "PnIndex must hold integers"))?;
+        match usize::try_from(n).ok().filter(|k| (1..=count).contains(k)) {
+            Some(k) => map.push(k - 1),
+            None => return Err(invalid(owner, "PnIndex value out of range")),
+        }
+    }
+    Ok(Some(map))
+}
+
+/// Coordinate index (1-based, through PnIndex when present) as a 0-based coordinate index.
+fn map_index(
+    owner: EntityId,
+    n: i64,
+    pn: Option<&[usize]>,
+    count: usize,
+) -> Result<u32, GeomError> {
+    let bad = || invalid(owner, "point index out of range");
+    let k = match usize::try_from(n) {
+        Ok(k) if k >= 1 => k - 1,
+        _ => return Err(bad()),
+    };
+    let coord = match pn {
+        Some(map) => *map.get(k).ok_or_else(bad)?,
+        None => k,
+    };
+    if coord < count {
+        Ok(coord as u32)
+    } else {
+        Err(bad())
+    }
+}
+
+/// IfcTriangulatedFaceSet: shared coordinates, triangles from CoordIndex.
+fn triangulated_face_set(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    ls: f64,
+) -> Result<Mesh, GeomError> {
+    let coords_list = coord_points(file, id, e.arg(0), ls)?;
+    let count = coords_list.len();
+    let pn = pn_map(id, e.arg(4), count)?;
+    let mut triangles = Vec::new();
+    for row in list(id, e.arg(3), "CoordIndex")? {
+        let r = list(id, Some(row), "triangle")?;
+        if r.len() != 3 {
+            return Err(invalid(id, "triangle needs 3 indices"));
+        }
+        let mut g = [0u32; 3];
+        for (slot, v) in g.iter_mut().zip(r) {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| invalid(id, "triangle index must be an integer"))?;
+            *slot = map_index(id, n, pn.as_deref(), count)?;
+        }
+        triangles.push(g);
+    }
+    Ok(Mesh {
+        positions: coords_list,
+        triangles,
+    })
+}
+
+/// IfcPolygonalFaceSet: shared coordinates, each face triangulated.
+fn polygonal_face_set(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    ls: f64,
+) -> Result<Mesh, GeomError> {
+    let coords_list = coord_points(file, id, e.arg(0), ls)?;
+    let count = coords_list.len();
+    let pn = pn_map(id, e.arg(3), count)?;
+    let mut triangles = Vec::new();
+    for f in list(id, e.arg(2), "Faces")? {
+        let face = target(file, id, Some(f), "face")?;
+        let refs = list(face.id, face.arg(0), "CoordIndex")?;
+        let mut globals = Vec::with_capacity(refs.len());
+        for v in refs {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| invalid(face.id, "face index must be an integer"))?;
+            globals.push(map_index(face.id, n, pn.as_deref(), count)?);
+        }
+        let pts: Vec<Vec3> = globals.iter().map(|&g| coords_list[g as usize]).collect();
+        for t in loop_triangles(&pts) {
+            triangles.push([
+                globals[t[0] as usize],
+                globals[t[1] as usize],
+                globals[t[2] as usize],
+            ]);
+        }
+    }
+    Ok(Mesh {
+        positions: coords_list,
+        triangles,
+    })
+}
+
+/// IfcMappedItem: the mapped representation transformed by Target * Origin.
+fn mapped(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let source = target(file, id, e.arg(0), "MappingSource")?;
+    let origin_id = target(file, source.id, source.arg(0), "MappingOrigin")?.id;
+    let origin = axis2(file, origin_id, opts)?;
+    let rep = target(file, source.id, source.arg(1), "MappedRepresentation")?;
+    let op_id = target(file, id, e.arg(1), "MappingTarget")?.id;
+    let op = operator3d(file, op_id, opts)?;
+    let items = list(rep.id, rep.arg(3), "Items")?;
+    let mut mesh = collect_items(file, rep.id, items, opts, st)?;
+    mesh.transform(&op.mul(&origin));
+    Ok(mesh)
+}
+
+/// IfcBooleanResult: DIFFERENCE and INTERSECTION give the first operand, UNION both.
+fn boolean(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let union = match e.arg(0).and_then(Value::as_enum) {
+        Some("UNION") => true,
+        Some("DIFFERENCE") | Some("INTERSECTION") => false,
+        _ => return Err(invalid(id, "unknown boolean operator")),
+    };
+    let first = target(file, id, e.arg(1), "FirstOperand")?.id;
+    let mut mesh = item(file, first, opts, st)?;
+    if union {
+        let second = target(file, id, e.arg(2), "SecondOperand")?.id;
+        let part = item(file, second, opts, st)?;
+        append_mesh(&mut mesh, id, &part)?;
+    }
+    Ok(mesh)
+}
+
+/// IfcBoundingBox: the box from its corner along positive x, y and z.
+fn bounding_box(file: &StepFile, id: EntityId, e: &Entity, ls: f64) -> Result<Mesh, GeomError> {
+    let corner = coords(file, id, e.arg(0), ls, "Corner")?;
+    let d = [
+        nonneg_length(id, e.arg(1), "XDim", ls)?,
+        nonneg_length(id, e.arg(2), "YDim", ls)?,
+        nonneg_length(id, e.arg(3), "ZDim", ls)?,
+    ];
+    if d.contains(&0.0) {
+        return Ok(Mesh::new());
+    }
+    let max = [corner[0] + d[0], corner[1] + d[1], corner[2] + d[2]];
+    Ok(Mesh::box_mesh(&Aabb { min: corner, max }))
+}
+
+/// IfcBlock: a box from the Position origin along its positive x, y and z.
+fn block(file: &StepFile, id: EntityId, e: &Entity, opts: &GeomOptions) -> Result<Mesh, GeomError> {
+    let ls = opts.length_scale;
+    let d = [
+        nonneg_length(id, e.arg(1), "XLength", ls)?,
+        nonneg_length(id, e.arg(2), "YLength", ls)?,
+        nonneg_length(id, e.arg(3), "ZLength", ls)?,
+    ];
+    if d.contains(&0.0) {
+        return Ok(Mesh::new());
+    }
+    let pos = optional_axis2(file, id, e.arg(0), opts)?.unwrap_or_else(Mat4::identity);
+    let mut mesh = Mesh::box_mesh(&Aabb {
+        min: [0.0; 3],
+        max: d,
+    });
+    mesh.transform(&pos);
+    Ok(mesh)
+}
+
+/// IfcRightCircularCylinder: z from 0 to Height, `circle_segments` sides.
+fn cylinder(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+) -> Result<Mesh, GeomError> {
+    let ls = opts.length_scale;
+    let h = nonneg_length(id, e.arg(1), "Height", ls)?;
+    let r = nonneg_length(id, e.arg(2), "Radius", ls)?;
+    if h == 0.0 || r == 0.0 {
+        return Ok(Mesh::new());
+    }
+    let pos = optional_axis2(file, id, e.arg(0), opts)?.unwrap_or_else(Mat4::identity);
+    let ring = ellipse(r, r, seg_count(opts));
+    let caps = fan(ring.len());
+    let bottom: Vec<Vec3> = ring.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let top: Vec<Vec3> = ring.iter().map(|p| [p[0], p[1], h]).collect();
+    let mut mesh = prism(&bottom, &top, &caps);
+    mesh.transform(&pos);
+    orient_outward(&mut mesh);
+    Ok(mesh)
+}
+
+/// IfcSweptDiskSolid: one closed prism per directrix segment, joints may overlap.
+fn swept_disk(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+) -> Result<Mesh, GeomError> {
+    let r = nonneg_length(id, e.arg(1), "Radius", opts.length_scale)?;
+    let directrix = target(file, id, e.arg(0), "Directrix")?;
+    let pts = curve_points(file, directrix.id, opts)?;
+    let mut mesh = Mesh::new();
+    if r == 0.0 {
+        return Ok(mesh);
+    }
+    let n = seg_count(opts);
+    let ring2d = ellipse(r, r, n);
+    let caps = fan(n);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let d = sub(b, a);
+        if length(d) <= 0.0 {
+            continue;
+        }
+        let (x, y, _) = crate::place::frame(id, Some(d), None)?;
+        let ring_at = |c: Vec3| -> Vec<Vec3> {
+            ring2d
+                .iter()
+                .map(|p| add(c, add(scale(x, p[0]), scale(y, p[1]))))
+                .collect()
+        };
+        let mut piece = prism(&ring_at(a), &ring_at(b), &caps);
+        orient_outward(&mut piece);
+        append_mesh(&mut mesh, id, &piece)?;
+    }
+    Ok(mesh)
+}
