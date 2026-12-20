@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.3.2)
+# plumb: architecture and API contract (v0.3.3)
 
 plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -132,6 +132,7 @@ Orientation convention used across plumb: a closed mesh is **outward-oriented** 
 
 ```rust
 pub type EntityId = u64;
+pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64; // largest accepted id (v0.3.3)
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -228,6 +229,7 @@ pub fn decode_string(raw: &str) -> String;
 - `iter()` yields DATA entities in insertion order: file order first, then entities added with `insert`/`add`/`replace` (of a new id) in call order. `remove` takes an entity out of the sequence. `replace` of an existing id keeps its position.
 - `of_type(t)` returns entities whose `type_name` equals `t` ASCII-case-insensitively, in `iter()` order.
 - `max_id()` is the largest id currently present (0 if none). `next_id()` is 1 + the largest id ever present in this `StepFile`, including removed ones (1 for an empty file). `add` creates `Entity::new(next_id(), type_name, args)` and returns its id.
+- Entity ids are `1..=MAX_ENTITY_ID` with `pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64` (2^63 - 1, the range common STEP toolkits use) (v0.3.3). The parser rejects a larger id with a `Parse` error ("entity id too large"); `insert` and `insert_at` return `Err(StepError::Parse { line: 0, msg })` for one. So `next_id()` never overflows.
 - `insert` returns `Err(StepError::DuplicateId(id))` if the id is present, and `Err(StepError::Parse { line: 0, msg })` for id 0.
 - `insert_at(position, entity)` is `insert` (same errors), except that the entity becomes element `min(position, len())` of `iter()`; the entities from that index on move one place later. `position(id)` is the index of `id` in `iter()` order (`None` if absent). Together they let an editor put a removed entity back exactly where it was.
 - `get_mut` callers must not change `id`.
@@ -416,7 +418,7 @@ IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRS
   - For an element: the RelatingStructure (arg 5) of the first IFCRELCONTAINEDINSPATIALSTRUCTURE whose RelatedElements (arg 4) list contains it. If none: when it is in the RelatedObjects (arg 5) of an IFCRELAGGREGATES whose RelatingObject (arg 4) is spatial, that parent; when the parent is a non-spatial product, the parent's container (recursively). If still none and it fills an opening (see `fills_pairs`), the host's container. Otherwise `None`. Cycle-safe.
   - For a spatial entry: its IFCRELAGGREGATES parent, or `None`.
 - `storey`: the entity itself if it is an IFCBUILDINGSTOREY; otherwise follow `container`, then aggregate parents, up to the first IFCBUILDINGSTOREY (at most 64 steps; `None` if none).
-- `storeys()`: every IFCBUILDINGSTOREY in `spatial()`, with `elevation` = arg 9 as f64 (model units), sorted by elevation ascending (missing elevations last), ties in file order.
+- `storeys()`: every IFCBUILDINGSTOREY in `spatial()`, with `elevation` = arg 9 as f64 (model units), sorted by elevation ascending (missing elevations last), ties in file order. Elevations compare numerically, so `-0.0` and `0.0` are a tie (v0.3.3).
 - `fills_pairs()`: for each IFCRELFILLSELEMENT (4 RelatingOpeningElement, 5 RelatedBuildingElement), in file order, find an IFCRELVOIDSELEMENT (4 RelatingBuildingElement, 5 RelatedOpeningElement) with the same opening and emit `(filler, host)`, for example `(door, wall)`.
 - `counts_by_type()`: counts of `elements()` by canonical type, sorted by count descending, then name ascending.
 - `property_sets(file, id)`:
@@ -450,6 +452,8 @@ pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeomOptions { pub length_scale: f64, pub circle_segments: u32, pub angle_scale: f64 }
 impl Default for GeomOptions { /* length_scale: 1.0, circle_segments: 16, angle_scale: 1.0 */ }
+// circle_segments is capped at 1024 (larger values behave as 1024, so options cannot exhaust
+// memory); profiles, cylinders and swept disks use at least 3 sides (v0.3.3).
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum GeomError {
@@ -505,7 +509,7 @@ All outputs are metres: multiply every length from the file (coordinates, depths
   - IFCDERIVEDPROFILEDEF (0 ProfileType, 1 ProfileName, 2 ParentProfile, 3 Operator IFCCARTESIANTRANSFORMATIONOPERATOR2D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale)): the parent polygon transformed.
 - IFCFACETEDBREP (0 Outer IFCCLOSEDSHELL (0 CfsFaces)) and IFCFACETEDBREPWITHVOIDS (outer shell only): each IFCFACE (0 Bounds) uses its IFCFACEOUTERBOUND, or its first bound if none is outer (0 Bound IFCPOLYLOOP (0 Polygon), 1 Orientation). Reverse the loop if Orientation is `.F.`. Triangulate the 3D polygon by projecting it onto the axis plane most perpendicular to its Newell normal; output triangles keep the loop's winding. Inner bounds are ignored.
 - IFCSHELLBASEDSURFACEMODEL (0 SbsmBoundary: IFCOPENSHELL / IFCCLOSEDSHELL) and IFCFACEBASEDSURFACEMODEL (0 FbsmFaces: IFCCONNECTEDFACESET (0 CfsFaces)): all faces as above.
-- IFCTRIANGULATEDFACESET (0 Coordinates IFCCARTESIANPOINTLIST3D (0 CoordList), 1 Normals, 2 Closed, 3 CoordIndex: list of (i, j, k), 1-based, 4 PnIndex `$` or list): if PnIndex is present, a CoordIndex value n refers to point PnIndex[n - 1] (1-based) in CoordList.
+- IFCTRIANGULATEDFACESET (0 Coordinates IFCCARTESIANPOINTLIST3D (0 CoordList), 1 Normals, 2 Closed, 3 CoordIndex: list of (i, j, k), 1-based, 4 PnIndex `$` or list): if PnIndex is present, a CoordIndex value n refers to point PnIndex[n - 1] (1-based) in CoordList. A triangle with fewer than 3 distinct points or zero area is skipped, like any degenerate face (v0.3.3).
 - IFCPOLYGONALFACESET (0 Coordinates, 1 Closed, 2 Faces: IFCINDEXEDPOLYGONALFACE (0 CoordIndex) or IFCINDEXEDPOLYGONALFACEWITHVOIDS (0 CoordIndex, 1 InnerCoordIndices, ignored), 3 PnIndex): each face triangulated like a brep face.
 - IFCMAPPEDITEM (0 MappingSource IFCREPRESENTATIONMAP (0 MappingOrigin, 1 MappedRepresentation), 1 MappingTarget): the items of MappedRepresentation (all of them) meshed and transformed by `Target * Origin`. MappingOrigin is an IFCAXIS2PLACEMENT3D/2D. MappingTarget is IFCCARTESIANTRANSFORMATIONOPERATOR3D (0 Axis1, 1 Axis2, 2 LocalOrigin, 3 Scale `$` = 1, 4 Axis3) or IFCCARTESIANTRANSFORMATIONOPERATOR3DNONUNIFORM (5 Scale2, 6 Scale3; `$` = Scale): axes built like IFCAXIS2PLACEMENT3D (z from Axis3, x from Axis1), columns scaled by Scale, Scale2, Scale3, translation = LocalOrigin x length_scale.
 - IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT (0 Operator, 1 FirstOperand, 2 SecondOperand): DIFFERENCE and INTERSECTION -> the FirstOperand mesh only (the subtraction is not computed); UNION -> both operands appended.
@@ -581,7 +585,7 @@ pub fn mesh_distance(a: &Mesh, b: &Mesh, max_distance: f64) -> Option<(f64, Vec3
 - **Clearance**: only if `clearance` is `Some(c)` with `c > 0`, and only for pairs where `meshes_intersect` is false. Report when `mesh_distance(a, b, c)` returns `Some((d, pa, pb))`: `distance = d`, `point` = midpoint of `pa` and `pb`.
 - Pairs that intersect but are filtered out by the tolerance are not reported at all.
 - Output: for two-set tests, `a` is the element taken from `set_a` (if both elements are in both sets, `a` is the smaller id); for single-set tests, `a < b`. Sorted by `(a, b)`. Identical results whatever the thread count.
-- `triangles_intersect`: true if the two closed triangles share at least one point (touching counts). Handles coplanar triangles (2D overlap test) and degenerate triangles (segments or points) without panicking. Geometric epsilon 1e-9.
+- `triangles_intersect`: true if the two closed triangles share at least one point (touching counts). Handles coplanar triangles (2D overlap test) and degenerate triangles (segments or points) without panicking. Geometric epsilon 1e-9 m, a distance whatever the triangles' size: a point counts as on an edge line, or inside a triangle, when its distance to the line is within 1e-9 m (compare a 2D cross product divided by the edge length, never the raw cross product, which scales with the edge length) (v0.3.3).
 - `triangle_distance`: the minimum distance between two triangles and a closest point on each (`0.0` if they intersect).
 - `point_in_mesh`: parity of ray crossings from `p` along a fixed non-axis-aligned direction (for example `normalize([1.0, 0.3713, 0.1927])`), for closed meshes. Points on the surface may give either answer. Like every free function here it is pure: it keeps no state between calls (no cache keyed on the mesh), so a mesh edited in place between calls is always seen as it now is.
 - `meshes_intersect(a, b)`: some triangle of `a` intersects some triangle of `b`, or a vertex of `a` is inside `b`, or a vertex of `b` is inside `a` (containment). False if either mesh is empty.
@@ -727,7 +731,7 @@ JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property"
   - Value encoding: Bool -> `IFCBOOLEAN(.T.)`/`IFCBOOLEAN(.F.)`, Int -> `IFCINTEGER(n)`, Real -> `IFCREAL(x)`, Text -> `IFCLABEL('s')`. When replacing an existing typed value of the same kind (boolean enum, integer, real, or string), keep its type name, for example `IFCLENGTHMEASURE(2.5)` stays an IFCLENGTHMEASURE. An Int written over a real-valued type is stored as a Real.
   - New GlobalIds come from `plumb_ifc::new_global_id(seed)` with a seed derived deterministically from the file state (for example `next_id()` and a per-editor counter).
 - `RemoveProperty`: like `SetProperty` (including the private copy) but removes the named property from the set; `Invalid` if the set or property does not exist.
-- `Delete { id }`: remove the entity. Then for every entity that referenced it: remove the reference from any list argument that contains it; if that entity's type starts with `IFCREL` and one of those lists became empty, or if it referenced `id` directly (not inside a list), delete that relationship too (applying the same rule recursively); in a non-relationship entity, a direct reference becomes `$`. Placement and representation entities used only by the deleted element are left in place.
+- `Delete { id }`: remove the entity. Then for every entity that referenced it: remove the reference from any list argument that contains it; if that entity's type starts with `IFCREL` and one of those lists became empty, or if it referenced `id` directly (not inside a list), delete that relationship too (applying the same rule recursively); in a non-relationship entity, a direct reference becomes `$`. Placement and representation entities used only by the deleted element are left in place. A reference wrapped in a typed parameter (for example `IFCLABEL(#12)`) counts as a reference: the typed value is removed from a list that contains it, and as a direct argument it becomes `$` (or deletes the relationship, by the rule above) (v0.3.3).
 
 ### Acceptance checklist (plumb-edit)
 
@@ -781,7 +785,7 @@ impl<H: ToolHandler> Server<H> {
 ### Protocol
 
 - Transport: newline-delimited JSON-RPC 2.0 messages. Responses are compact single-line JSON (`serde_json::to_string`).
-- `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response.
+- `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response. Integer ids in the i64 or u64 range are echoed digit for digit; a larger or fractional number is echoed as serde_json reads it (its nearest f64) (v0.3.3).
 - Response shapes: `{"jsonrpc":"2.0","id":<id>,"result":<value>}` and `{"jsonrpc":"2.0","id":<id>,"error":{"code":<int>,"message":<string>}}`.
 - Methods:
   - `initialize`: result `{"protocolVersion": v, "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": server_name(), "version": server_version()}}`, plus `"instructions"` when `instructions()` is `Some`. `v` = the client's `params.protocolVersion` if it is in `SUPPORTED_PROTOCOL_VERSIONS`, else `LATEST_PROTOCOL_VERSION`.
@@ -846,7 +850,7 @@ Let `X = bays_x * bay_size`, `Y = bays_y * bay_size`, `H = storey_height`, grid 
 - Geometry: each element has an IfcLocalPlacement relative to its storey's placement (storey -> building -> site, all at the origin except the storey at z_k), located at the box's minimum corner relative to the storey, with a 'Body' IfcShapeRepresentation (RepresentationType 'SweptSolid') holding one IfcExtrudedAreaSolid: an IfcRectangleProfileDef (.AREA.) of the box's x and y size, its Position centring it at (dx/2, dy/2), extruded along (0,0,1) by the box's z size.
 - Property sets (one IfcRelDefinesByProperties per element): walls `Pset_WallCommon` {IsExternal: IFCBOOLEAN(.T.), FireRating: IFCLABEL('60')}; columns `Pset_ColumnCommon` {LoadBearing: IFCBOOLEAN(.T.)}; ducts `Pset_DuctSegmentCommon` {Reference: IFCIDENTIFIER('DUCT-L{k+1}-{d+1}')}.
 - OwnerHistory is `$` on every rooted entity (allowed in IFC4). GlobalIds: `plumb_ifc::new_global_id(seed * 1_000_003 + entity_id)`. Entity ids are sequential from 1. Header: FILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1'), FILE_NAME with name 'plumb-gen.ifc' and originating system 'plumb-gen', FILE_SCHEMA(('IFC4')).
-- `GenSummary`: storeys = storeys; columns = storeys x (bays_x+1)(bays_y+1); beams = storeys x (bays_x(bays_y+1) + bays_y(bays_x+1)); slabs = storeys; walls = 4 x storeys; doors = storeys; ducts = storeys x ducts_per_storey; expected_duct_beam_clashes = storeys x ceil(ducts_per_storey / 2) x (bays_x - 1) if `clash_ducts`, else 0; entities = the number of DATA instances written.
+- `GenSummary`: storeys = storeys; columns = storeys x (bays_x+1)(bays_y+1); beams = storeys x (bays_x(bays_y+1) + bays_y(bays_x+1)); slabs = storeys; walls = 4 x storeys; doors = storeys; ducts = storeys x ducts_per_storey; expected_duct_beam_clashes = storeys x ceil(ducts_per_storey / 2) x (bays_x - 1) if `clash_ducts`, else 0; entities = the number of DATA instances written. Counts use saturating arithmetic, so no options overflow (v0.3.3).
 - IFC4 attribute counts that must be respected: IfcProject 9; IfcSite 14; IfcBuilding 12; IfcBuildingStorey 10; IfcWall, IfcSlab, IfcColumn, IfcBeam, IfcDuctSegment, IfcOpeningElement 9; IfcDoor 13 (GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, Representation, Tag, OverallHeight, OverallWidth, PredefinedType, OperationType, UserDefinedOperationType); IfcRelAggregates, IfcRelContainedInSpatialStructure, IfcRelVoidsElement, IfcRelFillsElement, IfcRelDefinesByProperties 6; IfcPropertySet 5; IfcPropertySingleValue 4; IfcUnitAssignment 1; IfcSIUnit 4; IfcGeometricRepresentationContext 6; IfcGeometricRepresentationSubContext 10; IfcLocalPlacement 2; IfcAxis2Placement3D 3; IfcAxis2Placement2D 2; IfcCartesianPoint 1; IfcDirection 1; IfcProductDefinitionShape 3; IfcShapeRepresentation 4; IfcExtrudedAreaSolid 4; IfcRectangleProfileDef 5.
 - Performance: 100 storeys of 10 x 10 bays in under 2 s (release).
 
@@ -987,7 +991,7 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 ### Session semantics
 
 - `open(path)` reads and parses the file (`StepFile::read`) and remembers `path`. `from_bytes` parses bytes; `from_file` wraps a parsed file. Both leave `path()` as `None`. The session owns a `plumb_edit::Editor` over the file and an `IfcIndex` built from it. After every successful `apply`, `undo` and `redo` the index is rebuilt and every cached mesh is dropped.
-- `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>`, the id is returned when `index().element(id)` exists. Otherwise it is looked up with `index().by_global_id`. Anything else is `None`.
+- `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>` and the digits name an entry of `elements()` or `spatial()` (`index().element(id)`), that id. Otherwise the trimmed reference is looked up with `index().by_global_id` (a GlobalId may be all digits) (v0.3.3). Anything else is `None`.
 - `row(id)`: the `ElementRow` of an entry of `elements()` or `spatial()`, else `None`. `search(query)` is `index().search(file(), query)` mapped to rows, same order.
 - `details(id)`: `None` unless `row(id)` exists; `property_sets` from `index().property_sets`; `bounds` = `mesh(id)`'s AABB.
 - `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), angle_scale: index().angle_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
@@ -1026,7 +1030,7 @@ Open, from_bytes and from_file; resolve by `#id`, bare id and GlobalId; rows and
 
 ## plumb-cli: the `plumb` binary (v0.2)
 
-clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::open`. Errors print `error: <message>` on stderr and exit with status 1. With `--json`, stdout holds exactly one compact JSON document followed by `\n`; without it the output is human-readable text (format free, but stable and informative).
+clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::open`. Errors print `error: <message>` on stderr and exit with status 1. With `--json`, stdout holds exactly one compact JSON document followed by `\n`; without it the output is human-readable text (format free, but stable and informative). A closed stdout (for example `plumb search ... | head`) ends the command quietly: no message, status 0 (v0.3.3).
 
 ```
 plumb --version                       prints "plumb 0.1.0"
