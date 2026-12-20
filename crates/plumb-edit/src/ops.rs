@@ -1,0 +1,656 @@
+//! Edit operations. Each op journals the ids it touches and then changes the live file.
+//! Ops validate everything they can before they change anything; a failing batch is
+//! rolled back by the editor from the journal.
+
+use plumb_step::{Entity, EntityId, StepFile, Value};
+use rustc_hash::FxHashSet;
+
+use crate::journal::{self, Tx};
+use crate::{EditError, EditOp, PropertyValue};
+
+/// Runs ops against a file while journaling them.
+pub(crate) struct Work<'a> {
+    file: &'a mut StepFile,
+    tx: Tx,
+    counter: u64,
+}
+
+impl<'a> Work<'a> {
+    pub(crate) fn new(file: &'a mut StepFile, counter: u64) -> Work<'a> {
+        Work {
+            file,
+            tx: Tx::default(),
+            counter,
+        }
+    }
+
+    /// The journal and the GlobalId counter after the ops ran.
+    pub(crate) fn into_parts(self) -> (Tx, u64) {
+        (self.tx, self.counter)
+    }
+
+    /// Restores the file to its state before this work began.
+    pub(crate) fn rollback(&mut self) {
+        journal::restore(&mut *self.file, self.tx.images(), false);
+    }
+
+    pub(crate) fn apply(&mut self, op: &EditOp) -> Result<(), EditError> {
+        match op {
+            EditOp::SetName { id, value } => self.set_text(*id, 2, value.as_deref()),
+            EditOp::SetDescription { id, value } => self.set_text(*id, 3, value.as_deref()),
+            EditOp::SetObjectType { id, value } => self.set_text(*id, 4, value.as_deref()),
+            EditOp::SetTag { id, value } => self.set_text(*id, 7, value.as_deref()),
+            EditOp::Move { id, delta } => self.move_product(*id, *delta),
+            EditOp::SetProperty {
+                id,
+                pset,
+                name,
+                value,
+            } => self.set_property(*id, pset, name, value),
+            EditOp::RemoveProperty { id, pset, name } => self.remove_property(*id, pset, name),
+            EditOp::Delete { id } => self.delete(*id),
+        }
+    }
+
+    fn touch(&mut self, id: EntityId) {
+        self.tx.touch(&*self.file, id);
+    }
+
+    /// Creates a new entity with the next free id and returns that id.
+    fn alloc(&mut self, mut entity: Entity) -> Result<EntityId, EditError> {
+        let id = self.file.next_id();
+        self.tx.touch(&*self.file, id);
+        entity.id = id;
+        self.file
+            .insert(entity)
+            .map_err(|err| EditError::Invalid(err.to_string()))?;
+        Ok(id)
+    }
+
+    /// A GlobalId derived from the file state and the per-editor counter.
+    fn new_global_id(&mut self) -> String {
+        let seed = self.file.max_id().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (self.file.len() as u64).rotate_left(32)
+            ^ self.counter.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        self.counter = self.counter.wrapping_add(1);
+        plumb_ifc::new_global_id(seed)
+    }
+
+    /// Writes argument `index` of an existing entity.
+    fn set_arg(&mut self, id: EntityId, index: usize, value: Value) -> Result<(), EditError> {
+        check_arg(&*self.file, id, index)?;
+        self.touch(id);
+        if let Some(entity) = self.file.get_mut(id) {
+            if let Some(slot) = entity.args.get_mut(index) {
+                *slot = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// Edits the list in argument `index` of an existing entity; a null argument becomes an empty list.
+    fn edit_list(
+        &mut self,
+        id: EntityId,
+        index: usize,
+        edit: impl FnOnce(&mut Vec<Value>) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        check_arg(&*self.file, id, index)?;
+        self.touch(id);
+        let Some(entity) = self.file.get_mut(id) else {
+            return Err(EditError::NotFound(id));
+        };
+        let slot = &mut entity.args[index];
+        if slot.is_null() {
+            *slot = Value::List(Vec::new());
+        }
+        match slot {
+            Value::List(items) => edit(items),
+            _ => Err(EditError::Invalid(format!(
+                "entity #{id} argument {index} is not a list"
+            ))),
+        }
+    }
+
+    fn set_text(
+        &mut self,
+        id: EntityId,
+        index: usize,
+        value: Option<&str>,
+    ) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        check_arg(&*self.file, id, index)?;
+        let value = value.map_or(Value::Null, |text| Value::String(text.to_string()));
+        self.set_arg(id, index, value)
+    }
+
+    fn move_product(&mut self, id: EntityId, delta: [f64; 3]) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        if delta.iter().any(|d| !d.is_finite()) {
+            return Err(EditError::Invalid("delta must be finite".to_string()));
+        }
+        let chain = placement_chain(&*self.file, id)?;
+        if delta[2] != 0.0 && (chain.two_d || chain.coords.len() < 3) {
+            return Err(EditError::Invalid(format!(
+                "entity #{id} has a 2D placement; delta[2] must be 0"
+            )));
+        }
+        let shared = self.file.iter().any(|entity| {
+            entity.id != id
+                && entity.args.get(5).and_then(Value::as_ref_id) == Some(chain.placement)
+        });
+
+        let mut placement = chain.placement;
+        if shared {
+            // Copy-on-write: the product gets its own placement; the shared one stays as it was.
+            let copy = Entity::new(0, "IFCLOCALPLACEMENT", chain.placement_args.clone());
+            placement = self.alloc(copy)?;
+            self.set_arg(id, 5, Value::Ref(placement))?;
+        }
+        let moved: Vec<Value> = chain
+            .coords
+            .iter()
+            .enumerate()
+            .map(|(axis, coord)| Value::Real(coord + delta[axis]))
+            .collect();
+        let point = self.alloc(Entity::new(
+            0,
+            "IFCCARTESIANPOINT",
+            vec![Value::List(moved)],
+        ))?;
+        let mut axis_args = chain.axis_args;
+        if let Some(first) = axis_args.first_mut() {
+            *first = Value::Ref(point);
+        }
+        let axis = self.alloc(Entity::new(0, &chain.axis_type, axis_args))?;
+        self.set_arg(placement, 1, Value::Ref(axis))
+    }
+
+    fn set_property(
+        &mut self,
+        id: EntityId,
+        pset: &str,
+        name: &str,
+        value: &PropertyValue,
+    ) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        if let PropertyValue::Real(x) = value {
+            if !x.is_finite() {
+                return Err(EditError::Invalid("real values must be finite".to_string()));
+            }
+        }
+        let Some((rel, _)) = find_pset_relation(&*self.file, id, pset) else {
+            return self.create_property_set(id, pset, name, value);
+        };
+        let set = self.privatize(rel, id)?;
+        match find_property(&*self.file, set, name, true) {
+            Some((index, prop)) => {
+                let old = self
+                    .file
+                    .get(prop)
+                    .and_then(|entity| entity.arg(2))
+                    .cloned();
+                let encoded = encode_value(old.as_ref(), value);
+                if self.is_shared(prop, set) {
+                    let mut copy = self
+                        .file
+                        .get(prop)
+                        .cloned()
+                        .ok_or(EditError::NotFound(prop))?;
+                    pad_args(&mut copy.args, 3);
+                    copy.args[2] = encoded;
+                    let new_prop = self.alloc(copy)?;
+                    self.edit_list(set, 4, |items| put(items, index, Value::Ref(new_prop)))
+                } else {
+                    self.set_arg(prop, 2, encoded)
+                }
+            }
+            None => {
+                let prop = self.alloc(single_value(name, value))?;
+                self.edit_list(set, 4, |items| {
+                    items.push(Value::Ref(prop));
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    /// Creates the property set and relationship for a first property of `pset` on `id`.
+    fn create_property_set(
+        &mut self,
+        id: EntityId,
+        pset: &str,
+        name: &str,
+        value: &PropertyValue,
+    ) -> Result<(), EditError> {
+        let owner = self
+            .file
+            .get(id)
+            .and_then(|entity| entity.arg(1))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let prop = self.alloc(single_value(name, value))?;
+        let set_gid = self.new_global_id();
+        let set = self.alloc(Entity::new(
+            0,
+            "IFCPROPERTYSET",
+            vec![
+                Value::String(set_gid),
+                owner.clone(),
+                Value::String(pset.to_string()),
+                Value::Null,
+                Value::List(vec![Value::Ref(prop)]),
+            ],
+        ))?;
+        let rel_gid = self.new_global_id();
+        self.alloc(Entity::new(
+            0,
+            "IFCRELDEFINESBYPROPERTIES",
+            vec![
+                Value::String(rel_gid),
+                owner,
+                Value::Null,
+                Value::Null,
+                Value::List(vec![Value::Ref(id)]),
+                Value::Ref(set),
+            ],
+        ))?;
+        Ok(())
+    }
+
+    fn remove_property(&mut self, id: EntityId, pset: &str, name: &str) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        let Some((rel, set)) = find_pset_relation(&*self.file, id, pset) else {
+            return Err(EditError::Invalid(format!(
+                "entity #{id} has no property set '{pset}'"
+            )));
+        };
+        if find_property(&*self.file, set, name, false).is_none() {
+            return Err(EditError::Invalid(format!(
+                "property set '{pset}' of #{id} has no property '{name}'"
+            )));
+        }
+        let set = self.privatize(rel, id)?;
+        let Some((index, _)) = find_property(&*self.file, set, name, false) else {
+            return Err(EditError::Invalid(format!(
+                "property set '{pset}' of #{id} has no property '{name}'"
+            )));
+        };
+        self.edit_list(set, 4, |items| {
+            if index < items.len() {
+                items.remove(index);
+            }
+            Ok(())
+        })
+    }
+
+    /// True if another entity than `owner` refers to `target`.
+    fn is_shared(&self, target: EntityId, owner: EntityId) -> bool {
+        self.file
+            .iter()
+            .any(|entity| entity.id != owner && entity_refers(entity, &|r: EntityId| r == target))
+    }
+
+    /// Makes the property set `set` of relationship `rel` private to `element` when it is
+    /// shared, copying the set and its properties. Returns the set to write.
+    fn privatize(&mut self, rel: EntityId, element: EntityId) -> Result<EntityId, EditError> {
+        let file = &*self.file;
+        let relation = file.get(rel).ok_or(EditError::NotFound(rel))?;
+        let set = relation
+            .ref_at(5)
+            .ok_or_else(|| EditError::Invalid(format!("relationship #{rel} has no set")))?;
+        let others_in_relation = relation.list_at(4).is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| matches!(item.as_ref_id(), Some(other) if other != element))
+        });
+        let shared_set = file
+            .iter()
+            .any(|entity| entity.id != rel && entity_refers(entity, &|r: EntityId| r == set));
+        if !others_in_relation && !shared_set {
+            return Ok(set);
+        }
+
+        let owner = relation.arg(1).cloned().unwrap_or(Value::Null);
+        let relation_items: Vec<Value> = relation
+            .list_at(4)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item.as_ref_id() != Some(element))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let set_entity = file.get(set).ok_or(EditError::NotFound(set))?;
+        let mut set_args = set_entity.args.clone();
+        pad_args(&mut set_args, 5);
+        let props: Vec<Value> = set_entity
+            .list_at(4)
+            .map(<[Value]>::to_vec)
+            .unwrap_or_default();
+        let copies: Vec<Option<Entity>> = props
+            .iter()
+            .map(|prop| prop.as_ref_id().and_then(|pid| file.get(pid)).cloned())
+            .collect();
+
+        let set_gid = self.new_global_id();
+        let mut new_props = Vec::with_capacity(props.len());
+        for (prop, copy) in props.into_iter().zip(copies) {
+            match copy {
+                Some(entity) => new_props.push(Value::Ref(self.alloc(entity)?)),
+                None => new_props.push(prop),
+            }
+        }
+        set_args[0] = Value::String(set_gid);
+        set_args[4] = Value::List(new_props);
+        let new_set = self.alloc(Entity::new(0, "IFCPROPERTYSET", set_args))?;
+
+        if others_in_relation {
+            self.set_arg(rel, 4, Value::List(relation_items))?;
+            let rel_gid = self.new_global_id();
+            self.alloc(Entity::new(
+                0,
+                "IFCRELDEFINESBYPROPERTIES",
+                vec![
+                    Value::String(rel_gid),
+                    owner,
+                    Value::Null,
+                    Value::Null,
+                    Value::List(vec![Value::Ref(element)]),
+                    Value::Ref(new_set),
+                ],
+            ))?;
+        } else {
+            self.set_arg(rel, 5, Value::Ref(new_set))?;
+        }
+        Ok(new_set)
+    }
+
+    /// Deletes `id` and cleans up every reference to it, cascading through relationships.
+    fn delete(&mut self, id: EntityId) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        let mut deleted: FxHashSet<EntityId> = FxHashSet::default();
+        let mut frontier = vec![id];
+        while !frontier.is_empty() {
+            deleted.extend(frontier.iter().copied());
+            let holders: Vec<EntityId> = self
+                .file
+                .iter()
+                .filter(|entity| {
+                    !deleted.contains(&entity.id)
+                        && entity_refers(entity, &|r: EntityId| deleted.contains(&r))
+                })
+                .map(|entity| entity.id)
+                .collect();
+            self.tx.remove_all(&mut *self.file, &frontier);
+            let mut next = Vec::new();
+            for holder in holders {
+                if self.strip_references(holder, &deleted)? {
+                    next.push(holder);
+                }
+            }
+            frontier = next;
+        }
+        Ok(())
+    }
+
+    /// Removes references to deleted ids from `holder`. Returns true if `holder` is a
+    /// relationship that must now be deleted too: it referred to a deleted id directly,
+    /// or a list it referred to became empty.
+    fn strip_references(
+        &mut self,
+        holder: EntityId,
+        dead: &FxHashSet<EntityId>,
+    ) -> Result<bool, EditError> {
+        let entity = self.file.get(holder).ok_or(EditError::NotFound(holder))?;
+        let is_relationship = entity.type_name.starts_with("IFCREL");
+        let mut args = entity.args.clone();
+        let mut extra = entity.extra_parts.clone();
+        let mut changed = false;
+        let mut direct = false;
+        let mut emptied = false;
+        for value in args
+            .iter_mut()
+            .chain(extra.iter_mut().flat_map(|(_, values)| values.iter_mut()))
+        {
+            if is_dead_ref(value, dead) {
+                *value = Value::Null;
+                changed = true;
+                direct = true;
+            } else if let Value::List(items) = value {
+                if strip_list(items, dead) {
+                    changed = true;
+                    emptied |= items.is_empty();
+                }
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        self.touch(holder);
+        if let Some(entity) = self.file.get_mut(holder) {
+            entity.args = args;
+            entity.extra_parts = extra;
+        }
+        Ok(is_relationship && (direct || emptied))
+    }
+}
+
+/// The parts of a product's placement that a move rewrites.
+struct PlacementChain {
+    placement: EntityId,
+    placement_args: Vec<Value>,
+    axis_type: String,
+    axis_args: Vec<Value>,
+    two_d: bool,
+    coords: Vec<f64>,
+}
+
+fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, EditError> {
+    let no_placement = || EditError::NoPlacement(id);
+    let product = file.get(id).ok_or(EditError::NotFound(id))?;
+    let placement_id = product.ref_at(5).ok_or_else(no_placement)?;
+    let placement = file
+        .get(placement_id)
+        .filter(|entity| entity.is("IFCLOCALPLACEMENT"))
+        .ok_or_else(no_placement)?;
+    let axis_id = placement.ref_at(1).ok_or_else(no_placement)?;
+    let axis = file
+        .get(axis_id)
+        .filter(|entity| entity.is("IFCAXIS2PLACEMENT3D") || entity.is("IFCAXIS2PLACEMENT2D"))
+        .ok_or_else(no_placement)?;
+    let point_id = axis.ref_at(0).ok_or_else(no_placement)?;
+    let point = file
+        .get(point_id)
+        .filter(|entity| entity.is("IFCCARTESIANPOINT"))
+        .ok_or_else(no_placement)?;
+    let coords = point
+        .list_at(0)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<Vec<f64>>>()
+        })
+        .ok_or_else(no_placement)?;
+    if !(2..=3).contains(&coords.len()) {
+        return Err(no_placement());
+    }
+    Ok(PlacementChain {
+        placement: placement_id,
+        placement_args: placement.args.clone(),
+        axis_type: axis.type_name.clone(),
+        axis_args: axis.args.clone(),
+        two_d: axis.is("IFCAXIS2PLACEMENT2D"),
+        coords,
+    })
+}
+
+fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
+    let entity = file.get(id).ok_or(EditError::NotFound(id))?;
+    match entity.str_at(0) {
+        Some(global_id) if global_id.chars().count() == 22 => Ok(()),
+        _ => Err(EditError::NotRooted(id)),
+    }
+}
+
+fn check_arg(file: &StepFile, id: EntityId, index: usize) -> Result<(), EditError> {
+    let entity = file.get(id).ok_or(EditError::NotFound(id))?;
+    if entity.args.len() > index {
+        Ok(())
+    } else {
+        Err(EditError::Invalid(format!(
+            "entity #{id} has no argument {index}"
+        )))
+    }
+}
+
+fn pad_args(args: &mut Vec<Value>, len: usize) {
+    if args.len() < len {
+        args.resize(len, Value::Null);
+    }
+}
+
+fn put(items: &mut [Value], index: usize, value: Value) -> Result<(), EditError> {
+    match items.get_mut(index) {
+        Some(slot) => {
+            *slot = value;
+            Ok(())
+        }
+        None => Err(EditError::Invalid(
+            "property index out of range".to_string(),
+        )),
+    }
+}
+
+/// `(relationship, set)` of the first IFCRELDEFINESBYPROPERTIES relating `element` to an
+/// IFCPROPERTYSET named `pset`.
+fn find_pset_relation(
+    file: &StepFile,
+    element: EntityId,
+    pset: &str,
+) -> Option<(EntityId, EntityId)> {
+    file.iter().find_map(|relation| {
+        if !relation.is("IFCRELDEFINESBYPROPERTIES") || !list_contains(relation.arg(4), element) {
+            return None;
+        }
+        let set = relation.ref_at(5)?;
+        let entity = file.get(set)?;
+        (entity.is("IFCPROPERTYSET") && entity.str_at(2) == Some(pset))
+            .then_some((relation.id, set))
+    })
+}
+
+/// `(index in HasProperties, property id)` of the first property named `name`; with
+/// `single_only`, only IFCPROPERTYSINGLEVALUE entities count.
+fn find_property(
+    file: &StepFile,
+    set: EntityId,
+    name: &str,
+    single_only: bool,
+) -> Option<(usize, EntityId)> {
+    let items = file.get(set)?.list_at(4)?;
+    items.iter().enumerate().find_map(|(index, item)| {
+        let prop = item.as_ref_id()?;
+        let entity = file.get(prop)?;
+        let kind_ok = !single_only || entity.is("IFCPROPERTYSINGLEVALUE");
+        (kind_ok && entity.str_at(0) == Some(name)).then_some((index, prop))
+    })
+}
+
+fn list_contains(value: Option<&Value>, id: EntityId) -> bool {
+    value
+        .and_then(Value::as_list)
+        .is_some_and(|items| items.iter().any(|item| item.as_ref_id() == Some(id)))
+}
+
+fn single_value(name: &str, value: &PropertyValue) -> Entity {
+    Entity::new(
+        0,
+        "IFCPROPERTYSINGLEVALUE",
+        vec![
+            Value::String(name.to_string()),
+            Value::Null,
+            encode_value(None, value),
+            Value::Null,
+        ],
+    )
+}
+
+/// The NominalValue for `value`. An existing typed value of the same kind keeps its type name;
+/// an integer written over a real-valued type is stored as a real.
+fn encode_value(existing: Option<&Value>, value: &PropertyValue) -> Value {
+    let (kept, inner) = match existing {
+        Some(Value::Typed(name, inner)) => (Some(name.clone()), Some(&**inner)),
+        Some(other) => (None, Some(other)),
+        None => (None, None),
+    };
+    let (default_type, plain, compatible) = match value {
+        PropertyValue::Bool(flag) => (
+            "IFCBOOLEAN",
+            Value::Enum(if *flag { "T" } else { "F" }.to_string()),
+            matches!(inner, Some(Value::Enum(_))),
+        ),
+        PropertyValue::Int(number) => match inner {
+            Some(Value::Real(_)) => ("IFCREAL", Value::Real(*number as f64), true),
+            Some(Value::Integer(_)) => ("IFCINTEGER", Value::Integer(*number), true),
+            _ => ("IFCINTEGER", Value::Integer(*number), false),
+        },
+        PropertyValue::Real(x) => (
+            "IFCREAL",
+            Value::Real(*x),
+            matches!(inner, Some(Value::Real(_))),
+        ),
+        PropertyValue::Text(text) => (
+            "IFCLABEL",
+            Value::String(text.clone()),
+            matches!(inner, Some(Value::String(_))),
+        ),
+    };
+    if !compatible {
+        return Value::Typed(default_type.to_string(), Box::new(plain));
+    }
+    match kept {
+        Some(name) => Value::Typed(name, Box::new(plain)),
+        None => plain,
+    }
+}
+
+fn is_dead_ref(value: &Value, dead: &FxHashSet<EntityId>) -> bool {
+    matches!(value, Value::Ref(id) if dead.contains(id))
+}
+
+/// Removes references to `dead` from a list and its nested lists. True if anything was removed.
+fn strip_list(items: &mut Vec<Value>, dead: &FxHashSet<EntityId>) -> bool {
+    let mut changed = false;
+    items.retain(|value| {
+        let gone = is_dead_ref(value, dead);
+        changed |= gone;
+        !gone
+    });
+    for item in items.iter_mut() {
+        if let Value::List(inner) = item {
+            changed |= strip_list(inner, dead);
+        }
+    }
+    changed
+}
+
+/// True if any reference of `entity` (in args or complex parts) satisfies `pred`.
+pub(crate) fn entity_refers(entity: &Entity, pred: &dyn Fn(EntityId) -> bool) -> bool {
+    entity.args.iter().any(|value| value_refers(value, pred))
+        || entity
+            .extra_parts
+            .iter()
+            .any(|(_, values)| values.iter().any(|value| value_refers(value, pred)))
+}
+
+fn value_refers(value: &Value, pred: &dyn Fn(EntityId) -> bool) -> bool {
+    match value {
+        Value::Ref(id) => pred(*id),
+        Value::List(items) => items.iter().any(|item| value_refers(item, pred)),
+        Value::Typed(_, inner) => value_refers(inner, pred),
+        _ => false,
+    }
+}
