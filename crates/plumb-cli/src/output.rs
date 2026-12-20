@@ -1,14 +1,50 @@
 //! Output and argument-parsing helpers shared by the subcommands.
 
-use std::io::{self, Write};
+use std::io::{self, StdoutLock, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, Result};
 use plumb_core::{Aabb, ElementRow, PropertyFilter};
 
+/// Set once a write to stdout has failed with `BrokenPipe`, meaning the reader has gone away.
+static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Standard output as the subcommands write it. Every write error is passed on, and a
+/// `BrokenPipe` is also remembered so that `main` can end the command quietly.
+pub struct Stdout(StdoutLock<'static>);
+
+/// Locks standard output for the duration of one write sequence.
+pub fn stdout() -> Stdout {
+    Stdout(io::stdout().lock())
+}
+
+/// True when a stdout write has failed because the reader closed the pipe.
+pub fn stdout_closed() -> bool {
+    STDOUT_CLOSED.load(Ordering::SeqCst)
+}
+
+/// Records a `BrokenPipe` error from stdout and returns the error unchanged.
+fn note_write_error(err: io::Error) -> io::Error {
+    if err.kind() == io::ErrorKind::BrokenPipe {
+        STDOUT_CLOSED.store(true, Ordering::SeqCst);
+    }
+    err
+}
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf).map_err(note_write_error)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(note_write_error)
+    }
+}
+
 /// Writes `value` as one compact JSON document followed by a newline on stdout.
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
     let text = serde_json::to_string(value)?;
-    let mut out = io::stdout().lock();
+    let mut out = stdout();
     writeln!(out, "{text}")?;
     out.flush()?;
     Ok(())
@@ -67,6 +103,17 @@ pub fn describe_row(row: &ElementRow) -> String {
         row.name.as_deref().unwrap_or("-"),
         row.storey.as_deref().unwrap_or("-"),
     )
+}
+
+/// Human form of an element in a clash line: `#<id> <IfcType> '<name>'`, with the GlobalId in
+/// place of the name when the element has none.
+pub fn describe_element(row: &ElementRow) -> String {
+    let name = row
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&row.global_id);
+    format!("#{} {} '{}'", row.id, row.ifc_type, name)
 }
 
 /// Human form of an optional AABB: `min (x, y, z) max (x, y, z)` in metres, or `none`.

@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.3.3)
+# plumb: architecture and API contract (v0.3.4)
 
 plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -228,7 +228,7 @@ pub fn decode_string(raw: &str) -> String;
 - `schema()` returns the first string inside the first argument (a list) of `FILE_SCHEMA`, uppercased; `None` if there is no `FILE_SCHEMA` or no string.
 - `iter()` yields DATA entities in insertion order: file order first, then entities added with `insert`/`add`/`replace` (of a new id) in call order. `remove` takes an entity out of the sequence. `replace` of an existing id keeps its position.
 - `of_type(t)` returns entities whose `type_name` equals `t` ASCII-case-insensitively, in `iter()` order.
-- `max_id()` is the largest id currently present (0 if none). `next_id()` is 1 + the largest id ever present in this `StepFile`, including removed ones (1 for an empty file). `add` creates `Entity::new(next_id(), type_name, args)` and returns its id.
+- `max_id()` is the largest id currently present (0 if none). `next_id()` is 1 + the largest id ever present in this `StepFile`, including removed ones (1 for an empty file). `add` creates `Entity::new(next_id(), type_name, args)` and returns its id. If `next_id()` is beyond `MAX_ENTITY_ID` (only once `MAX_ENTITY_ID` itself has been used), `add` takes the lowest free id instead, so every id it returns is in range and the written file parses again (v0.3.4).
 - Entity ids are `1..=MAX_ENTITY_ID` with `pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64` (2^63 - 1, the range common STEP toolkits use) (v0.3.3). The parser rejects a larger id with a `Parse` error ("entity id too large"); `insert` and `insert_at` return `Err(StepError::Parse { line: 0, msg })` for one. So `next_id()` never overflows.
 - `insert` returns `Err(StepError::DuplicateId(id))` if the id is present, and `Err(StepError::Parse { line: 0, msg })` for id 0.
 - `insert_at(position, entity)` is `insert` (same errors), except that the entity becomes element `min(position, len())` of `iter()`; the entities from that index on move one place later. `position(id)` is the index of `id` in `iter()` order (`None` if absent). Together they let an editor put a removed entity back exactly where it was.
@@ -730,6 +730,7 @@ JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property"
   - If no set matches, create IFCPROPERTYSET(new GlobalId, OwnerHistory = the element's arg 1, `pset`, `$`, (new property)) and IFCRELDEFINESBYPROPERTIES(new GlobalId, the same OwnerHistory, `$`, `$`, (#id), #set).
   - Value encoding: Bool -> `IFCBOOLEAN(.T.)`/`IFCBOOLEAN(.F.)`, Int -> `IFCINTEGER(n)`, Real -> `IFCREAL(x)`, Text -> `IFCLABEL('s')`. When replacing an existing typed value of the same kind (boolean enum, integer, real, or string), keep its type name, for example `IFCLENGTHMEASURE(2.5)` stays an IFCLENGTHMEASURE. An Int written over a real-valued type is stored as a Real.
   - New GlobalIds come from `plumb_ifc::new_global_id(seed)` with a seed derived deterministically from the file state (for example `next_id()` and a per-editor counter).
+- Every entity an op creates gets the id `StepFile::add` would give it: `next_id()`, or the lowest free id once `next_id()` is beyond `MAX_ENTITY_ID`. So ops work next to the top of the id range, and the written file parses again (v0.3.4).
 - `RemoveProperty`: like `SetProperty` (including the private copy) but removes the named property from the set; `Invalid` if the set or property does not exist.
 - `Delete { id }`: remove the entity. Then for every entity that referenced it: remove the reference from any list argument that contains it; if that entity's type starts with `IFCREL` and one of those lists became empty, or if it referenced `id` directly (not inside a list), delete that relationship too (applying the same rule recursively); in a non-relationship entity, a direct reference becomes `$`. Placement and representation entities used only by the deleted element are left in place. A reference wrapped in a typed parameter (for example `IFCLABEL(#12)`) counts as a reference: the typed value is removed from a list that contains it, and as a direct argument it becomes `$` (or deletes the relationship, by the rule above) (v0.3.3).
 

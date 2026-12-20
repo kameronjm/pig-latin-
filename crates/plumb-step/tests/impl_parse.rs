@@ -1,6 +1,6 @@
 //! Parser tests: every Value variant, structure, comments, CRLF, escapes, errors.
 
-use plumb_step::{Entity, StepError, StepFile, Value};
+use plumb_step::{Entity, StepError, StepFile, Value, MAX_ENTITY_ID};
 
 fn wrap(data: &str) -> String {
     format!(
@@ -490,10 +490,22 @@ fn id_too_large_is_an_error() {
 }
 
 #[test]
-fn largest_u64_id_is_accepted() {
-    let f = parse_data("#18446744073709551615=FOO(1);");
-    assert!(f.contains(u64::MAX));
-    assert_eq!(f.max_id(), u64::MAX);
+fn largest_entity_id_is_accepted() {
+    let f = parse_data("#9223372036854775807=FOO(1);");
+    assert!(f.contains(MAX_ENTITY_ID));
+    assert_eq!(f.max_id(), MAX_ENTITY_ID);
+}
+
+#[test]
+fn entity_id_beyond_max_is_a_parse_error() {
+    for id in [
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+    ] {
+        let text = wrap(&format!("#{id}=FOO(1);"));
+        assert!(matches!(parse_err(&text), StepError::Parse { .. }), "#{id}");
+    }
 }
 
 #[test]

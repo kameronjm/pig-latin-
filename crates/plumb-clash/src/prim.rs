@@ -110,20 +110,34 @@ fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-/// Closed 2D point-in-triangle test with tolerance `EPS`.
+/// Signed distance from `x` to the line through `a` and `b`, positive on the
+/// left of `a -> b`. `orient` scales with the edge length, so it is divided by
+/// the edge length to give a distance. A zero-length edge has no line, so its
+/// distance is taken as zero (the caller's bounding-box check then decides).
+fn line_dist2(a: [f64; 2], b: [f64; 2], x: [f64; 2]) -> f64 {
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    if len == 0.0 {
+        0.0
+    } else {
+        orient(a, b, x) / len
+    }
+}
+
+/// Closed 2D point-in-triangle test with tolerance `EPS` (a distance in metres).
 fn in_tri2(x: [f64; 2], t: &[[f64; 2]; 3]) -> bool {
     let s = if orient(t[0], t[1], t[2]) < 0.0 {
         -1.0
     } else {
         1.0
     };
-    (0..3).all(|i| s * orient(t[i], t[(i + 1) % 3], x) >= -EPS)
+    (0..3).all(|i| s * line_dist2(t[i], t[(i + 1) % 3], x) >= -EPS)
 }
 
-/// True if the 2D point `x` lies on the closed segment `p q` (tolerance `EPS`).
+/// True if the 2D point `x` lies on the closed segment `p q` (tolerance `EPS`,
+/// a distance in metres).
 fn on_seg2(x: [f64; 2], p: [f64; 2], q: [f64; 2]) -> bool {
     let within = (0..2).all(|k| x[k] >= p[k].min(q[k]) - EPS && x[k] <= p[k].max(q[k]) + EPS);
-    within && orient(p, q, x).abs() <= EPS
+    within && line_dist2(p, q, x).abs() <= EPS
 }
 
 fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 {

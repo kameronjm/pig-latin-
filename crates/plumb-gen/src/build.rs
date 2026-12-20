@@ -418,10 +418,17 @@ DATA;\n";
     let text = format!("{header}{}ENDSEC;\nEND-ISO-10303-21;\n", ctx.w.text);
 
     let storeys = o.storeys as usize;
-    let columns_per_storey = (bays_x + 1) * (bays_y + 1);
-    let beams_per_storey = bays_x * (bays_y + 1) + bays_y * (bays_x + 1);
+    // Counts saturate: huge grids must not overflow, even when no storey is written.
+    let columns_per_storey = bays_x
+        .saturating_add(1)
+        .saturating_mul(bays_y.saturating_add(1));
+    let beams_per_storey = bays_x
+        .saturating_mul(bays_y.saturating_add(1))
+        .saturating_add(bays_y.saturating_mul(bays_x.saturating_add(1)));
     let duct_clashes_per_storey = if o.clash_ducts {
-        ducts_per_storey.div_ceil(2) * bays_x.saturating_sub(1)
+        ducts_per_storey
+            .div_ceil(2)
+            .saturating_mul(bays_x.saturating_sub(1))
     } else {
         0
     };

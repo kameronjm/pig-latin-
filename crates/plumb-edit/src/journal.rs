@@ -27,6 +27,9 @@ pub(crate) struct Image {
     pub(crate) id: EntityId,
     pub(crate) before: Option<Slot>,
     pub(crate) after: Option<Slot>,
+    /// The pre-transaction entity was removed in this transaction. Its id may be reused by a
+    /// later entity of the same transaction (a fallback id); that entity is not the original.
+    pub(crate) removed: bool,
 }
 
 /// The journal of a transaction that is still running.
@@ -56,6 +59,7 @@ impl Tx {
             id,
             before,
             after: None,
+            removed: false,
         });
     }
 
@@ -72,10 +76,10 @@ impl Tx {
         }
         let mut wanted: FxHashSet<EntityId> = FxHashSet::default();
         for &id in ids {
-            let existed = self
-                .index
-                .get(&id)
-                .is_some_and(|&slot| self.images[slot].before.is_some());
+            let existed = self.index.get(&id).is_some_and(|&slot| {
+                let image = &self.images[slot];
+                image.before.is_some() && !image.removed
+            });
             if existed && file.contains(id) {
                 wanted.insert(id);
             }
@@ -99,7 +103,9 @@ impl Tx {
         for (id, origin) in origins {
             self.removed.insert(origin);
             if let Some(&slot) = self.index.get(&id) {
-                if let Some(before) = self.images[slot].before.as_mut() {
+                let image = &mut self.images[slot];
+                image.removed = true;
+                if let Some(before) = image.before.as_mut() {
                     before.position = origin;
                 }
             }
@@ -132,7 +138,11 @@ impl Tx {
             }
         }
         // A survivor's final position is its original position minus the removed entities before it.
+        // A removed original keeps the position it was removed from.
         for image in &mut self.images {
+            if image.removed {
+                continue;
+            }
             if let (Some(before), Some(after)) = (image.before.as_mut(), image.after.as_ref()) {
                 before.position = original_position(after.position, &self.removed);
             }
@@ -192,6 +202,13 @@ fn target(image: &Image, to_after: bool) -> Option<&Slot> {
 pub(crate) fn restore(file: &mut StepFile, images: &[Image], to_after: bool) {
     for image in images {
         if target(image, to_after).is_none() {
+            file.remove(image.id);
+        }
+    }
+    // A removed original whose id was reused holds the wrong entity at the wrong position:
+    // take it out so that it is inserted at its target position below.
+    for image in images {
+        if image.removed && target(image, to_after).is_some() {
             file.remove(image.id);
         }
     }

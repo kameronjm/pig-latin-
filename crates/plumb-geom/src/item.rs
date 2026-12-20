@@ -4,7 +4,7 @@
 use crate::curve::curve_points;
 use crate::place::{axis2, operator3d, optional_axis2};
 use crate::profile::{ellipse, profile};
-use crate::tri::loop_triangles;
+use crate::tri::{degenerate_triangle, loop_triangles};
 use crate::util::{
     append_mesh, coords, ent, invalid, is_absent, list, nonneg_length, seg_count, target, State,
 };
@@ -315,6 +315,10 @@ fn triangulated_face_set(
                 .as_i64()
                 .ok_or_else(|| invalid(id, "triangle index must be an integer"))?;
             *slot = map_index(id, n, pn.as_deref(), count)?;
+        }
+        let p = g.map(|k| coords_list[k as usize]);
+        if degenerate_triangle(p[0], p[1], p[2]) {
+            continue;
         }
         triangles.push(g);
     }

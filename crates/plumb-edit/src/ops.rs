@@ -2,7 +2,7 @@
 //! Ops validate everything they can before they change anything; a failing batch is
 //! rolled back by the editor from the journal.
 
-use plumb_step::{Entity, EntityId, StepFile, Value};
+use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 
 use crate::journal::{self, Tx};
@@ -56,9 +56,21 @@ impl<'a> Work<'a> {
         self.tx.touch(&*self.file, id);
     }
 
-    /// Creates a new entity with the next free id and returns that id.
+    /// The id `StepFile::add` gives a new entity: `next_id()`, or the lowest free id once
+    /// `next_id()` is beyond `MAX_ENTITY_ID` (or already taken).
+    fn fresh_id(&self) -> Result<EntityId, EditError> {
+        let next = self.file.next_id();
+        if next <= MAX_ENTITY_ID && !self.file.contains(next) {
+            return Ok(next);
+        }
+        (1..=MAX_ENTITY_ID)
+            .find(|candidate| !self.file.contains(*candidate))
+            .ok_or_else(|| EditError::Invalid("entity id space exhausted".to_string()))
+    }
+
+    /// Creates a new entity with the id `StepFile::add` would give it and returns that id.
     fn alloc(&mut self, mut entity: Entity) -> Result<EntityId, EditError> {
-        let id = self.file.next_id();
+        let id = self.fresh_id()?;
         self.tx.touch(&*self.file, id);
         entity.id = id;
         self.file
@@ -418,7 +430,7 @@ impl<'a> Work<'a> {
                 *value = Value::Null;
                 changed = true;
                 direct = true;
-            } else if let Value::List(items) = value {
+            } else if let Some(items) = list_items_mut(value) {
                 if strip_list(items, dead) {
                     changed = true;
                     emptied |= items.is_empty();
@@ -617,8 +629,22 @@ fn encode_value(existing: Option<&Value>, value: &PropertyValue) -> Value {
     }
 }
 
+/// True if `value` is a reference to a dead id, possibly wrapped in typed parameters.
 fn is_dead_ref(value: &Value, dead: &FxHashSet<EntityId>) -> bool {
-    matches!(value, Value::Ref(id) if dead.contains(id))
+    match value {
+        Value::Ref(id) => dead.contains(id),
+        Value::Typed(_, inner) => is_dead_ref(inner, dead),
+        _ => false,
+    }
+}
+
+/// The items of a list, looking through typed parameters that wrap a list.
+fn list_items_mut(value: &mut Value) -> Option<&mut Vec<Value>> {
+    match value {
+        Value::List(items) => Some(items),
+        Value::Typed(_, inner) => list_items_mut(inner),
+        _ => None,
+    }
 }
 
 /// Removes references to `dead` from a list and its nested lists. True if anything was removed.
@@ -630,7 +656,7 @@ fn strip_list(items: &mut Vec<Value>, dead: &FxHashSet<EntityId>) -> bool {
         !gone
     });
     for item in items.iter_mut() {
-        if let Value::List(inner) = item {
+        if let Some(inner) = list_items_mut(item) {
             changed |= strip_list(inner, dead);
         }
     }

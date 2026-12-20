@@ -2,6 +2,20 @@
 
 use plumb_math::{cross, dot, sub, Vec3};
 
+/// True when a triangle has fewer than 3 distinct points or zero area. The area test is relative
+/// to the longest edge, as in `triangulate_polygon`. Coincident points give a zero cross product,
+/// so they are caught by the same test. O(1) and allocation free; NaN counts as degenerate.
+pub(crate) fn degenerate_triangle(a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let bc = sub(c, b);
+    let n = cross(ab, ac);
+    let longest2 = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc));
+    let tol = 1e-13 * longest2;
+    let area_sq = dot(n, n);
+    area_sq.is_nan() || area_sq <= tol * tol
+}
+
 /// Ear-clipping triangulation of a simple polygon; triangles are counter-clockwise in xy.
 ///
 /// Either input orientation is accepted. Duplicate and collinear points are dropped

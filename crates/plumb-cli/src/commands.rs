@@ -12,7 +12,8 @@ use plumb_mcp::Server;
 use serde_json::json;
 
 use crate::output::{
-    check_non_negative, describe_bounds, describe_row, parse_prop, print_json, split_types,
+    check_non_negative, describe_bounds, describe_element, describe_row, parse_prop, print_json,
+    split_types, stdout,
 };
 
 /// Exit status of a successful command.
@@ -28,7 +29,7 @@ fn open(file: &Path) -> Result<Session> {
 /// Writes a line of human-readable output on stdout.
 macro_rules! say {
     ($($arg:tt)*) => {{
-        let mut out = io::stdout().lock();
+        let mut out = stdout();
         writeln!(out, $($arg)*)?;
     }};
 }
@@ -169,13 +170,9 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
         );
         for c in &report.clashes {
             say!(
-                "  #{} {} {} <-> #{} {} {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3})",
-                c.a.id,
-                c.a.ifc_type,
-                c.a.global_id,
-                c.b.id,
-                c.b.ifc_type,
-                c.b.global_id,
+                "  {} <-> {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3})",
+                describe_element(&c.a),
+                describe_element(&c.b),
                 c.kind,
                 c.distance,
                 c.point[0],
@@ -352,9 +349,8 @@ pub fn mcp(file: &Path) -> Result<u8> {
     let session = open(file)?;
     let mut server = Server::new(PlumbTools::new(session));
     let stdin = io::stdin();
-    let stdout = io::stdout();
     server
-        .serve(stdin.lock(), stdout.lock())
+        .serve(stdin.lock(), stdout())
         .context("MCP transport failed")?;
     Ok(OK)
 }

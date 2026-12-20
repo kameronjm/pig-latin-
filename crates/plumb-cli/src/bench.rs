@@ -2,7 +2,7 @@
 //! stages, reported as medians over repeated runs.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
@@ -91,7 +91,7 @@ pub fn run(file: &Path, runs: Option<usize>, json: bool) -> Result<u8> {
             "parse_mb_per_s": report.bytes as f64 / 1e6 / (report.parse_ms.max(1e-9) / 1000.0),
         }))?;
     } else {
-        let mut out = io::stdout().lock();
+        let mut out = crate::output::stdout();
         writeln!(out, "file: {}", file.display())?;
         writeln!(
             out,

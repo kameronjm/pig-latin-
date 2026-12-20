@@ -12,6 +12,10 @@ mod write;
 /// Numeric id of a STEP instance (`#12` -> 12).
 pub type EntityId = u64;
 
+/// Largest accepted entity id (`i64::MAX`). The parser rejects larger ids, and
+/// `insert` and `insert_at` return an error for them, so `next_id()` never overflows.
+pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64;
+
 /// One parameter value of a STEP instance.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -381,11 +385,11 @@ impl StepFile {
     /// Creates an entity with `next_id()` and returns its id.
     pub fn add(&mut self, type_name: &str, args: Vec<Value>) -> EntityId {
         let mut id = self.next_id();
-        if self.index.contains_key(&id) {
+        if id > MAX_ENTITY_ID || self.index.contains_key(&id) {
             // Only reachable once the largest possible id has been used: take the lowest free id.
-            id = (1..=EntityId::MAX)
+            id = (1..=MAX_ENTITY_ID)
                 .find(|candidate| !self.index.contains_key(candidate))
-                .unwrap_or(EntityId::MAX);
+                .expect("entity id space exhausted");
         }
         self.store(Entity::new(id, type_name, args));
         id
@@ -456,6 +460,12 @@ impl StepFile {
             return Err(StepError::Parse {
                 line: 0,
                 msg: "entity id 0 is reserved for header entities".to_string(),
+            });
+        }
+        if id > MAX_ENTITY_ID {
+            return Err(StepError::Parse {
+                line: 0,
+                msg: "entity id too large".to_string(),
             });
         }
         if self.index.contains_key(&id) {

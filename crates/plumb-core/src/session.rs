@@ -87,8 +87,13 @@ impl Session {
         let text = reference.trim();
         let digits = text.strip_prefix('#').unwrap_or(text);
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let id: EntityId = digits.parse().ok()?;
-            return self.index.element(id).map(|info| info.id);
+            if let Some(info) = digits
+                .parse::<EntityId>()
+                .ok()
+                .and_then(|id| self.index.element(id))
+            {
+                return Some(info.id);
+            }
         }
         self.index.by_global_id(text).map(|info| info.id)
     }

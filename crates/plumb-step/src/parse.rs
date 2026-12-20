@@ -1,7 +1,7 @@
 //! Single-pass, regex-free STEP Part 21 parser over bytes.
 
 use crate::codec::{decode_bytes, text_from_bytes};
-use crate::{Entity, EntityId, StepError, StepFile, Value};
+use crate::{Entity, EntityId, StepError, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashMap;
 
 /// Maximum nesting of lists and typed values. Deeper input is an error, never a stack overflow.
@@ -195,6 +195,9 @@ impl<'a> Parser<'a> {
         }
         if self.pos == begin {
             return self.fail(start, "expected an entity id after '#'");
+        }
+        if id > MAX_ENTITY_ID {
+            return self.fail(start, "entity id too large");
         }
         if id == 0 {
             return self.fail(start, "entity id must be a positive integer");

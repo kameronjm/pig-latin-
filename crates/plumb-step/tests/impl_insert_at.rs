@@ -1,6 +1,6 @@
 //! Tests for `StepFile::insert_at` and `StepFile::position`.
 
-use plumb_step::{Entity, EntityId, StepError, StepFile, Value};
+use plumb_step::{Entity, EntityId, StepError, StepFile, Value, MAX_ENTITY_ID};
 
 fn ent(id: EntityId) -> Entity {
     Entity::new(id, "T", vec![Value::Integer(id as i64)])
@@ -263,12 +263,28 @@ fn next_id_survives_removal_after_insert_at() {
 }
 
 #[test]
-fn insert_at_large_id_at_max_is_accepted() {
+fn insert_at_max_entity_id_is_accepted() {
     let mut f = file_with(1);
-    f.insert_at(0, ent(EntityId::MAX)).unwrap();
-    assert_eq!(ids(&f), vec![EntityId::MAX, 1]);
-    assert_eq!(f.next_id(), EntityId::MAX);
-    assert_eq!(f.add("NEXT", vec![]), 1 + 1);
+    f.insert_at(0, ent(MAX_ENTITY_ID)).unwrap();
+    assert_eq!(ids(&f), vec![MAX_ENTITY_ID, 1]);
+    assert_eq!(f.next_id(), MAX_ENTITY_ID + 1);
+    // `add` never goes past MAX_ENTITY_ID: it takes the lowest free id (contract v0.3.4).
+    assert_eq!(f.add("NEXT", vec![]), 2);
+}
+
+#[test]
+fn insert_at_beyond_max_entity_id_is_a_parse_error() {
+    let mut f = file_with(1);
+    for id in [MAX_ENTITY_ID + 1, EntityId::MAX] {
+        assert!(
+            matches!(
+                f.insert_at(0, ent(id)),
+                Err(StepError::Parse { line: 0, .. })
+            ),
+            "#{id}"
+        );
+    }
+    assert_eq!(ids(&f), vec![1]);
 }
 
 #[test]

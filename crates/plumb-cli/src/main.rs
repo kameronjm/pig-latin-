@@ -204,6 +204,9 @@ fn main() -> ExitCode {
     };
     match run(cli.command) {
         Ok(code) => ExitCode::from(code),
+        // A reader that closed stdout (for example `plumb search ... | head`) ends the command
+        // quietly with status 0 (contract v0.3.3).
+        Err(_) if output::stdout_closed() => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
             ExitCode::from(1)

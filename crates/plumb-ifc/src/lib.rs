@@ -249,6 +249,16 @@ pub struct ElementInfo {
     pub storey: Option<EntityId>,
 }
 
+/// Numeric elevation order: `-0.0` and `0.0` tie (they are equal), everything else
+/// by `total_cmp`, so the order stays total for non-NaN values.
+fn cmp_elevation(x: f64, y: f64) -> Ordering {
+    if x == y {
+        Ordering::Equal
+    } else {
+        x.total_cmp(&y)
+    }
+}
+
 /// A building storey with its elevation.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct StoreyInfo {
@@ -677,7 +687,7 @@ impl IfcIndex {
         }
 
         storeys.sort_by(|a, b| match (a.elevation, b.elevation) {
-            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(x), Some(y)) => cmp_elevation(x, y),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
