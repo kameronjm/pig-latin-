@@ -412,6 +412,20 @@ plumb bench fixtures/rvt/synthetic-2024.rvt --runs 1 --json
 {"bytes":20480,"clash_ms":0.007188,"clashes":0,"elements":0,"entities":24,"file":".../fixtures/rvt/synthetic-2024.rvt","geometry_ms":0.26519899999999996,"import_ms":1.497712,"index_ms":0.003374,"meshes":0,"parse_mb_per_s":101.38162808065721,"parse_ms":0.016068,"render_ms":0.8399530000000001,"runs":1,"source_format":"revit","step_bytes":1629,"write_ms":0.023339000000000002}
 ```
 
+#### Numbers on real Revit files
+
+`plumb bench --runs 5 --json` was run on 85 public Revit files: 74 projects (`.rvt`) and 11 families (`.rfa`), from Revit 2015 to Revit 2027, 1532 MB in all. It succeeded on every file. The machine had 4 vCPUs (Intel Xeon, 2.30 GHz) and 16 GB of RAM, and nothing else was running. Each stage time is the median of the 5 runs, and a file's total is the sum of its stage medians. The binary was the v0.4.2 release build; v0.4.3 changes none of the timed code.
+
+| Per file | Median | Range |
+|---|---|---|
+| Import throughput | 6.5 MB/s | 1.8 to 12.7 MB/s |
+| Total time | 2.4 s | up to 47.8 s |
+| Peak memory (RSS) | 254 MB | up to 5,859 MB |
+
+- The import (rvt-rs reads the file and writes IFC) takes 82.8% of all the time measured.
+- The 74 projects gave 202,204 elements. The 11 families gave none.
+- The slowest file was `snowdon_towers_sample_architectural.rvt` (Revit 2024, 90 MB, 6,025 elements): import 37.3 s, total 47.8 s, peak memory 5,859 MB. The largest file, `AdvancedProject_Revit21.rvt` (114 MB, 1,700 elements), took 9.3 s in total and peaked at 932 MB.
+
 ## MCP server
 
 Point an MCP client at `plumb mcp <FILE>` and it can read the model, check clashes, render views and edit the model. Edits stay in memory until they are saved, and a save writes IFC. See the `mcp` command above for the protocol and the four tools.
