@@ -214,8 +214,10 @@ pub struct RenderArgs {
     pub focus: Vec<String>,
 }
 
-/// `plumb render`: writes a PNG and prints its path.
+/// `plumb render`: writes a PNG and prints its path. Refuses a Revit output before anything is
+/// opened or written (v0.4.1).
 pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
+    plumb_core::check_write_target(output)?;
     let mut session = open(file)?;
     let spec = RenderSpec {
         view: args.view,
@@ -349,8 +351,9 @@ fn gen_options(args: &GenArgs) -> Result<GenOptions> {
     Ok(opts)
 }
 
-/// `plumb gen`: writes a synthetic IFC4 building.
+/// `plumb gen`: writes a synthetic IFC4 building. Refuses a Revit output before writing (v0.4.1).
 pub fn gen(output: &Path, args: GenArgs, json: bool) -> Result<u8> {
+    plumb_core::check_write_target(output)?;
     let opts = gen_options(&args)?;
     let (text, summary) = plumb_gen::generate(&opts);
     fs::write(output, text).with_context(|| format!("cannot write '{}'", output.display()))?;

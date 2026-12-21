@@ -892,7 +892,7 @@ pub struct RevitSource {
     pub version: Option<u32>,              // Revit release from BasicFileInfo, e.g. 2024
     pub build: Option<String>,             // BasicFileInfo build, e.g. "20230308_1635(x64)"
     pub reader: String,                    // READER
-    pub partial: bool,                     // rvt-rs could not read every stream whole
+    pub partial: bool,                     // rvt-rs could not read every stream whole, or BasicFileInfo could not be read (v0.4.1)
     pub notes: Vec<String>,                // what rvt-rs reported while reading, in its order
 }
 

@@ -304,16 +304,11 @@ impl Session {
     }
 
     /// Writes the current file to `path` as IFC. Does not change `path()`. A Revit file is never
-    /// written (v0.4): a path with a Revit extension, or one that names an existing compound
-    /// file, is `CoreError::Invalid` and nothing is written.
+    /// written (v0.4): `check_write_target(path)` runs first (v0.4.1) and its error is returned
+    /// unchanged, and then nothing is written.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         let path = path.as_ref();
-        if is_revit_path(path) || names_revit_file(path) {
-            return Err(CoreError::Invalid(format!(
-                "plumb writes IFC only; '{}' would be a Revit file, so nothing was written",
-                path.display()
-            )));
-        }
+        crate::check_write_target(path)?;
         self.editor.file().write(path)?;
         Ok(())
     }
@@ -452,34 +447,6 @@ impl Session {
 fn strip_eid_prefix(text: &str) -> Option<&str> {
     let head = text.get(..4)?;
     head.eq_ignore_ascii_case("eid:").then(|| &text[4..])
-}
-
-/// True if the extension names a Revit file: rvt, rfa, rte or rft, ASCII case-insensitively.
-fn is_revit_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ["rvt", "rfa", "rte", "rft"]
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
-}
-
-/// True if `path` names an existing file that starts with the compound-file signature.
-fn names_revit_file(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut head = Vec::with_capacity(plumb_rvt::CFB_MAGIC.len());
-    if file
-        .take(plumb_rvt::CFB_MAGIC.len() as u64)
-        .read_to_end(&mut head)
-        .is_err()
-    {
-        return false;
-    }
-    plumb_rvt::is_revit(&head)
 }
 
 /// Builds the row of an index entry, with the name of its storey.

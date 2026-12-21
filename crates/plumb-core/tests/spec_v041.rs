@@ -61,8 +61,17 @@ fn exists(path: &Path) -> bool {
 fn revit_extensions_are_refused_in_any_case() {
     let dir = tmp_dir("ext");
     for name in [
-        "out.rvt", "OUT.RVT", "a.Rvt", "a.rfa", "a.RFA", "a.Rfa", "t.rte", "t.RTE", "t.rft",
-        "t.Rft", "x.ifc.rvt",
+        "out.rvt",
+        "OUT.RVT",
+        "a.Rvt",
+        "a.rfa",
+        "a.RFA",
+        "a.Rfa",
+        "t.rte",
+        "t.RTE",
+        "t.rft",
+        "t.Rft",
+        "x.ifc.rvt",
     ] {
         let path = dir.join(name);
         assert_refused(&path);
@@ -83,7 +92,16 @@ fn bare_revit_names_are_refused() {
 fn ordinary_names_are_allowed() {
     let dir = tmp_dir("ordinary");
     for name in [
-        "x.ifc", "x.IFC", "x.rvt.ifc", "x", "rvt", "x.png", "x.rvtx", "x.rv", ".ifc", "x.rvt.png",
+        "x.ifc",
+        "x.IFC",
+        "x.rvt.ifc",
+        "x",
+        "rvt",
+        "x.png",
+        "x.rvtx",
+        "x.rv",
+        ".ifc",
+        "x.rvt.png",
     ] {
         let path = dir.join(name);
         assert_allowed(&path);
@@ -114,7 +132,11 @@ fn existing_files_are_judged_by_their_first_bytes() {
         } else {
             assert_allowed(&path);
         }
-        assert_eq!(std::fs::read(&path).expect("read back"), bytes, "{name} changed");
+        assert_eq!(
+            std::fs::read(&path).expect("read back"),
+            bytes,
+            "{name} changed"
+        );
     }
 }
 
@@ -217,13 +239,19 @@ fn save_refuses_through_the_check_and_writes_nothing() {
     let link = dir.join("out.ifc");
     symlink("behind.rvt", &link).expect("link");
     assert!(matches!(session.save(&link), Err(CoreError::Invalid(_))));
-    assert!(!exists(&dir.join("behind.rvt")), "save wrote behind the link");
+    assert!(
+        !exists(&dir.join("behind.rvt")),
+        "save wrote behind the link"
+    );
 
     let compound = dir.join("data.bin");
     std::fs::write(&compound, CFB_MAGIC).expect("write");
     let to_compound = dir.join("c.ifc");
     symlink(&compound, &to_compound).expect("link");
-    assert!(matches!(session.save(&to_compound), Err(CoreError::Invalid(_))));
+    assert!(matches!(
+        session.save(&to_compound),
+        Err(CoreError::Invalid(_))
+    ));
     assert_eq!(std::fs::read(&compound).expect("read"), CFB_MAGIC.to_vec());
 
     let ok = dir.join("ok.ifc");

@@ -57,7 +57,10 @@ fn close3(a: V3, b: V3) -> bool {
 /// The corners a segment's two rings must have, by the contract's formula.
 fn segment_corners(a: V3, b: V3, f: V3, profile: &[[f64; 2]]) -> Vec<V3> {
     let z = norm(sub(b, a));
-    let x = norm(sub(f, [z[0] * dot(f, z), z[1] * dot(f, z), z[2] * dot(f, z)]));
+    let x = norm(sub(
+        f,
+        [z[0] * dot(f, z), z[1] * dot(f, z), z[2] * dot(f, z)],
+    ));
     let y = cross(z, x);
     let mut out = Vec::new();
     for c in [a, b] {
@@ -186,7 +189,11 @@ fn straight_segment_puts_the_profile_x_axis_on_the_fixed_reference() {
         &mesh,
         &segment_corners([0.0; 3], [3.0, 0.0, 0.0], UP, &rect(0.1, 0.2)),
     );
-    assert!(close(mesh.signed_volume(), 0.1 * 0.2 * 3.0), "{}", mesh.signed_volume());
+    assert!(
+        close(mesh.signed_volume(), 0.1 * 0.2 * 3.0),
+        "{}",
+        mesh.signed_volume()
+    );
     assert_eq!(mesh.triangles.len(), 12);
     assert_closed(&mesh);
 }
@@ -219,7 +226,11 @@ fn two_segment_polyline_gives_two_closed_prisms() {
     expected.extend(segment_corners(p[1], p[2], UP, &rect(0.2, 0.2)));
     assert_vertex_set(&mesh, &expected);
     assert_eq!(mesh.triangles.len(), 24);
-    assert!(close(mesh.signed_volume(), 0.04 * 5.0), "{}", mesh.signed_volume());
+    assert!(
+        close(mesh.signed_volume(), 0.04 * 5.0),
+        "{}",
+        mesh.signed_volume()
+    );
 }
 
 #[test]
@@ -233,11 +244,21 @@ fn fixed_reference_along_the_segment_uses_any_perpendicular() {
     );
     let mesh = mesh_of(&body, &opts()).expect("swept");
     for p in &mesh.positions {
-        assert!(close(p[0] * p[0] + p[1] * p[1], 0.01), "vertex {p:?} off the circle");
-        assert!(close(p[2], 0.0) || close(p[2], 2.0), "vertex {p:?} off the caps");
+        assert!(
+            close(p[0] * p[0] + p[1] * p[1], 0.01),
+            "vertex {p:?} off the circle"
+        );
+        assert!(
+            close(p[2], 0.0) || close(p[2], 2.0),
+            "vertex {p:?} off the caps"
+        );
     }
     let area = 8.0 * 0.01 * (std::f64::consts::PI / 8.0).sin();
-    assert!(close(mesh.signed_volume(), area * 2.0), "{}", mesh.signed_volume());
+    assert!(
+        close(mesh.signed_volume(), area * 2.0),
+        "{}",
+        mesh.signed_volume()
+    );
     assert_closed(&mesh);
 }
 
@@ -328,7 +349,11 @@ fn whole_circle_directrix_is_closed() {
     let mesh = mesh_of(&body, &options).expect("swept");
     assert_eq!(mesh.triangles.len(), 8 * 12);
     let chord = 2.0 * (std::f64::consts::PI / 8.0).sin();
-    assert!(close(mesh.signed_volume(), 0.01 * 8.0 * chord), "{}", mesh.signed_volume());
+    assert!(
+        close(mesh.signed_volume(), 0.01 * 8.0 * chord),
+        "{}",
+        mesh.signed_volume()
+    );
 }
 
 #[test]

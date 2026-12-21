@@ -2,9 +2,9 @@
 //! primitives. Each item is meshed in its own representation space, in metres.
 
 use crate::curve::curve_points;
-use crate::place::{axis2, operator3d, optional_axis2};
+use crate::place::{axis2, frame, operator3d, optional_axis2};
 use crate::profile::{ellipse, profile};
-use crate::tri::{degenerate_triangle, loop_triangles};
+use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
 use crate::util::{
     append_mesh, coords, ent, invalid, is_absent, list, nonneg_length, seg_count, target, State,
 };
@@ -53,6 +53,7 @@ fn item_body(
         "IFCBLOCK" => block(file, id, e, opts),
         "IFCRIGHTCIRCULARCYLINDER" => cylinder(file, id, e, opts),
         "IFCSWEPTDISKSOLID" => swept_disk(file, id, e, opts, st),
+        "IFCFIXEDREFERENCESWEPTAREASOLID" => fixed_reference_swept(file, id, e, opts, st),
         _ => Err(GeomError::Unsupported(e.type_name.clone(), id)),
     }
 }
@@ -506,6 +507,60 @@ fn swept_disk(
         let mut piece = prism(&ring_at(a), &ring_at(b), &caps);
         orient_outward(&mut piece);
         append_mesh(&mut mesh, id, &piece)?;
+    }
+    Ok(mesh)
+}
+
+/// IfcFixedReferenceSweptAreaSolid (v0.4.1): the profile is swept along each segment of the
+/// directrix. The profile's x axis lies along the projection of the FixedReference onto the
+/// plane normal to the segment (any perpendicular direction if that projection is zero).
+/// StartParam and EndParam are ignored; a whole circle or ellipse directrix is closed. Each
+/// segment gives one closed prism (joints may overlap); the result is transformed by Position.
+fn fixed_reference_swept(
+    file: &StepFile,
+    id: EntityId,
+    e: &Entity,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Mesh, GeomError> {
+    let swept = target(file, id, e.arg(0), "SweptArea")?;
+    let outline = profile(file, swept.id, opts, st)?;
+    let position = optional_axis2(file, id, e.arg(1), opts)?;
+    let directrix = target(file, id, e.arg(2), "Directrix")?;
+    let fixed = coords(file, id, e.arg(5), 1.0, "FixedReference")?;
+    let mut pts = curve_points(file, directrix.id, opts, st)?;
+    if directrix.is("IFCCIRCLE") || directrix.is("IFCELLIPSE") {
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+        }
+    }
+    let mut mesh = Mesh::new();
+    if outline.len() < 3 {
+        return Ok(mesh);
+    }
+    let caps = triangulate_polygon(&outline);
+    if caps.is_empty() {
+        return Ok(mesh);
+    }
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let d = sub(b, a);
+        if length(d) <= 1e-12 {
+            continue;
+        }
+        let (x, y, _) = frame(id, Some(d), Some(fixed))?;
+        let ring_at = |c: Vec3| -> Vec<Vec3> {
+            outline
+                .iter()
+                .map(|p| add(c, add(scale(x, p[0]), scale(y, p[1]))))
+                .collect()
+        };
+        let mut piece = prism(&ring_at(a), &ring_at(b), &caps);
+        orient_outward(&mut piece);
+        append_mesh(&mut mesh, id, &piece)?;
+    }
+    if let Some(m) = position {
+        mesh.transform(&m);
     }
     Ok(mesh)
 }

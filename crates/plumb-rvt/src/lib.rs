@@ -35,7 +35,8 @@ pub struct RevitSource {
     pub build: Option<String>,
     /// `READER`.
     pub reader: String,
-    /// rvt-rs could not read every stream whole.
+    /// The import is incomplete: rvt-rs could not read every stream whole, or the file's
+    /// BasicFileInfo could not be read (v0.4.1), in which case `version` and `build` are `None`.
     pub partial: bool,
     /// What rvt-rs reported while reading, in its order.
     pub notes: Vec<String>,
@@ -61,13 +62,14 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
         return Err(RvtError::NotRevit);
     }
     let mut file = rvt::RevitFile::open_bytes(bytes).map_err(read_error)?;
-    let (version, build) = match file.basic_file_info() {
-        Ok(info) => (Some(info.version).filter(|&v| v != 0), info.build),
-        Err(_) => (None, None),
+    // A file whose BasicFileInfo cannot be read is partial even if rvt-rs reports no gap.
+    let (version, build, basic_info_failed) = match file.basic_file_info() {
+        Ok(info) => (Some(info.version).filter(|&v| v != 0), info.build, false),
+        Err(_) => (None, None, true),
     };
     let run =
         rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default()).map_err(read_error)?;
-    let partial = run.diagnostics.is_partial();
+    let partial = run.diagnostics.is_partial() || basic_info_failed;
     let notes: Vec<String> = run.notes.iter().map(ToString::to_string).collect();
     // The Revit file is no longer needed; drop it before the STEP text is written.
     drop(file);

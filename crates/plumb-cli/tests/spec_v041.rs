@@ -136,5 +136,7 @@ fn render_and_gen_still_write_ordinary_paths() {
     let ifc = dir.path().join("gen.ifc");
     let out = plumb(["gen", "-o", &arg(&ifc)]);
     assert_eq!(status_of(&out), 0, "{}", stderr_of(&out));
-    assert!(std::fs::read(&ifc).expect("ifc").starts_with(b"ISO-10303-21"));
+    assert!(std::fs::read(&ifc)
+        .expect("ifc")
+        .starts_with(b"ISO-10303-21"));
 }
