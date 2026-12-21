@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use plumb_gen::{generate, GenOptions, GenSummary};
 use serde_json::{json, Value};
 
-const VERSION_LINE: &str = "plumb 0.1.0";
+const VERSION_LINE: &str = concat!("plumb ", env!("CARGO_PKG_VERSION"));
 
 const INIT_2025_06: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"spec","version":"0"}}}"#;
 
@@ -1296,7 +1296,10 @@ fn mcp_initialize_reports_server_info_and_echoes_version() {
         Some(false)
     );
     assert_eq!(res["serverInfo"]["name"].as_str(), Some("plumb"));
-    assert_eq!(res["serverInfo"]["version"].as_str(), Some("0.1.0"));
+    assert_eq!(
+        res["serverInfo"]["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert!(res["instructions"].as_str().is_some_and(|s| !s.is_empty()));
 }
 

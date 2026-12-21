@@ -1322,7 +1322,7 @@ fn mcp_server_identity_and_tool_list() {
     let (s, _) = model(&opts(1, true));
     let t = PlumbTools::new(s);
     assert_eq!(t.server_name(), "plumb");
-    assert_eq!(t.server_version(), "0.1.0");
+    assert_eq!(t.server_version(), env!("CARGO_PKG_VERSION"));
     assert!(t.instructions().is_some_and(|i| !i.trim().is_empty()));
     let defs = t.tools();
     let mut names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();

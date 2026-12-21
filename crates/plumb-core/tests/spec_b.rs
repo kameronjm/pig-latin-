@@ -1171,7 +1171,7 @@ fn mcp_tool_list_has_four_tools_with_described_schemas() {
 fn mcp_server_identity() {
     let t = PlumbTools::new(open_model(&base()).0);
     assert_eq!(t.server_name(), "plumb");
-    assert_eq!(t.server_version(), "0.1.0");
+    assert_eq!(t.server_version(), env!("CARGO_PKG_VERSION"));
     assert!(t.instructions().is_some_and(|s| !s.trim().is_empty()));
 }
 

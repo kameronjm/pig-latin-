@@ -423,7 +423,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plumb-clash"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-math",
  "rayon",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-cli"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-core"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-edit"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-ifc",
  "plumb-step",
@@ -487,14 +487,14 @@ dependencies = [
 
 [[package]]
 name = "plumb-gen"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-ifc",
 ]
 
 [[package]]
 name = "plumb-geom"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-math",
  "plumb-step",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-ifc"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-step",
  "rustc-hash",
@@ -515,14 +515,14 @@ dependencies = [
 
 [[package]]
 name = "plumb-math"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "plumb-mcp"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-render"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "plumb-math",
  "png",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-rvt"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "rvt",
  "serde",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "plumb-step"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "memchr",
  "rayon",

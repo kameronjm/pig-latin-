@@ -55,7 +55,7 @@ fn mcp_initialize_reports_the_plumb_server() {
     let result = &responses[0]["result"];
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(result["serverInfo"]["name"], "plumb");
-    assert_eq!(result["serverInfo"]["version"], "0.1.0");
+    assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(result["protocolVersion"].is_string());
     assert!(result["capabilities"]["tools"].is_object());
 }

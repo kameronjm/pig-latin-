@@ -307,7 +307,10 @@ fn b64_decode(s: &str) -> Vec<u8> {
 fn version_flag_prints_plumb_version() {
     let out = run(args!["--version"]);
     assert_ok(&out);
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "plumb 0.1.0");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        concat!("plumb ", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 // ---------------------------------------------------------------- info
@@ -1103,7 +1106,7 @@ fn mcp_initialize_negotiates_version_and_lists_four_tools() {
     assert_eq!(init["result"]["serverInfo"]["name"].as_str(), Some("plumb"));
     assert_eq!(
         init["result"]["serverInfo"]["version"].as_str(),
-        Some("0.1.0")
+        Some(env!("CARGO_PKG_VERSION"))
     );
 
     let list = &responses[1];

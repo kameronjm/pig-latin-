@@ -9,7 +9,10 @@ use plumb_gen::GenOptions;
 fn version_prints_name_and_version() {
     let out = plumb(["--version"]);
     assert_eq!(status_of(&out), 0);
-    assert_eq!(stdout_of(&out), "plumb 0.1.0\n");
+    assert_eq!(
+        stdout_of(&out),
+        concat!("plumb ", env!("CARGO_PKG_VERSION"), "\n")
+    );
     assert!(stderr_of(&out).is_empty());
 }
 

@@ -65,7 +65,7 @@ fn png_of(result: &ToolResult) -> Vec<u8> {
 fn handler_identity_and_instructions() {
     let (tools, _) = tools();
     assert_eq!(tools.server_name(), "plumb");
-    assert_eq!(tools.server_version(), "0.1.0");
+    assert_eq!(tools.server_version(), env!("CARGO_PKG_VERSION"));
     let instructions = tools.instructions().expect("instructions");
     assert!(instructions.contains("one open IFC"));
 }

@@ -15,7 +15,7 @@ const DEFAULT_CLASH_LIMIT: usize = 100;
 /// Name reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
 pub(crate) const SERVER_NAME: &str = "plumb";
 /// Version reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
-pub(crate) const SERVER_VERSION: &str = "0.1.0";
+pub(crate) const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Instructions returned from `initialize`.
 pub(crate) const INSTRUCTIONS: &str =
     "This server holds one open IFC building model, read from a Revit \

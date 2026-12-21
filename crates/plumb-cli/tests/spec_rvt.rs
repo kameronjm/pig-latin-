@@ -214,5 +214,8 @@ fn search_render_and_clash_accept_a_revit_file() {
 #[test]
 fn version_is_unchanged() {
     let out = plumb(["--version"]);
-    assert_eq!(stdout_of(&out).trim_end(), "plumb 0.1.0");
+    assert_eq!(
+        stdout_of(&out).trim_end(),
+        concat!("plumb ", env!("CARGO_PKG_VERSION"))
+    );
 }
