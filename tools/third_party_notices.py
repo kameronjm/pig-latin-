@@ -11,16 +11,19 @@ Run from the repository root (the directory holding the workspace Cargo.toml):
   --summary FILE   Optional path for a machine-readable summary (JSON).
 
 What is included
-  * Packages reachable from the plumb-cli package through *normal* dependency
-    edges only (dev-only and build-only edges are not walked). Every target
-    and platform is taken, so target-specific (e.g. Windows-only) normal
-    dependencies are included.
+  * The crates that `cargo tree -p plumb-cli -e normal --target all --prefix none
+    --locked` lists: the normal dependencies that the binary is built from, with
+    every target and platform taken, so target-specific (e.g. Windows-only)
+    dependencies are included. Crates that only sit in Cargo.lock (such as a
+    crate that no normal dependency of plumb-cli reaches) are not listed.
+    Dev-only and build-only edges are not walked.
   * Workspace crates (the plumb-* path packages) are skipped.
 
 Exit status
   0  success
   1  a crate has no licence field and no licence file in its package
-     (the crate name is printed to stderr), or the input is malformed.
+     (the crate name is printed to stderr), cargo tree or cargo metadata fails,
+     or the input is malformed.
 
 Output is deterministic: crates, licence texts and NOTICE files are sorted,
 and no timestamps are written.
@@ -83,10 +86,32 @@ def load_metadata(path):
         die("metadata is not valid JSON: %s" % exc)
 
 
-def normal_closure(meta):
-    """Return the set of package ids reachable from ROOT_PACKAGE via normal edges."""
+def load_tree():
+    """Return the text of `cargo tree` for the normal dependencies of ROOT_PACKAGE."""
+    command = ["cargo", "tree", "-p", ROOT_PACKAGE, "-e", "normal", "--target", "all",
+               "--prefix", "none", "--locked"]
+    try:
+        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    except OSError as exc:
+        die("cannot run cargo: %s" % exc)
+    if proc.returncode != 0:
+        die("cargo tree failed (exit %d): %s" % (
+            proc.returncode, proc.stderr.decode("utf-8", "replace").strip()))
+    return proc.stdout.decode("utf-8", "replace")
+
+
+# One line of `cargo tree --prefix none`: "name vVERSION", then any number of
+# parenthesised marks: "(*)" (seen before), "(proc-macro)", or a source path.
+TREE_LINE_RE = re.compile(r"^(\S+) v(\S+)(?: \([^()]*\))*$")
+
+
+def normal_closure(meta, tree):
+    """Return the third-party package ids that `cargo tree` lists, and the packages by id.
+
+    The ids are matched to cargo metadata by name and version. Workspace
+    crates (the plumb-* path packages) are left out.
+    """
     packages = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     workspace = set(meta["workspace_members"])
 
     roots = [p["id"] for p in meta["packages"]
@@ -95,20 +120,29 @@ def normal_closure(meta):
         die("expected exactly one workspace package named %s, found %d"
             % (ROOT_PACKAGE, len(roots)))
 
-    seen = set()
-    stack = [roots[0]]
-    while stack:
-        pid = stack.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        for dep in nodes[pid].get("deps", []):
-            kinds = dep.get("dep_kinds") or []
-            # A kind of null is a normal dependency; "dev" and "build" are not.
-            if any(k.get("kind") is None for k in kinds):
-                stack.append(dep["pkg"])
+    by_name = defaultdict(list)
+    for pid, p in packages.items():
+        by_name[(p["name"], p["version"])].append(pid)
 
-    third = {pid for pid in seen if pid not in workspace}
+    third = set()
+    for lineno, line in enumerate(tree.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = TREE_LINE_RE.match(line)
+        if match is None:
+            die("cargo tree line %d is not 'name vVERSION': %r" % (lineno, line))
+        name, version = match.group(1), match.group(2)
+        candidates = by_name.get((name, version), [])
+        if not candidates:
+            die("cargo tree lists %s %s, which cargo metadata does not" % (name, version))
+        if all(pid in workspace for pid in candidates):
+            continue
+        third_ids = [pid for pid in candidates if pid not in workspace]
+        if len(third_ids) != 1:
+            die("%s %s matches %d packages in cargo metadata" % (name, version, len(third_ids)))
+        third.add(third_ids[0])
+    if not third:
+        die("cargo tree lists no third-party crate")
     return sorted(third, key=lambda i: (packages[i]["name"], packages[i]["version"], i)), packages
 
 
@@ -244,7 +278,7 @@ def main():
 
     meta = load_metadata(args.metadata)
     try:
-        closure, packages = normal_closure(meta)
+        closure, packages = normal_closure(meta, load_tree())
     except (KeyError, TypeError) as exc:
         die("metadata is missing an expected field: %s" % exc)
 

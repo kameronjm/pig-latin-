@@ -110,8 +110,11 @@ def measure(command):
         process = subprocess.Popen(command, stdout=out)
         _, status, usage = os.wait4(process.pid, 0)
         wall = time.perf_counter() - start
-        if status != 0:
-            raise SystemExit(f"{command[:4]} failed with status {status}")
+        code = os.waitstatus_to_exitcode(status)
+        if code < 0:
+            raise SystemExit(f"{command[:4]} was killed by signal {-code}")
+        if code != 0:
+            raise SystemExit(f"{command[:4]} failed with exit status {code}")
         out.seek(0)
         return wall, usage.ru_maxrss / 1024, out.read().decode("utf-8")
 

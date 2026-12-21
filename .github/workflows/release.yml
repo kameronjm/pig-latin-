@@ -22,8 +22,49 @@ defaults:
     shell: bash
 
 jobs:
+  check-tag:
+    name: Check the tag and the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with the workspace version
+        run: |
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "$TAG" != "v$version" ]; then
+            echo "error: the tag $TAG does not match the workspace version $version in Cargo.toml; push the tag v$version" >&2
+            exit 1
+          fi
+          echo "The tag $TAG matches the workspace version $version."
+
+      - name: Refuse a tag whose release is already published
+        run: |
+          if state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>"$RUNNER_TEMP/gh-error.txt")"; then
+            if [ "$state" = "false" ]; then
+              echo "error: the release $TAG is already published, so nothing is built or changed. A published release is never replaced; publish a fix under a new version." >&2
+              exit 1
+            fi
+          elif ! grep -qi 'not found' "$RUNNER_TEMP/gh-error.txt"; then
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: build ${{ matrix.target }}
+    needs: [check-tag, ci]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -135,10 +176,17 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create or update the draft release
+      - name: Create the draft release, or add to an existing draft
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>"$RUNNER_TEMP/gh-error.txt")"; then
+            if [ "$state" != "true" ]; then
+              echo "error: the release $TAG is already published, so no file is uploaded. A published release is never replaced; publish a fix under a new version." >&2
+              exit 1
+            fi
             gh release upload "$TAG" dist/* --clobber
-          else
+          elif grep -qi 'not found' "$RUNNER_TEMP/gh-error.txt"; then
             gh release create "$TAG" dist/* --draft --verify-tag --title "plumb $TAG" --generate-notes
+          else
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            exit 1
           fi
