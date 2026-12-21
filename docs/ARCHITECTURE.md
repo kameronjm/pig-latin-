@@ -129,6 +129,8 @@ impl Mesh {
 
 Orientation convention used across plumb: a closed mesh is **outward-oriented** when every triangle is counter-clockwise seen from outside, which makes `signed_volume() > 0`.
 
+Wherever plumb-geom decides which way a closed mesh faces in order to make it outward-oriented, it takes the signed volume about one of that mesh's own vertices `p`, the sum of `dot(a - p, cross(b - p, c - p)) / 6` over its triangles, not about the origin (v0.4.1). For a closed mesh the two are equal in exact arithmetic, but the origin-based sum cancels badly far from the origin, so a small mesh far from the origin could be turned inside-out; the decision about a vertex of the mesh does not depend on where the mesh lies.
+
 ---
 
 ## plumb-step: STEP Part 21 (ISO 10303-21) parser and writer

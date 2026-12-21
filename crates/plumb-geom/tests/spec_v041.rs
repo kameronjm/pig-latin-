@@ -1,4 +1,5 @@
-//! Acceptance suite for contract v0.4.1 in plumb-geom: IFCFIXEDREFERENCESWEPTAREASOLID
+//! Acceptance suite for contract v0.4.1 in plumb-geom: IFCFIXEDREFERENCESWEPTAREASOLID, and
+//! outward orientation decided the same way however far a mesh lies from the origin
 //! (independent of the implementation).
 //!
 //! Expected values are derived by hand from docs/ARCHITECTURE.md, "Representation items": for
@@ -442,4 +443,146 @@ fn product_mesh_of_a_member() {
         .expect("meshed")
         .expect("has geometry");
     assert_bounds(&mesh, [5.0, -0.1, -0.05], [8.0, 0.1, 0.05]);
+}
+
+// Outward orientation far from the origin (v0.4.1): the orientation decision is taken about a
+// vertex of the mesh itself, so it holds wherever the mesh lies. A piece left inside-out
+// changes the signed volume of the whole closed mesh by twice its own volume, so comparing
+// that volume (taken about the mesh's first vertex, which stays accurate far out) with the
+// expected total catches any inverted piece.
+
+/// Offsets in general directions, up to tens of thousands of kilometres; the last is a
+/// projected easting and northing in metres.
+const FAR: [V3; 4] = [
+    [1.0e6, 1.0e6, 1.0e6],
+    [1_234_567.891, -2_345_678.9, 345_678.12],
+    [-3.3e7, 2.1e7, 9.9e6],
+    [452_000.25, 5_412_000.75, 12.5],
+];
+
+fn add3(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn dist(a: V3, b: V3) -> f64 {
+    let d = sub(b, a);
+    dot(d, d).sqrt()
+}
+
+/// Signed volume about the mesh's first vertex. For a closed mesh it equals
+/// `signed_volume()` in exact arithmetic, without the cancellation of the origin-based sum.
+fn local_volume(mesh: &Mesh) -> f64 {
+    let p = mesh.positions[0];
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let a = sub(mesh.positions[t[0] as usize], p);
+            let b = sub(mesh.positions[t[1] as usize], p);
+            let c = sub(mesh.positions[t[2] as usize], p);
+            dot(a, cross(b, c))
+        })
+        .sum::<f64>()
+        / 6.0
+}
+
+fn assert_outward_volume(mesh: &Mesh, expected: f64, what: &str) {
+    assert!(!mesh.positions.is_empty(), "{what}: empty mesh");
+    assert_closed(mesh);
+    let v = local_volume(mesh);
+    assert!(
+        (v - expected).abs() <= 1e-6 * expected,
+        "{what}: volume about a vertex {v}, expected {expected} (a piece is inside-out)"
+    );
+}
+
+/// A bent three-point directrix starting at `o`.
+fn far_directrix(o: V3) -> [V3; 3] {
+    [o, add3(o, [0.3, 0.5, 0.8]), add3(o, [1.0, 0.2, 1.1])]
+}
+
+/// Area of the `circle_segments`-gon (16 by default) inscribed in a circle of radius `r`.
+fn polygon16_area(r: f64) -> f64 {
+    8.0 * r * r * (std::f64::consts::PI / 8.0).sin()
+}
+
+/// IFCCARTESIANPOINT #40 at `o`, a tilted IFCAXIS2PLACEMENT3D #43 there, and #44 = +z.
+fn far_placement(o: V3) -> String {
+    format!(
+        "#40=IFCCARTESIANPOINT(({:?},{:?},{:?}));\n#41=IFCDIRECTION((0.3,-0.2,0.93));\n\
+#42=IFCDIRECTION((1.,0.5,0.));\n#43=IFCAXIS2PLACEMENT3D(#40,#41,#42);\n\
+#44=IFCDIRECTION((0.,0.,1.));",
+        o[0], o[1], o[2]
+    )
+}
+
+#[test]
+fn far_from_the_origin_every_fixed_reference_prism_is_outward() {
+    for o in FAR {
+        let p = far_directrix(o);
+        let body = solid(&polyline(&p), 0.2, 0.1, "$", 29, [0.2, -0.7, 0.1], "$,$");
+        let mesh = mesh_of(&body, &opts()).expect("swept");
+        assert_eq!(mesh.triangles.len(), 24, "offset {o:?}");
+        let expected = 0.2 * 0.1 * (dist(p[0], p[1]) + dist(p[1], p[2]));
+        assert_outward_volume(&mesh, expected, &format!("fixed reference at {o:?}"));
+    }
+}
+
+#[test]
+fn far_from_the_origin_a_positioned_fixed_reference_sweep_is_outward() {
+    for o in FAR {
+        let p = far_directrix([0.0; 3]);
+        let body = format!(
+            "{}\n{}",
+            far_placement(o),
+            solid(&polyline(&p), 0.2, 0.1, "#43", 29, [0.2, -0.7, 0.1], "$,$")
+        );
+        let mesh = mesh_of(&body, &opts()).expect("swept");
+        let expected = 0.2 * 0.1 * (dist(p[0], p[1]) + dist(p[1], p[2]));
+        assert_outward_volume(&mesh, expected, &format!("Position at {o:?}"));
+    }
+}
+
+#[test]
+fn far_from_the_origin_every_swept_disk_prism_is_outward() {
+    for o in FAR {
+        let p = far_directrix(o);
+        let body = format!("{}\n#18=IFCSWEPTDISKSOLID(#29,0.05,$,$,$);", polyline(&p));
+        let mesh = mesh_of(&body, &opts()).expect("swept disk");
+        let expected = polygon16_area(0.05) * (dist(p[0], p[1]) + dist(p[1], p[2]));
+        assert_outward_volume(&mesh, expected, &format!("swept disk at {o:?}"));
+    }
+}
+
+#[test]
+fn far_from_the_origin_extrusions_are_outward_for_either_profile_winding() {
+    for o in FAR {
+        // #13: the centred 0.2 x 0.1 rectangle; #50: the same area, wound clockwise.
+        let common = format!(
+            "#10=IFCCARTESIANPOINT((0.,0.));\n#11=IFCDIRECTION((1.,0.));\n\
+#12=IFCAXIS2PLACEMENT2D(#10,#11);\n#13=IFCRECTANGLEPROFILEDEF(.AREA.,$,#12,0.2,0.1);\n\
+#51=IFCCARTESIANPOINT((0.,0.));\n#52=IFCCARTESIANPOINT((0.,0.1));\n\
+#53=IFCCARTESIANPOINT((0.2,0.1));\n#54=IFCCARTESIANPOINT((0.2,0.));\n\
+#55=IFCPOLYLINE((#51,#52,#53,#54,#51));\n\
+#50=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#55);\n{}",
+            far_placement(o)
+        );
+        for profile in ["#13", "#50"] {
+            let body = format!("{common}\n#18=IFCEXTRUDEDAREASOLID({profile},#43,#44,0.5);");
+            let mesh = mesh_of(&body, &opts()).expect("extruded");
+            assert_outward_volume(&mesh, 0.01, &format!("extrusion of {profile} at {o:?}"));
+        }
+    }
+}
+
+#[test]
+fn far_from_the_origin_cylinders_are_outward() {
+    for o in FAR {
+        let body = format!(
+            "{}\n#18=IFCRIGHTCIRCULARCYLINDER(#43,0.3,0.05);",
+            far_placement(o)
+        );
+        let mesh = mesh_of(&body, &opts()).expect("cylinder");
+        let expected = polygon16_area(0.05) * 0.3;
+        assert_outward_volume(&mesh, expected, &format!("cylinder at {o:?}"));
+    }
 }
