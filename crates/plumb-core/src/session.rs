@@ -10,7 +10,7 @@ use plumb_edit::Editor;
 use plumb_geom::{product_mesh, product_meshes, GeomOptions};
 use plumb_ifc::{ElementInfo, IfcIndex};
 use plumb_render::{RenderItem, RenderOptions};
-use plumb_step::{EntityId, StepFile};
+use plumb_step::{EntityId, StepFile, Value};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 
@@ -160,6 +160,26 @@ impl Session {
         self.index.by_global_id(text).map(|info| info.id)
     }
 
+    /// (v0.5.0) The message for a reference that does not resolve, as `render`, `query` and
+    /// `plumb show` give it. When the other form of the ElementId resolves, it is suggested:
+    /// `eid:<digits>` for `#<digits>` or `<digits>`, and `#<digits>` for `eid:<digits>`.
+    pub fn unresolved_message(&self, reference: &str) -> String {
+        let text = reference.trim();
+        let suggestion = if let Some(digits) = strip_eid_prefix(text) {
+            let other = format!("#{digits}");
+            (is_digits(digits) && self.resolve(&other).is_some()).then_some(other)
+        } else {
+            let digits = text.strip_prefix('#').unwrap_or(text);
+            let other = format!("eid:{digits}");
+            (is_digits(digits) && self.resolve(&other).is_some()).then_some(other)
+        };
+        let mut message = format!("element reference '{reference}' does not resolve");
+        if let Some(other) = suggestion {
+            message.push_str(&format!("; did you mean '{other}'?"));
+        }
+        message
+    }
+
     /// The row of an element or spatial entry; `None` if the id is neither.
     pub fn row(&self, id: EntityId) -> Option<ElementRow> {
         self.index
@@ -189,7 +209,7 @@ impl Session {
         let shown = query.limit.map_or(count, |limit| limit.min(count));
         // (v0.5.0) Why nothing matched; only computed then.
         let hints = if count == 0 {
-            hints::query_hints(&self.index, self.editor.file(), query)
+            hints::query_hints(&self.index, self.editor.file(), query, true)
         } else {
             Vec::new()
         };
@@ -271,12 +291,7 @@ impl Session {
             bounds,
             undo_depth: self.undo_depth(),
             redo_depth: self.redo_depth(),
-            hints: hints::summary_hints(
-                self.source.is_some(),
-                self.index.elements().len(),
-                self.index.storeys().len(),
-                self.index.box_shapes(),
-            ),
+            hints: hints::summary_hints(self.source.is_some(), &self.index, self.editor.file()),
         }
     }
 
@@ -323,7 +338,7 @@ impl Session {
         let mut members: Vec<EntityId> = set_a.iter().chain(set_b.iter()).copied().collect();
         members.sort_unstable();
         members.dedup();
-        let found = {
+        let mut found = {
             let engine =
                 ClashEngine::new(members.iter().filter_map(|&id| match self.meshes.get(&id) {
                     Some(Some(mesh)) => Some((id, mesh)),
@@ -339,6 +354,21 @@ impl Session {
             };
             engine.run(&test)
         };
+        // (v0.5.0) Worst first: hard clashes by overlap, largest first, then clearance
+        // violations by distance, smallest first. Equal ones, to a micrometre, keep the engine's
+        // order (a, b).
+        found.sort_by(|x, y| {
+            use plumb_clash::ClashKind::{Clearance, Hard};
+            let micrometres = |metres: f64| (metres * 1e6).round();
+            match (x.kind, y.kind) {
+                (Hard, Hard) => micrometres(y.overlap).total_cmp(&micrometres(x.overlap)),
+                (Clearance, Clearance) => {
+                    micrometres(x.distance).total_cmp(&micrometres(y.distance))
+                }
+                (Hard, Clearance) => std::cmp::Ordering::Less,
+                (Clearance, Hard) => std::cmp::Ordering::Greater,
+            }
+        });
 
         // (v0.5.0) A clash with a box shape is a possible clash; the count covers every clash.
         let is_box_clash = |clash: &plumb_clash::Clash| {
@@ -356,6 +386,7 @@ impl Session {
                     b: self.row(clash.b)?,
                     kind: clash.kind,
                     distance: clash.distance,
+                    overlap: (clash.kind == plumb_clash::ClashKind::Hard).then_some(clash.overlap),
                     point: clash.point,
                     box_shape: is_box_clash(clash),
                 })
@@ -447,29 +478,25 @@ impl Session {
         let height = spec.height.unwrap_or(DEFAULT_HEIGHT);
         check_side("width", width)?;
         check_side("height", height)?;
-        let highlight = self.resolve_all(&spec.highlight)?;
-        let focus_ids = self.resolve_all(&spec.focus)?;
-        let dim_others = spec.dim_others.unwrap_or(!highlight.is_empty());
+        let highlight_refs = self.resolve_all(&spec.highlight)?;
+        let focus_refs = self.resolve_all(&spec.focus)?;
+        let dim_others = spec.dim_others.unwrap_or(!highlight_refs.is_empty());
+        let highlight_set: FxHashSet<EntityId> =
+            self.stand_in(&highlight_refs).into_iter().collect();
 
-        let element_ids: Vec<EntityId> = self.index.elements().iter().map(|info| info.id).collect();
-        self.ensure_meshes(&element_ids);
-
-        let focus = if focus_ids.is_empty() {
+        let focus = if focus_refs.is_empty() {
             None
         } else {
-            self.ensure_meshes(&focus_ids);
-            let region = union_aabb(
-                focus_ids
-                    .iter()
-                    .filter_map(|id| self.meshes.get(id)?.as_ref()),
-            )
-            .ok_or_else(|| {
-                CoreError::Invalid("none of the focus elements has geometry".to_string())
-            })?;
+            let parts = self.stand_in(&focus_refs);
+            let region = union_aabb(parts.iter().filter_map(|id| self.meshes.get(id)?.as_ref()))
+                .ok_or_else(|| {
+                    CoreError::Invalid("none of the focus elements has geometry".to_string())
+                })?;
             Some(region.inflate(FOCUS_MARGIN))
         };
 
-        let highlight_set: FxHashSet<EntityId> = highlight.into_iter().collect();
+        let element_ids: Vec<EntityId> = self.index.elements().iter().map(|info| info.id).collect();
+        self.ensure_meshes(&element_ids);
         let mut items = Vec::new();
         let mut highlighted = 0usize;
         for info in self.index.elements() {
@@ -534,20 +561,51 @@ impl Session {
         }
     }
 
-    /// The members of a clash set: matches of `query` that are elements and have a mesh.
+    /// The members of a clash set: the matches of `query`, each standing for itself or its parts
+    /// (see `stand_in`).
     fn clash_set(&mut self, query: &Query) -> Vec<EntityId> {
-        let candidates: Vec<EntityId> = self
+        let matches: Vec<EntityId> = self
             .index
             .search(self.editor.file(), query)
             .into_iter()
             .map(|info| info.id)
-            .filter(|&id| self.is_element(id))
             .collect();
-        self.ensure_meshes(&candidates);
-        candidates
-            .into_iter()
-            .filter(|id| matches!(self.meshes.get(id), Some(Some(_))))
-            .collect()
+        self.stand_in(&matches)
+    }
+
+    /// (v0.5.0, see "Parts") The entries that stand for `ids` in a clash or a picture, sorted and
+    /// without repeats. An element with a mesh stands for itself. An element without one stands
+    /// for the parts it aggregates that are elements, and a part without a mesh for its own parts,
+    /// to any depth; a loop ends the walk. Entries that are not elements stand for nothing.
+    fn stand_in(&mut self, ids: &[EntityId]) -> Vec<EntityId> {
+        let mut seen: FxHashSet<EntityId> = FxHashSet::default();
+        let mut level: Vec<EntityId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.is_element(id) && seen.insert(id))
+            .collect();
+        // Built only when an element without a mesh needs its parts.
+        let mut parts: Option<FxHashMap<EntityId, Vec<EntityId>>> = None;
+        let mut out = Vec::new();
+        while !level.is_empty() {
+            self.ensure_meshes(&level);
+            let mut next = Vec::new();
+            for id in level {
+                if matches!(self.meshes.get(&id), Some(Some(_))) {
+                    out.push(id);
+                    continue;
+                }
+                let children = parts.get_or_insert_with(|| aggregate_children(self.editor.file()));
+                for child in children.get(&id).into_iter().flatten() {
+                    if self.is_element(*child) && seen.insert(*child) {
+                        next.push(*child);
+                    }
+                }
+            }
+            level = next;
+        }
+        out.sort_unstable();
+        out
     }
 
     /// Resolves every reference, failing on the first one that does not resolve.
@@ -555,9 +613,8 @@ impl Session {
         references
             .iter()
             .map(|reference| {
-                self.resolve(reference).ok_or_else(|| {
-                    CoreError::Invalid(format!("element reference '{reference}' does not resolve"))
-                })
+                self.resolve(reference)
+                    .ok_or_else(|| CoreError::Invalid(self.unresolved_message(reference)))
             })
             .collect()
     }
@@ -567,6 +624,25 @@ impl Session {
 /// `truncated`, which is the rule of `search_page` (`count > elements.len()`).
 fn is_truncated(limit: Option<usize>, total: usize) -> bool {
     matches!(limit, Some(limit) if limit < total)
+}
+
+/// True for one or more ASCII digits and nothing else.
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// (v0.5.0) The children of every IfcRelAggregates of `file`, by parent, in file order.
+fn aggregate_children(file: &StepFile) -> FxHashMap<EntityId, Vec<EntityId>> {
+    let mut out: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
+    for rel in file.iter().filter(|e| e.is("IFCRELAGGREGATES")) {
+        let (Some(parent), Some(Value::List(children))) = (rel.ref_at(4), rel.arg(5)) else {
+            continue;
+        };
+        out.entry(parent)
+            .or_default()
+            .extend(children.iter().filter_map(Value::as_ref_id));
+    }
+    out
 }
 
 /// The text after an ASCII case-insensitive `eid:` prefix, if `text` has one.

@@ -814,15 +814,23 @@ fn clash_limit_truncates_rows_but_not_total() {
 
 #[test]
 fn clash_single_set_is_ordered_and_unique() {
-    // With no set_b every unordered pair of distinct elements is tested once: a < b, sorted.
+    // With no set_b every unordered pair of distinct elements is tested once: a < b. Worst first
+    // (v0.5.0): by overlap to a micrometre, then by a and b.
     let (mut s, gen) = model(&opts(2, true));
     let rep = s.clash(&ClashSpec::default());
     assert_eq!(rep.set_a, element_total(&gen));
     assert_eq!(rep.set_b, 0);
     assert!(rep.total > 0);
     assert_eq!(rep.total, rep.clashes.len());
-    let keys: Vec<(u64, u64)> = rep.clashes.iter().map(|c| (c.a.id, c.b.id)).collect();
-    assert!(keys.iter().all(|(a, b)| a < b));
+    assert!(rep.clashes.iter().all(|c| c.a.id < c.b.id));
+    let keys: Vec<(i64, u64, u64)> = rep
+        .clashes
+        .iter()
+        .map(|c| {
+            let overlap = c.overlap.expect("every clash is a hard one");
+            (-(overlap * 1e6).round() as i64, c.a.id, c.b.id)
+        })
+        .collect();
     assert!(
         keys.windows(2).all(|w| w[0] < w[1]),
         "sorted and no repeated pair"

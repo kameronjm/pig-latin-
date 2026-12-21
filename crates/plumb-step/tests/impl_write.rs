@@ -292,13 +292,14 @@ fn encode_string_round_trips_random_unicode() {
 }
 
 #[test]
-fn encode_string_uses_x2_groups_for_non_ascii() {
+fn encode_string_uses_x2_and_x4_groups_for_non_ascii() {
     assert_eq!(
         encode_string("Gr\u{f6}\u{df}e"),
         "'Gr\\X2\\00F600DF\\X0\\e'"
     );
     assert_eq!(encode_string("a\tb"), "'a\\X2\\0009\\X0\\b'");
-    assert_eq!(encode_string("\u{1F600}"), "'\\X2\\D83DDE00\\X0\\'");
+    // (v0.5.0) Above U+FFFF.
+    assert_eq!(encode_string("\u{1F600}"), "'\\X4\\0001F600\\X0\\'");
     assert_eq!(encode_string("a\\b'c"), "'a\\\\b''c'");
 }
 

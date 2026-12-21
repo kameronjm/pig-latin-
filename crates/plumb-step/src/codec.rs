@@ -28,37 +28,53 @@ pub(crate) fn format_real(x: f64) -> String {
     }
 }
 
-/// Encodes a string as a full STEP literal including the quotes.
+/// Encodes a string as a full STEP literal including the quotes. Characters up to U+FFFF go into
+/// `\X2\` groups and those above into `\X4\` groups (v0.5.0; until v0.4.3 they were surrogate
+/// pairs in `\X2\`).
 pub(crate) fn encode_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
-    let mut run: Vec<u16> = Vec::new();
+    // The pending run: its code points, and whether they are above U+FFFF.
+    let mut run: Vec<u32> = Vec::new();
+    let mut run_high = false;
     for ch in s.chars() {
         if (' '..='~').contains(&ch) {
-            flush_run(&mut out, &mut run);
+            flush_run(&mut out, &mut run, run_high);
             match ch {
                 '\'' => out.push_str("''"),
                 '\\' => out.push_str("\\\\"),
                 c => out.push(c),
             }
         } else {
-            let mut buf = [0u16; 2];
-            run.extend_from_slice(ch.encode_utf16(&mut buf));
+            let high = u32::from(ch) > 0xFFFF;
+            if high != run_high {
+                flush_run(&mut out, &mut run, run_high);
+                run_high = high;
+            }
+            run.push(u32::from(ch));
         }
     }
-    flush_run(&mut out, &mut run);
+    flush_run(&mut out, &mut run, run_high);
     out.push('\'');
     out
 }
 
-/// Writes a pending run of UTF-16 code units as a `\X2\...\X0\` group.
-fn flush_run(out: &mut String, run: &mut Vec<u16>) {
+/// Writes a pending run as a `\X2\...\X0\` group (code points up to U+FFFF) or, when `high`, as
+/// a `\X4\...\X0\` group (those above), as ISO 10303-21 asks (v0.5.0).
+fn flush_run(out: &mut String, run: &mut Vec<u32>, high: bool) {
     if run.is_empty() {
         return;
     }
-    out.push_str("\\X2\\");
-    for unit in run.drain(..) {
-        let _ = write!(out, "{unit:04X}");
+    if high {
+        out.push_str("\\X4\\");
+        for code in run.drain(..) {
+            let _ = write!(out, "{code:08X}");
+        }
+    } else {
+        out.push_str("\\X2\\");
+        for code in run.drain(..) {
+            let _ = write!(out, "{code:04X}");
+        }
     }
     out.push_str("\\X0\\");
 }
@@ -244,7 +260,11 @@ mod tests {
             "'Gr\\X2\\00F600DF\\X0\\e'"
         );
         assert_eq!(encode_string("\n"), "'\\X2\\000A\\X0\\'");
-        assert_eq!(encode_string("\u{1F600}"), "'\\X2\\D83DDE00\\X0\\'");
+        assert_eq!(encode_string("\u{1F600}"), "'\\X4\\0001F600\\X0\\'");
+        assert_eq!(
+            encode_string("\u{e9}\u{1F600}"),
+            "'\\X2\\00E9\\X0\\\\X4\\0001F600\\X0\\'"
+        );
     }
 
     #[test]

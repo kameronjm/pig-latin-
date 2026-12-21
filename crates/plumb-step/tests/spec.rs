@@ -909,8 +909,9 @@ fn encode_separate_runs_get_separate_groups() {
 }
 
 #[test]
-fn encode_supplementary_char_uses_surrogate_pair() {
-    assert_eq!(encode_string("\u{1F600}"), r"'\X2\D83DDE00\X0\'");
+fn encode_supplementary_char_uses_x4() {
+    // (v0.5.0) Until v0.4.3 it was a surrogate pair in \X2\.
+    assert_eq!(encode_string("\u{1F600}"), r"'\X4\0001F600\X0\'");
 }
 
 #[test]

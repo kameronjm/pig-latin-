@@ -108,7 +108,38 @@ pub fn product_mesh(
     opts: &GeomOptions,
 ) -> Result<Option<Mesh>, GeomError> {
     check_opts(opts)?;
-    product::product(file, product, opts, &mut State::new())
+    let mesh = product::product(file, product, opts, &mut State::new())?;
+    Ok(mesh.map(without_unused_positions))
+}
+
+/// Drops the positions that no triangle uses (v0.5.0), so that they do not widen the bounding box.
+fn without_unused_positions(mut mesh: Mesh) -> Mesh {
+    let mut used = vec![false; mesh.positions.len()];
+    for &i in mesh.triangles.iter().flatten() {
+        if let Some(flag) = used.get_mut(i as usize) {
+            *flag = true;
+        }
+    }
+    if used.iter().all(|&flag| flag) {
+        return mesh;
+    }
+    // The new index of each position that stays.
+    let mut kept = 0;
+    let new_index: Vec<u32> = used
+        .iter()
+        .map(|&flag| {
+            kept += u32::from(flag);
+            kept.saturating_sub(1)
+        })
+        .collect();
+    let mut flags = used.iter();
+    mesh.positions.retain(|_| flags.next() == Some(&true));
+    for i in mesh.triangles.iter_mut().flatten() {
+        if let Some(&new) = new_index.get(*i as usize) {
+            *i = new;
+        }
+    }
+    mesh
 }
 
 /// product_mesh for many products in parallel; results in input order.

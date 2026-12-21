@@ -78,7 +78,7 @@ fn mcp_tools_list_offers_the_four_tools() {
         .map(|t| t["name"].as_str().expect("name"))
         .collect();
     names.sort_unstable();
-    assert_eq!(names, vec!["clash", "edit", "query", "render"]);
+    assert_eq!(names, vec!["clash", "edit", "open", "query", "render"]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
     }

@@ -40,6 +40,9 @@ pub struct Clash {
     pub kind: ClashKind,
     /// 0.0 for hard clashes.
     pub distance: f64,
+    /// (v0.5.0) Smallest extent of the intersection of the two AABBs, never negative; 0.0 for a
+    /// clearance violation.
+    pub overlap: f64,
     /// Hard: AABB-intersection centre. Clearance: midpoint of the closest points.
     pub point: Vec3,
 }
@@ -51,7 +54,7 @@ pub struct ClashTest {
     pub set_a: Vec<ElemId>,
     /// Empty means single-set test over `set_a`.
     pub set_b: Vec<ElemId>,
-    /// Hard clashes need every AABB-intersection extent >= tolerance (if > 0).
+    /// (v0.5.0) Hard clashes need an overlap >= tolerance - 1e-9 (if > 0); see `overlap`.
     pub tolerance: f64,
     /// Clearance distance; only Some(c) with c > 0 enables clearance checks.
     pub clearance: Option<f64>,
@@ -195,14 +198,11 @@ impl<'a> ClashEngine<'a> {
         let (a, b) = (ea.id, eb.id);
         if overlaps_eps(&ea.aabb, &eb.aabb) && prepared_intersect(&self.prep(x), &self.prep(y)) {
             let inter = ea.aabb.intersection(&eb.aabb);
-            if test.tolerance > 0.0 {
-                if inter.is_empty() {
-                    return None;
-                }
-                let size = inter.size();
-                if size.iter().any(|e| *e < test.tolerance) {
-                    return None;
-                }
+            // (v0.5.0) The overlap is the smallest extent of the common box; `size` is zero
+            // for an empty box, so it is never negative.
+            let overlap = inter.size().into_iter().fold(f64::INFINITY, f64::min);
+            if test.tolerance > 0.0 && overlap < test.tolerance - 1e-9 {
+                return None;
             }
             let point = if inter.is_empty() {
                 plumb_math::lerp(ea.aabb.center(), eb.aabb.center(), 0.5)
@@ -214,6 +214,7 @@ impl<'a> ClashEngine<'a> {
                 b,
                 kind: ClashKind::Hard,
                 distance: 0.0,
+                overlap,
                 point,
             });
         }
@@ -227,6 +228,7 @@ impl<'a> ClashEngine<'a> {
             b,
             kind: ClashKind::Clearance,
             distance: d,
+            overlap: 0.0,
             point: plumb_math::lerp(p1, p2, 0.5),
         })
     }
@@ -271,7 +273,10 @@ pub fn triangle_distance(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
     body_distance(&Body::of(t1), &Body::of(t2))
 }
 
-/// Parity-of-ray-crossings test for a closed mesh.
+/// Parity-of-ray-crossings test for a closed mesh. (v0.5.0) An even count of
+/// crossings that do not cancel by direction counts as inside when the mesh is
+/// consistently oriented, so that several overlapping solids in one element are
+/// inside; a cavity, whose shell faces the other way, stays outside.
 ///
 /// Pure: keeps no state between calls, so a mesh edited in place between calls
 /// is always seen as it now is. Each call scans every triangle (O(n)); the

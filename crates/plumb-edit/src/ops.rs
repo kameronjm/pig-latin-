@@ -2,6 +2,7 @@
 //! Ops validate everything they can before they change anything; a failing batch is
 //! rolled back by the editor from the journal.
 
+use plumb_ifc::{canonical_type_name, is_product_type, is_spatial_type};
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
@@ -39,8 +40,12 @@ impl<'a> Work<'a> {
         match op {
             EditOp::SetName { id, value } => self.set_text(*id, 2, value.as_deref()),
             EditOp::SetDescription { id, value } => self.set_text(*id, 3, value.as_deref()),
-            EditOp::SetObjectType { id, value } => self.set_text(*id, 4, value.as_deref()),
-            EditOp::SetTag { id, value } => self.set_text(*id, 7, value.as_deref()),
+            EditOp::SetObjectType { id, value } => {
+                self.set_typed_text(*id, 4, value.as_deref(), "object type", has_object_type)
+            }
+            EditOp::SetTag { id, value } => {
+                self.set_typed_text(*id, 7, value.as_deref(), "tag", has_tag)
+            }
             EditOp::Move { id, delta } => self.move_product(*id, *delta),
             EditOp::SetProperty {
                 id,
@@ -139,6 +144,30 @@ impl<'a> Work<'a> {
         self.set_arg(id, index, value)
     }
 
+    /// Writes a text argument of an entity only if `allowed` says its type has that argument
+    /// (v0.5.0); the entity is checked first, and the type before the argument count.
+    fn set_typed_text(
+        &mut self,
+        id: EntityId,
+        index: usize,
+        value: Option<&str>,
+        what: &str,
+        allowed: fn(&str) -> bool,
+    ) -> Result<(), EditError> {
+        check_rooted(&*self.file, id)?;
+        let type_name = self
+            .file
+            .get(id)
+            .map_or("", |entity| entity.type_name.as_str());
+        if !allowed(type_name) {
+            return Err(EditError::Invalid(format!(
+                "#{id} is an {}, which has no {what}",
+                canonical_type_name(type_name)
+            )));
+        }
+        self.set_text(id, index, value)
+    }
+
     fn move_product(&mut self, id: EntityId, delta: [f64; 3]) -> Result<(), EditError> {
         check_rooted(&*self.file, id)?;
         if delta.iter().any(|d| !d.is_finite()) {
@@ -154,6 +183,22 @@ impl<'a> Work<'a> {
             // (v0.4.2) A zero move changes nothing: no copy, no new entities, nothing journaled.
             return Ok(());
         }
+        // A 2D location gets a 2-coordinate point, even when the old point had 3 (malformed: an
+        // IFCAXIS2PLACEMENT2D needs a 2D location).
+        let dims = if chain.two_d { 2 } else { chain.coords.len() };
+        let moved: Vec<f64> = chain
+            .coords
+            .iter()
+            .take(dims)
+            .enumerate()
+            .map(|(axis, coord)| coord + delta[axis])
+            .collect();
+        if moved.iter().any(|coord| !coord.is_finite()) {
+            // (v0.5.0) Refused before anything changes, rather than written as 0.
+            return Err(EditError::Invalid(format!(
+                "moving #{id} by {delta:?} goes beyond the range of numbers"
+            )));
+        }
         let shared = self.file.iter().any(|entity| {
             entity.id != id
                 && entity.args.get(5).and_then(Value::as_ref_id) == Some(chain.placement)
@@ -166,20 +211,11 @@ impl<'a> Work<'a> {
             placement = self.alloc(copy)?;
             self.set_arg(id, 5, Value::Ref(placement))?;
         }
-        // A 2D location gets a 2-coordinate point, even when the old point had 3 (malformed: an
-        // IFCAXIS2PLACEMENT2D needs a 2D location).
-        let dims = if chain.two_d { 2 } else { chain.coords.len() };
-        let moved: Vec<Value> = chain
-            .coords
-            .iter()
-            .take(dims)
-            .enumerate()
-            .map(|(axis, coord)| Value::Real(coord + delta[axis]))
-            .collect();
+        let coords: Vec<Value> = moved.into_iter().map(Value::Real).collect();
         let point = self.alloc(Entity::new(
             0,
             "IFCCARTESIANPOINT",
-            vec![Value::List(moved)],
+            vec![Value::List(coords)],
         ))?;
         let mut axis_args = chain.axis_args;
         if let Some(first) = axis_args.first_mut() {
@@ -394,6 +430,16 @@ impl<'a> Work<'a> {
     /// Deletes `id` and cleans up every reference to it, cascading through relationships.
     fn delete(&mut self, id: EntityId) -> Result<(), EditError> {
         check_rooted(&*self.file, id)?;
+        if self
+            .file
+            .get(id)
+            .is_some_and(|entity| entity.is("IFCPROJECT"))
+        {
+            // (v0.5.0) Every IFC file needs its project.
+            return Err(EditError::Invalid(format!(
+                "#{id} is the IfcProject, which every IFC file needs"
+            )));
+        }
         let mut deleted: FxHashSet<EntityId> = FxHashSet::default();
         let mut frontier = vec![id];
         while !frontier.is_empty() {
@@ -521,6 +567,30 @@ fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
         },
         None => Err(EditError::NotRooted(id)),
     }
+}
+
+/// True if an entity of this type has an object type (argument 4): a product type, or the
+/// project (v0.5.0). Relationships and property sets have none.
+fn has_object_type(type_name: &str) -> bool {
+    is_product_type(type_name) || type_name.eq_ignore_ascii_case("IFCPROJECT")
+}
+
+/// True if an entity of this type has a tag (argument 7) (v0.5.0): an element other than a
+/// spatial element, an annotation, a grid or a proxy, or a type object (a name ending in TYPE
+/// or STYLE, but not a relationship nor a process, event or resource type).
+fn has_tag(type_name: &str) -> bool {
+    let up = type_name.to_ascii_uppercase();
+    let element = is_product_type(type_name)
+        && !is_spatial_type(type_name)
+        && !matches!(up.as_str(), "IFCANNOTATION" | "IFCGRID" | "IFCPROXY");
+    let type_object = (up.ends_with("TYPE") || up.ends_with("STYLE"))
+        && !up.starts_with("IFCREL")
+        && !matches!(
+            up.as_str(),
+            "IFCTASKTYPE" | "IFCEVENTTYPE" | "IFCPROCEDURETYPE"
+        )
+        && !up.ends_with("RESOURCETYPE");
+    element || type_object
 }
 
 fn check_arg(file: &StepFile, id: EntityId, index: usize) -> Result<(), EditError> {

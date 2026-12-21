@@ -122,13 +122,16 @@ mod guard2 {
             return; // not available on this system
         }
         let got = refusal(path);
+        // (v0.5.0) The message no longer says that the file is a Revit file.
         let start = format!(
-            "plumb never writes Revit files: '{}' exists but its first bytes cannot be read (",
+            "'{}' exists but its first bytes cannot be read (",
             path.display()
         );
         assert!(got.starts_with(&start), "{got}");
         assert!(
-            got.ends_with("), so nothing was written; write IFC instead"),
+            got.ends_with(
+                "), so plumb cannot rule out that it is a Revit file, and nothing was written"
+            ),
             "{got}"
         );
     }
@@ -181,9 +184,13 @@ mod guard2 {
             let a = dir.join("a.ifc");
             symlink("b.ifc", &a).expect("link");
             symlink("a.ifc", dir.join("b.ifc")).expect("link");
+            // (v0.5.0) The message no longer says that the link is a Revit file.
             assert_eq!(
                 refusal(&a),
-                message(&a, "is a chain of more than 8 symbolic links or a loop")
+                format!(
+                    "'{}' is a chain of more than 8 symbolic links or a loop, so plumb cannot rule out that it is a Revit file, and nothing was written",
+                    a.display()
+                )
             );
         }
 

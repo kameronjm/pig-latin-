@@ -220,10 +220,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Serve the model to Claude over MCP (JSON-RPC on stdin and stdout).
+    /// Serve a model to Claude over MCP (JSON-RPC on stdin and stdout).
     Mcp {
-        /// Revit (.rvt, .rfa) or IFC file to serve.
-        file: PathBuf,
+        /// Revit (.rvt, .rfa) or IFC file to serve; without it, Claude opens a file itself.
+        file: Option<PathBuf>,
     },
     /// Time the import (Revit files only), parse, index, geometry, clash, render and write stages.
     Bench {
@@ -388,7 +388,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
             },
             json,
         ),
-        Command::Mcp { file } => commands::mcp(&file),
+        Command::Mcp { file } => commands::mcp(file.as_deref()),
         Command::Bench { file, runs, json } => bench::run(&file, runs, json),
     }
 }

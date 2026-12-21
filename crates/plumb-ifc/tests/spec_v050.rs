@@ -3,14 +3,16 @@
 use plumb_ifc::IfcIndex;
 use plumb_step::{EntityId, StepFile, Value};
 
-/// A model with walls #11 to #19 (and storey #5), and `extra` instances.
+/// A model with walls #11 to #19 (and storey #5), and `extra` instances. The walls have a shape:
+/// an element without one is never a box shape (spec_v050_no_shape.rs).
 fn model(extra: &str) -> StepFile {
     let walls: String = (11..=19)
-        .map(|id| format!("#{id}=IFCWALL('00000000000000000000{id}',$,'W{id}',$,$,$,$,$,$);\n"))
+        .map(|id| format!("#{id}=IFCWALL('00000000000000000000{id}',$,'W{id}',$,$,$,#6,$,$);\n"))
         .collect();
     let text = format!(
         "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
          #5=IFCBUILDINGSTOREY('0000000000000000000005',$,'L1',$,$,$,$,$,.ELEMENT.,0.);\n\
+         #6=IFCPRODUCTDEFINITIONSHAPE($,$,());\n\
          {walls}{extra}\nENDSEC;\nEND-ISO-10303-21;\n"
     );
     StepFile::parse(text.as_bytes()).expect("the model parses")

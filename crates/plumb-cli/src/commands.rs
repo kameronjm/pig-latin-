@@ -159,7 +159,7 @@ pub fn show(file: &Path, references: &[String], json: bool) -> Result<u8> {
         let details = session
             .resolve(reference)
             .and_then(|id| session.details(id))
-            .ok_or_else(|| anyhow!("element reference '{reference}' does not resolve"))?;
+            .ok_or_else(|| anyhow!("{}", session.unresolved_message(reference)))?;
         elements.push(details);
     }
     if json {
@@ -270,12 +270,15 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
             say!("hint: {hint}");
         }
         for c in &report.clashes {
+            // (v0.5.0) A hard clash says how much it overlaps; a clearance violation how far.
+            let measure = match c.overlap {
+                Some(overlap) => format!("Hard overlap {overlap:.4} m"),
+                None => format!("Clearance distance {:.4} m", c.distance),
+            };
             say!(
-                "  {} <-> {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3}){}",
+                "  {} <-> {}  {measure} at ({:.3}, {:.3}, {:.3}){}",
                 describe_element(&c.a),
                 describe_element(&c.b),
-                c.kind,
-                c.distance,
                 c.point[0],
                 c.point[1],
                 c.point[2],
@@ -512,16 +515,20 @@ fn gen_summary_json(s: &GenSummary) -> serde_json::Value {
     })
 }
 
-/// `plumb mcp`: serves the model over MCP on stdin and stdout until stdin closes. The server
-/// answers while the model is still loading. When stdin closes, the load is waited for, and a
-/// file that does not open is an error. A transport error (such as a closed stdout) ends the
-/// command at once, without waiting for the load.
-pub fn mcp(file: &Path) -> Result<u8> {
-    let mut server = Server::new(LoadingTools::open(file));
+/// `plumb mcp`: serves a model over MCP on stdin and stdout until stdin closes. The server
+/// answers while the model is still loading; without a file, the client opens one (v0.5.0).
+/// When stdin closes, the load of `file` is waited for, and a file that does not open is an
+/// error. A transport error (such as a closed stdout) ends the command at once, without waiting
+/// for the load.
+pub fn mcp(file: Option<&Path>) -> Result<u8> {
+    let mut server = Server::new(match file {
+        Some(file) => LoadingTools::open(file),
+        None => LoadingTools::empty(),
+    });
     let stdin = io::stdin();
     server
         .serve(stdin.lock(), stdout())
         .context("MCP transport failed")?;
-    server.handler_mut().finish().map_err(anyhow::Error::msg)?;
+    server.handler_mut().outcome().map_err(anyhow::Error::msg)?;
     Ok(OK)
 }

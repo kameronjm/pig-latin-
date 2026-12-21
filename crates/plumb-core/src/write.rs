@@ -16,39 +16,113 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Writes the file at `path` through `write` (v0.5.0), so that a failure leaves the file that was
 /// there as it was. The write goes to a new file in the destination's directory, which is renamed
 /// over the destination when `write`, the flush and the close have succeeded. The destination is
-/// the end of the chain of symbolic links that starts at `path`, so a link stays a link. An
-/// existing destination that is not a regular file (a FIFO, a device) is written directly, and an
-/// existing regular file must be writable. Its permissions are kept. Returns what `write` returns.
+/// the end of the chain of symbolic links that starts at `path`, so a link stays a link. A `path`
+/// that leads to something other than a regular file (a FIFO, a device, a pipe) is written
+/// directly, and an existing regular file must be writable. Its permissions are kept. A file in a
+/// folder that forbids new files, or one that is a mount point of its own, is written in place,
+/// and gets its old contents back when that fails. Returns what `write` returns.
 pub fn write_file<T>(
     path: impl AsRef<Path>,
     write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
 ) -> Result<T, CoreError> {
-    let dest = crate::write_target(path.as_ref())?;
-    let permissions = match std::fs::metadata(&dest) {
-        Ok(meta) if !meta.is_file() => return write_direct(&dest, write),
+    let path = path.as_ref();
+    let dest = crate::write_target(path)?;
+    // Rule 2: what `path` leads to, as the system resolves it, is written directly when it is not
+    // a regular file (a pipe behind `/dev/stdout` has no file name that a new file could go to).
+    let permissions = match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => return write_direct(path, write),
         Ok(_) => Some(writable_permissions(&dest)?),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
+    let existing = permissions.is_some();
     let (temp, file) = match create_temp(&dest) {
         Ok(made) => made,
-        // A directory that forbids new files still allows writing an existing file in place.
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && permissions.is_some() => {
-            return write_direct(&dest, write)
-        }
+        // Rule 7: a folder that forbids new files still allows writing an existing file in place.
+        Err(err) if is_forbidden_folder(&err) && existing => return write_over(&dest, write),
         Err(err) => return Err(err.into()),
     };
     let result = write_through(file, write).and_then(|value| {
         if let Some(permissions) = permissions {
             std::fs::set_permissions(&temp, permissions)?;
         }
-        std::fs::rename(&temp, &dest)?;
-        Ok(value)
+        match std::fs::rename(&temp, &dest) {
+            Ok(()) => Ok(value),
+            // Rule 7: a destination that is a mount point of its own cannot be renamed over.
+            Err(err) if existing && is_mount_point(&err) => {
+                let copied = copy_over(&temp, &dest);
+                let _ = std::fs::remove_file(&temp);
+                copied.map(|()| value)
+            }
+            Err(err) => Err(err),
+        }
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     result.map_err(CoreError::from)
+}
+
+/// True for the errors of creating a new file in a folder that does not allow it (rule 7).
+fn is_forbidden_folder(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// True for the errors of renaming over a file that is a mount point of its own (rule 7).
+fn is_mount_point(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::CrossesDevices
+    )
+}
+
+/// Writes the existing regular file `dest` in place (v0.5.0, rule 7). Its old contents are read
+/// into memory first, and written back when the write fails.
+fn write_over<T>(
+    dest: &Path,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
+) -> Result<T, CoreError> {
+    let old = std::fs::read(dest)?;
+    let file = OpenOptions::new().write(true).truncate(true).open(dest)?;
+    match write_through(file, write) {
+        Ok(value) => Ok(value),
+        Err(err) => Err(put_back(dest, &old, err).into()),
+    }
+}
+
+/// Copies the new file `temp` into the existing file `dest` (v0.5.0, rule 7). The old contents of
+/// `dest` are read into memory first, and written back when the copy fails.
+fn copy_over(temp: &Path, dest: &Path) -> std::io::Result<()> {
+    let old = std::fs::read(dest)?;
+    copy_into(temp, dest).map_err(|err| put_back(dest, &old, err))
+}
+
+/// Copies the contents of `temp` over the contents of `dest`.
+fn copy_into(temp: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut src = File::open(temp)?;
+    let mut out = OpenOptions::new().write(true).truncate(true).open(dest)?;
+    std::io::copy(&mut src, &mut out)?;
+    Ok(())
+}
+
+/// Replaces the contents of `dest` with `old` after a failed write, and returns `err`. When that
+/// fails too, the text of `err` says that the file that was there could not be put back.
+fn put_back(dest: &Path, old: &[u8], err: std::io::Error) -> std::io::Error {
+    match OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(dest)
+        .and_then(|mut file| file.write_all(old))
+    {
+        Ok(()) => err,
+        Err(_) => std::io::Error::new(
+            err.kind(),
+            format!("{err}; the file that was there could not be put back"),
+        ),
+    }
 }
 
 /// Opens an existing regular file for writing, without changing it, and returns its permissions.

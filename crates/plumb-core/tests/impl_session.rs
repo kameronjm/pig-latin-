@@ -599,7 +599,9 @@ fn clash_is_deterministic() {
 }
 
 #[test]
-fn clash_pairs_are_reported_in_id_order() {
+fn clash_pairs_that_overlap_alike_are_reported_in_id_order() {
+    // Every duct goes through its beams in the same way, up to rounding errors (v0.5.0: the worst
+    // clash comes first, see spec_v050_worst_first.rs).
     let (mut session, _) = default_session();
     let report = session.clash(&clash_spec(&["IfcDuctSegment"], Some(&["IfcBeam"])));
     let pairs: Vec<(u64, u64)> = report.clashes.iter().map(|c| (c.a.id, c.b.id)).collect();

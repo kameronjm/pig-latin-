@@ -35,7 +35,7 @@ fn a_file_that_does_not_open_is_explained_in_every_tool_call() {
         .collect();
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "plumb");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 5);
     assert_eq!(replies[2]["result"]["isError"], true);
     assert_eq!(replies[2]["result"]["content"][0]["text"], reason.as_str());
     // The exit status and the one line on stderr are those of every other command.
@@ -211,4 +211,46 @@ fn an_mcp_session_file_may_start_with_a_byte_order_mark() {
         .map(|id| id.expect("an id"))
         .collect();
     assert_eq!(ids, [1, 2]);
+}
+
+#[test]
+fn mcp_starts_without_a_file_and_opens_the_one_it_is_told_to() {
+    let dir = TempDir::new("v050-mcp-open");
+    let (path, summary) = common::write_model(&dir, "m.ifc", &common::default_opts());
+    let open = serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":
+        {"name":"open","arguments":{"path": arg(&path)}}});
+    let query = |id: u32| QUERY.replace("\"id\":3", &format!("\"id\":{id}"));
+    let input = format!("{INIT}\n{LIST}\n{QUERY}\n{open}\n{}\n", query(5));
+    let out = plumb_with_stdin(["mcp"], &input);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let replies: Vec<serde_json::Value> = stdout_of(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("JSON"))
+        .collect();
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[1]["result"]["tools"][0]["name"], "open");
+    assert_eq!(replies[2]["result"]["isError"], true);
+    let text = |i: usize| {
+        replies[i]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+    };
+    assert!(text(2).starts_with("no model is open"), "{}", text(2));
+    let opened: serde_json::Value = serde_json::from_str(text(3)).expect("the summary");
+    assert_eq!(opened["entities"], summary.entities);
+    assert_eq!(text(3), text(4));
+}
+
+#[test]
+fn a_file_that_the_client_could_not_open_does_not_fail_the_server() {
+    let dir = TempDir::new("v050-mcp-open-bad");
+    let bad = dir.file("bad.ifc");
+    std::fs::write(&bad, "not a model").unwrap();
+    let open = serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":
+        {"name":"open","arguments":{"path": arg(&bad)}}});
+    let out = plumb_with_stdin(["mcp"], &format!("{INIT}\n{open}\n"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert!(stdout_of(&out).contains("cannot open"));
+    let out = plumb_with_stdin(["mcp"], "");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
 }

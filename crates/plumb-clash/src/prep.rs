@@ -12,6 +12,8 @@
 use crate::bvh::{Bvh, Node, LEAF_SIZE};
 use crate::prim::{body_distance, finite, tri_finite, witness, Body, EPS};
 use plumb_math::{cross, dot, normalize, sub, Aabb, Mesh, Vec3};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Corners of triangle `t` of `mesh`, or `None` if an index is out of range or
 /// a corner is not finite. This is the one validity rule of the engine.
@@ -62,6 +64,9 @@ pub(crate) struct Index {
     pub(crate) bvh: Bvh,
     /// Unique vertex indices referenced by valid triangles, ascending.
     verts: Vec<u32>,
+    /// Whether the mesh is consistently oriented; computed the first time a containment
+    /// test needs it (v0.5.0).
+    oriented: OnceLock<bool>,
 }
 
 impl Index {
@@ -89,8 +94,59 @@ impl Index {
         used.shrink_to_fit();
         let mut bvh = Bvh::build(&boxes);
         bvh.map_ids(&ids);
-        Some(Index { bvh, verts: used })
+        Some(Index {
+            bvh,
+            verts: used,
+            oriented: OnceLock::new(),
+        })
     }
+
+    /// True if `mesh`, the mesh of this index, is consistently oriented. Computed once.
+    fn consistent(&self, mesh: &Mesh) -> bool {
+        *self.oriented.get_or_init(|| consistently_oriented(mesh))
+    }
+}
+
+/// True if, with positions at equal coordinates taken as one, every edge used by the valid
+/// triangles that have three different corners is used as often in one direction as in the
+/// other (v0.5.0). Then the directions of the crossings of any ray from a point outside cancel.
+/// A mesh with a hole, or with single faces turned over, is not.
+fn consistently_oriented(mesh: &Mesh) -> bool {
+    let mut ids: BTreeMap<[u64; 3], u32> = BTreeMap::new();
+    // (lower id, higher id, true if the triangle uses the edge from lower to higher).
+    let mut edges: Vec<(u32, u32, bool)> = Vec::new();
+    for t in &mesh.triangles {
+        let Some(v) = valid_corners(mesh, t) else {
+            continue;
+        };
+        let mut w = [0u32; 3];
+        for (slot, p) in w.iter_mut().zip(v) {
+            // Adding 0.0 turns -0.0 into 0.0, so that equal coordinates have equal bits.
+            let key = p.map(|c| (c + 0.0).to_bits());
+            let next = ids.len() as u32;
+            *slot = *ids.entry(key).or_insert(next);
+        }
+        if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
+            continue;
+        }
+        for (u, x) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
+            edges.push((u.min(x), u.max(x), u < x));
+        }
+    }
+    edges.sort_unstable();
+    let mut i = 0;
+    while i < edges.len() {
+        let (lo, hi, _) = edges[i];
+        let mut balance = 0i64;
+        while i < edges.len() && edges[i].0 == lo && edges[i].1 == hi {
+            balance += if edges[i].2 { 1 } else { -1 };
+            i += 1;
+        }
+        if balance != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// A mesh with its search structure, as the narrow phase sees it.
@@ -176,11 +232,35 @@ fn ray_dirs() -> [Vec3; 3] {
 /// culled by the hierarchy.
 const RAY_MARGIN: f64 = 1e-7;
 
+/// Outcome of one ray against one triangle. A crossing carries its direction: +1 if the ray
+/// leaves the solid through the triangle's front, -1 if it enters.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RayHit {
     Miss,
-    Crossing,
+    Crossing(i64),
     Ambiguous,
+}
+
+/// Result of one ray against a whole mesh: the number of crossings, the sum of their
+/// directions, and whether a crossing was ambiguous.
+#[derive(Clone, Copy, Default)]
+struct Cast {
+    crossings: usize,
+    sum: i64,
+    ambiguous: bool,
+}
+
+impl Cast {
+    fn add(&mut self, hit: RayHit) {
+        match hit {
+            RayHit::Miss => {}
+            RayHit::Crossing(dir) => {
+                self.crossings += 1;
+                self.sum += dir;
+            }
+            RayHit::Ambiguous => self.ambiguous = true,
+        }
+    }
 }
 
 /// Möller-Trumbore ray/triangle test for a ray from `o` along unit `d`.
@@ -206,7 +286,8 @@ fn ray_hit(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> RayHit {
     if u.abs() <= TOL || v.abs() <= TOL || w.abs() <= TOL || dist.abs() <= TOL {
         return RayHit::Ambiguous;
     }
-    RayHit::Crossing
+    // dot(d, cross(e1, e2)) = -det, so the ray leaves through the front when det < 0.
+    RayHit::Crossing(if det > 0.0 { -1 } else { 1 })
 }
 
 /// True if the forward ray `o + t * d` (`t >= 0`), given by `inv = 1 / d`,
@@ -223,17 +304,15 @@ fn ray_box(o: Vec3, inv: Vec3, b: &Aabb) -> bool {
     t0 <= t1
 }
 
-/// Counts ray crossings of the triangles of `prep` that the ray can reach;
-/// `ambiguous` is set if any crossing grazes an edge, a vertex or the origin.
-fn cast(o: Vec3, d: Vec3, prep: &Prep<'_>) -> (usize, bool) {
+/// Counts ray crossings of the triangles of `prep` that the ray can reach.
+fn cast(o: Vec3, d: Vec3, prep: &Prep<'_>) -> Cast {
     let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
     let nodes = &prep.ix.bvh.nodes;
     // Depth-first walk. The tree is balanced, so its depth is at most about
     // log2(triangle count) and 64 stack slots are more than enough.
     let mut stack = [0usize; 64];
     let mut sp = 1;
-    let mut count = 0;
-    let mut ambiguous = false;
+    let mut out = Cast::default();
     while sp > 0 {
         sp -= 1;
         let idx = stack[sp];
@@ -243,11 +322,7 @@ fn cast(o: Vec3, d: Vec3, prep: &Prep<'_>) -> (usize, bool) {
         }
         if node.is_leaf() {
             for &t in prep.ix.bvh.leaf(node) {
-                match ray_hit(o, d, &prep.corners(t)) {
-                    RayHit::Crossing => count += 1,
-                    RayHit::Miss => {}
-                    RayHit::Ambiguous => ambiguous = true,
-                }
+                out.add(ray_hit(o, d, &prep.corners(t)));
             }
         } else {
             stack[sp] = idx + 1;
@@ -255,58 +330,66 @@ fn cast(o: Vec3, d: Vec3, prep: &Prep<'_>) -> (usize, bool) {
             sp += 2;
         }
     }
-    (count, ambiguous)
+    out
 }
 
-/// The containment rule shared by the prepared and the linear paths: cast the
-/// rays of [`ray_dirs`] in turn with `cast_ray` (which returns the crossing
-/// count and whether a crossing was ambiguous), and take the parity of the
-/// first unambiguous ray. If every ray is ambiguous, the primary ray decides.
+/// The containment rule shared by the prepared and the linear paths. Cast the rays
+/// of [`ray_dirs`] in turn with `cast_ray`; the first unambiguous ray decides, and
+/// if every ray is ambiguous, the primary ray does. A point is inside when its
+/// crossings are odd, or when they are even, do not cancel by direction, and the
+/// mesh is consistently oriented (`consistent` is called only in that case).
 /// Non-finite points are outside.
-fn parity_rule(p: Vec3, mut cast_ray: impl FnMut(Vec3, Vec3) -> (usize, bool)) -> bool {
+fn parity_rule(
+    p: Vec3,
+    mut cast_ray: impl FnMut(Vec3, Vec3) -> Cast,
+    consistent: impl Fn() -> bool,
+) -> bool {
     if !finite(p) {
         return false;
     }
-    let mut primary = false;
-    for (k, d) in ray_dirs().iter().enumerate() {
-        let (count, ambiguous) = cast_ray(p, *d);
-        if k == 0 {
-            primary = count % 2 == 1;
-        }
-        if !ambiguous {
-            return count % 2 == 1;
+    let inside = |c: Cast, consistent: &dyn Fn() -> bool| {
+        c.crossings % 2 == 1 || (c.sum != 0 && consistent())
+    };
+    let dirs = ray_dirs();
+    let first = cast_ray(p, dirs[0]);
+    if !first.ambiguous {
+        return inside(first, &consistent);
+    }
+    for d in &dirs[1..] {
+        let c = cast_ray(p, *d);
+        if !c.ambiguous {
+            return inside(c, &consistent);
         }
     }
-    primary
+    inside(first, &consistent)
 }
 
 /// Parity-of-crossings containment test through the hierarchy of `prep`.
 pub(crate) fn point_in(p: Vec3, prep: &Prep<'_>) -> bool {
-    parity_rule(p, |o, d| cast(o, d, prep))
+    parity_rule(p, |o, d| cast(o, d, prep), || prep.ix.consistent(prep.mesh))
 }
 
 /// Ray crossings against every valid triangle of `mesh`, with no hierarchy.
 /// Same crossing rule as [`cast`].
-fn cast_all(o: Vec3, d: Vec3, mesh: &Mesh) -> (usize, bool) {
-    let mut count = 0;
-    let mut ambiguous = false;
+fn cast_all(o: Vec3, d: Vec3, mesh: &Mesh) -> Cast {
+    let mut out = Cast::default();
     for t in &mesh.triangles {
         let Some(v) = valid_corners(mesh, t) else {
             continue;
         };
-        match ray_hit(o, d, &v) {
-            RayHit::Crossing => count += 1,
-            RayHit::Miss => {}
-            RayHit::Ambiguous => ambiguous = true,
-        }
+        out.add(ray_hit(o, d, &v));
     }
-    (count, ambiguous)
+    out
 }
 
 /// Parity-of-crossings containment test by a linear scan of `mesh`: O(triangles)
 /// per call, no hierarchy and no state. Agrees with [`point_in`] on the same mesh.
 pub(crate) fn point_in_linear(p: Vec3, mesh: &Mesh) -> bool {
-    parity_rule(p, |o, d| cast_all(o, d, mesh))
+    parity_rule(
+        p,
+        |o, d| cast_all(o, d, mesh),
+        || consistently_oriented(mesh),
+    )
 }
 
 /// True if `na` (in `a`) and `nb` (in `b`) have a pair of triangles that

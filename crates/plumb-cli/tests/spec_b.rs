@@ -1118,7 +1118,7 @@ fn mcp_initialize_negotiates_version_and_lists_four_tools() {
         .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
     names.sort_unstable();
-    assert_eq!(names, vec!["clash", "edit", "query", "render"]);
+    assert_eq!(names, vec!["clash", "edit", "open", "query", "render"]);
 }
 
 #[test]

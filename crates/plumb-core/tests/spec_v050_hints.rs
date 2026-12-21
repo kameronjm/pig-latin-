@@ -10,7 +10,7 @@ const FIXTURE: &str = concat!(
     "/../../fixtures/rvt/synthetic-2024.rvt"
 );
 
-const NO_STOREYS: &str = "This model has no storeys, so a storey filter matches nothing. In a Revit model the property 'Base Constraint' may name the level.";
+const NO_STOREYS: &str = "This model has no storeys, so a storey filter matches nothing.";
 
 /// Walls and a slab without geometry, a room, and `storeys` storeys.
 fn model(storeys: &[&str]) -> Session {
@@ -82,11 +82,15 @@ fn a_revit_file_without_elements_says_so() {
         session.summary().hints,
         ["No building elements were read from this Revit file. rvt-rs does not read most family files (.rfa) yet, so they look empty."]
     );
-    // An empty IFC file is just empty.
+    // An empty IFC file is another matter.
     let text = "ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA;#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,$);ENDSEC;END-ISO-10303-21;";
     let mut empty = Session::from_bytes(text.as_bytes()).unwrap();
-    assert!(empty.summary().hints.is_empty());
-    let json = serde_json::to_value(empty.summary()).unwrap();
+    assert_eq!(
+        empty.summary().hints,
+        ["This file has no building elements."]
+    );
+    // Without a hint there is no member.
+    let json = serde_json::to_value(model(&["L"]).summary()).unwrap();
     assert!(json.get("hints").is_none());
 }
 
@@ -136,9 +140,10 @@ fn long_lists_are_cut_at_20_names() {
 fn unknown_types_list_the_types() {
     let session = model(&["L"]);
     let page = session.search_page(&types(&["IfcWal", "IfcDoor"]));
+    // A search also finds spatial entries, so their types are listed too, after the others.
     assert_eq!(
         page.hints,
-        ["No element is of type 'IfcWal', 'IfcDoor'. Types in this model: 'IfcWall', 'IfcSlab'."]
+        ["No element is of type 'IfcWal', 'IfcDoor'. Types in this model: 'IfcWall', 'IfcSlab', 'IfcBuilding', 'IfcSpace', 'IfcBuildingStorey'."]
     );
     // One known type: the query found it, so there is nothing to say.
     let page = session.search_page(&types(&["IfcWal", "IfcSlab"]));
@@ -151,7 +156,7 @@ fn unknown_types_list_the_types() {
     });
     assert_eq!(
         page.hints,
-        ["No element is of type 'IfcDoor'. Types in this model: 'IfcWall', 'IfcSlab'."]
+        ["No element is of type 'IfcDoor'. Types in this model: 'IfcWall', 'IfcSlab', 'IfcBuilding', 'IfcSpace', 'IfcBuildingStorey'."]
     );
     // A spatial type is a type of the model.
     let page = session.search_page(&Query {
@@ -297,7 +302,7 @@ fn the_tools_pass_the_hints_on() {
     assert_eq!(reply["count"], 0);
     assert_eq!(
         reply["hints"],
-        json!(["No element is of type 'IfcDuct'. Types in this model: 'IfcWall', 'IfcSlab'."])
+        json!(["No element is of type 'IfcDuct'. Types in this model: 'IfcWall', 'IfcSlab', 'IfcBuilding', 'IfcSpace'."])
     );
     // No hint, no member: also with property sets in the reply.
     for arguments in [

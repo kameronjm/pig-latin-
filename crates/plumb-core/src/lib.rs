@@ -86,13 +86,13 @@ pub(crate) fn link_chain_end(path: &std::path::Path) -> Result<std::path::PathBu
         }
         links += 1;
         if links > MAX_WRITE_LINKS {
-            return Err(refusal(
+            return Err(unsure(
                 path,
                 "is a chain of more than 8 symbolic links or a loop",
             ));
         }
         let target = std::fs::read_link(&current).map_err(|e| {
-            refusal(
+            unsure(
                 path,
                 &format!("is a symbolic link that cannot be read ({e})"),
             )
@@ -115,6 +115,15 @@ pub(crate) fn link_chain_end(path: &std::path::Path) -> Result<std::path::PathBu
 fn refusal(path: &std::path::Path, reason: &str) -> CoreError {
     CoreError::Invalid(format!(
         "plumb never writes Revit files: '{}' {reason}, so nothing was written; write IFC instead",
+        path.display()
+    ))
+}
+
+/// A refusal for `path` with `reason` that says nothing about Revit (v0.5.0): plumb cannot tell
+/// whether the file is one.
+fn unsure(path: &std::path::Path, reason: &str) -> CoreError {
+    CoreError::Invalid(format!(
+        "'{}' {reason}, so plumb cannot rule out that it is a Revit file, and nothing was written",
         path.display()
     ))
 }
@@ -168,7 +177,7 @@ fn check_content(path: &std::path::Path, file: &std::path::Path) -> Result<(), C
 
 /// The refusal for a `path` whose first bytes cannot be read, with the io error `e`.
 fn unreadable(path: &std::path::Path, e: std::io::Error) -> CoreError {
-    refusal(
+    unsure(
         path,
         &format!("exists but its first bytes cannot be read ({e})"),
     )
@@ -312,6 +321,10 @@ pub struct ClashRow {
     pub kind: ClashKind,
     /// Distance between the elements, metres.
     pub distance: f64,
+    /// (v0.5.0) How far the bounding boxes of a hard clash reach into each other, metres; `None`,
+    /// and not serialized, for a clearance violation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<f64>,
     /// Representative point of the clash, metres.
     pub point: [f64; 3],
     /// (v0.5.0) True when `a` or `b` is a box shape; not serialized when false.

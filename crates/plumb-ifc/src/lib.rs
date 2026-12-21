@@ -880,10 +880,12 @@ impl IfcIndex {
 
         // (v0.5.0) Only elements can be box shapes. ElementIds: elements first, then spatial
         // entries, in order, so the first entry that has an ElementId keeps it.
+        // (v0.5.0) An element whose Representation is not a reference has no shape at all.
         let box_ids: FxHashSet<EntityId> = elements
             .iter()
             .map(|info| info.id)
             .filter(|id| box_objects.contains(id))
+            .filter(|&id| file.get(id).is_some_and(|e| e.ref_at(6).is_some()))
             .collect();
         let mut element_ids: FxHashMap<i64, EntityId> = FxHashMap::default();
         for info in elements.iter().chain(spatial.iter()) {

@@ -46,8 +46,10 @@ fn everything_but_a_call_is_answered_before_the_model_is_open() {
     let ready = PlumbTools::new(building());
     assert_eq!(tools.server_name(), ready.server_name());
     assert_eq!(tools.server_version(), ready.server_version());
-    assert_eq!(tools.instructions(), ready.instructions());
-    assert_eq!(tools.tools(), ready.tools());
+    // The instructions and the tools of a ready model, and `open` (see spec_v050_open.rs).
+    let own = ready.instructions().unwrap();
+    assert!(tools.instructions().unwrap().starts_with(&own));
+    assert_eq!(tools.tools()[1..], ready.tools()[..]);
     assert!(started.elapsed() < Duration::from_secs(5));
     drop(release);
 }
@@ -77,7 +79,10 @@ fn a_call_gives_up_after_the_wait_and_the_load_goes_on() {
             "'big model.rvt' is still loading after 0 s. Large Revit files can take minutes; call the tool again."
         );
     }
-    assert!(started.elapsed() >= Duration::from_millis(200));
+    // The second call came right after the first one gave up, so it did not wait again
+    // (spec_v050_queue.rs).
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(100), "{took:?}");
     release.send(()).unwrap();
     assert!(tools.finish().is_ok());
     let result = tools.call("query", json!({}));

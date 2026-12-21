@@ -215,13 +215,23 @@ fn link_chains_longer_than_eight_and_loops_are_refused() {
         symlink(&next, dir.join(format!("l{k}.ifc"))).expect("link");
     }
     assert_allowed(&dir.join("l1.ifc"));
+    // (v0.5.0) These refusals say that plumb cannot tell, not that the file is a Revit file.
+    let assert_unsure = |path: &Path| {
+        let message = check_write_target(path).expect_err("refused").to_string();
+        assert!(message.contains("cannot rule out"), "{message}");
+        assert!(
+            message.contains(&path.display().to_string()),
+            "message does not name {}: {message}",
+            path.display()
+        );
+    };
     // m0 -> l1: 9 links.
     symlink("l1.ifc", dir.join("m0.ifc")).expect("link");
-    assert_refused(&dir.join("m0.ifc"));
+    assert_unsure(&dir.join("m0.ifc"));
     // A loop.
     symlink("loop2.ifc", dir.join("loop1.ifc")).expect("link");
     symlink("loop1.ifc", dir.join("loop2.ifc")).expect("link");
-    assert_refused(&dir.join("loop1.ifc"));
+    assert_unsure(&dir.join("loop1.ifc"));
 }
 
 #[test]

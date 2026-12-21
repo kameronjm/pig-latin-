@@ -34,12 +34,17 @@ Hints in a reply say why a question found nothing.";
 /// The MCP tool handler: four tools over one open Session.
 pub struct PlumbTools {
     session: Session,
+    /// (v0.5.0) Whether the `edit` tool has changed the model since it was opened or last saved.
+    changed: bool,
 }
 
 impl PlumbTools {
     /// Wraps an open session.
     pub fn new(session: Session) -> PlumbTools {
-        PlumbTools { session }
+        PlumbTools {
+            session,
+            changed: false,
+        }
     }
 
     /// Shared access to the session.
@@ -50,6 +55,12 @@ impl PlumbTools {
     /// Mutable access to the session.
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.session
+    }
+
+    /// (v0.5.0) True when edits would be lost with the model. A model whose edits are all undone
+    /// has nothing to lose.
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
+        self.changed && self.session.undo_depth() > 0
     }
 }
 
@@ -85,6 +96,11 @@ impl ToolHandler for PlumbTools {
                 .as_object()
                 .and_then(|object| object.keys().find(|key| !allowed.contains(&key.as_str())));
             if let Some(key) = unknown {
+                if name == "query" && FILTER_KEYS.contains(&key.as_str()) {
+                    return ToolResult::error(format!(
+                        "unknown argument '{key}' for query; it belongs inside filter."
+                    ));
+                }
                 return ToolResult::error(format!(
                     "unknown argument '{key}' for {name}; it takes {}.",
                     phrase_list(allowed)
@@ -109,6 +125,9 @@ fn takes_keys(name: &str) -> Option<&'static [&'static str]> {
         _ => None,
     }
 }
+
+/// (v0.5.0) The keys of a `Query` that `query` takes only inside `filter`.
+const FILTER_KEYS: [&str; 6] = ["types", "name", "global_ids", "storey", "property", "limit"];
 
 /// (v0.4.3) Joins words as an English list: `a`, `a and b`, `a, b and c`.
 fn phrase_list(words: &[&str]) -> String {
@@ -137,7 +156,7 @@ impl PlumbTools {
             return ToolResult::error("element must be a string reference");
         };
         let Some(id) = self.session.resolve(text) else {
-            return ToolResult::error(format!("element reference '{text}' does not resolve"));
+            return ToolResult::error(self.session.unresolved_message(text));
         };
         match self.session.details(id) {
             Some(details) => json_result(&details),
@@ -307,7 +326,10 @@ impl PlumbTools {
         };
         // (v0.4.2) `bytes` is the number of bytes written, as `Session::save` counts them.
         match self.session.save(path) {
-            Ok(bytes) => json_result(&SaveReply { saved: path, bytes }),
+            Ok(bytes) => {
+                self.changed = false;
+                json_result(&SaveReply { saved: path, bytes })
+            }
             // (v0.5.0) The same words as plumb-cli's save error.
             Err(e) => ToolResult::error(format!("cannot write '{path}': {e}")),
         }
@@ -320,6 +342,7 @@ impl PlumbTools {
         preview_ids: Vec<EntityId>,
         preview: bool,
     ) -> ToolResult {
+        self.changed |= !changeset_is_empty(changeset);
         let reply = EditReply {
             changeset,
             undo_depth: self.session.undo_depth(),
@@ -527,7 +550,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "clash".to_string(),
-            description: "Find hard clashes and clearance violations between two sets of elements in the open model. At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
+            description: "Find hard clashes and clearance violations between two sets of elements in the open model. Clashes are listed worst first: hard clashes by overlap, the largest first, then clearance violations by distance, the closest first. The overlap of a hard clash is the smallest extent, in metres, of the box common to the two elements' bounding boxes (0 for elements that only touch). At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",

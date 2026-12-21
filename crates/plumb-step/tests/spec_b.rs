@@ -569,8 +569,9 @@ fn encode_separate_runs_are_not_merged() {
 }
 
 #[test]
-fn encode_supplementary_plane_uses_surrogate_pair_uppercase_hex() {
-    assert_eq!(encode_string("\u{1F600}"), r"'\X2\D83DDE00\X0\'");
+fn encode_supplementary_plane_uses_x4_uppercase_hex() {
+    // (v0.5.0) Until v0.4.3 it was a surrogate pair in \X2\.
+    assert_eq!(encode_string("\u{1F600}"), r"'\X4\0001F600\X0\'");
 }
 
 #[test]
