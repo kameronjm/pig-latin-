@@ -88,8 +88,9 @@ def load_metadata(path):
 
 def load_tree():
     """Return the text of `cargo tree` for the normal dependencies of ROOT_PACKAGE."""
+    # Colour is turned off by name, because CARGO_TERM_COLOR may ask for it.
     command = ["cargo", "tree", "-p", ROOT_PACKAGE, "-e", "normal", "--target", "all",
-               "--prefix", "none", "--locked"]
+               "--prefix", "none", "--locked", "--color", "never"]
     try:
         proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     except OSError as exc:
