@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 /// Margin added around the focused elements, metres.
 const FOCUS_MARGIN: f64 = 0.5;
+/// (v0.5.0) Least room around the place of a clash in its picture, metres.
+const CLASH_MARGIN: f64 = 1.0;
 /// Largest accepted image side, pixels.
 const MAX_IMAGE_SIDE: u32 = 4096;
 /// Default image width and height, pixels.
@@ -480,14 +482,55 @@ impl Session {
         check_side("height", height)?;
         let highlight_refs = self.resolve_all(&spec.highlight)?;
         let focus_refs = self.resolve_all(&spec.focus)?;
-        let dim_others = spec.dim_others.unwrap_or(!highlight_refs.is_empty());
-        let highlight_set: FxHashSet<EntityId> =
+        let dim_others = spec
+            .dim_others
+            .unwrap_or(!highlight_refs.is_empty() || spec.clash.is_some());
+        let mut highlight_set: FxHashSet<EntityId> =
             self.stand_in(&highlight_refs).into_iter().collect();
+        // (v0.5.0) The second element of a clash, which has a colour of its own.
+        let mut second: FxHashSet<EntityId> = FxHashSet::default();
 
-        let focus = if focus_refs.is_empty() {
+        let focus = if let Some(clash) = &spec.clash {
+            if !highlight_refs.is_empty() || !focus_refs.is_empty() {
+                return Err(CoreError::Invalid(
+                    "give clash, or highlight and focus, not both".to_string(),
+                ));
+            }
+            let ids = self.resolve_all(clash)?;
+            let mut boxes = Vec::with_capacity(2);
+            for (id, reference) in ids.into_iter().zip(clash) {
+                let shown = self.stand_in(&[id]);
+                if shown.is_empty() {
+                    return Err(CoreError::Invalid(format!(
+                        "element '{reference}' has no geometry"
+                    )));
+                }
+                let of: Vec<Aabb> = shown
+                    .iter()
+                    .filter_map(|id| Some(self.meshes.get(id)?.as_ref()?.aabb()))
+                    .collect();
+                boxes.push(of);
+                if !highlight_set.is_empty() {
+                    second = shown
+                        .iter()
+                        .copied()
+                        .filter(|id| !highlight_set.contains(id))
+                        .collect();
+                }
+                highlight_set.extend(shown);
+            }
+            Some(meeting_place(&boxes[0], &boxes[1]))
+        } else if focus_refs.is_empty() {
             None
         } else {
-            let parts = self.stand_in(&focus_refs);
+            let mut parts = self.stand_in(&focus_refs);
+            // A room is not an element, but it can have a shape to frame.
+            let rooms = focus_refs
+                .iter()
+                .copied()
+                .filter(|&id| !self.is_element(id));
+            parts.extend(rooms.collect::<Vec<_>>());
+            self.ensure_meshes(&parts);
             let region = union_aabb(parts.iter().filter_map(|id| self.meshes.get(id)?.as_ref()))
                 .ok_or_else(|| {
                     CoreError::Invalid("none of the focus elements has geometry".to_string())
@@ -505,7 +548,11 @@ impl Session {
                 highlighted += usize::from(is_highlight);
                 items.push(RenderItem {
                     mesh,
-                    color: plumb_render::color_for_type(&info.ifc_type),
+                    color: match (is_highlight, second.contains(&info.id)) {
+                        (_, true) => plumb_render::HIGHLIGHT_B,
+                        (true, false) => plumb_render::HIGHLIGHT,
+                        (false, false) => plumb_render::color_for_type(&info.ifc_type),
+                    },
                     highlight: is_highlight,
                 });
             }
@@ -517,6 +564,7 @@ impl Session {
             height,
             focus,
             dim_others,
+            own_highlight: true,
             ..RenderOptions::default()
         };
         let image = plumb_render::render(&items, &options);
@@ -624,6 +672,37 @@ impl Session {
 /// `truncated`, which is the rule of `search_page` (`count > elements.len()`).
 fn is_truncated(limit: Option<usize>, total: usize) -> bool {
     matches!(limit, Some(limit) if limit < total)
+}
+
+/// (v0.5.0) The region to frame for a picture of a clash between two elements with these boxes: the
+/// intersection of the pair of boxes that overlap most, or the box between the two nearest ones,
+/// with room around it.
+fn meeting_place(a: &[Aabb], b: &[Aabb]) -> Aabb {
+    let smallest_extent = |b: &Aabb| b.size().into_iter().fold(f64::INFINITY, f64::min);
+    let mut best: Option<(f64, Aabb)> = None;
+    for x in a {
+        for y in b {
+            let common = x.intersection(y);
+            // How far they overlap, or minus how far they are apart.
+            let depth = if common.is_empty() {
+                -x.distance(y)
+            } else {
+                smallest_extent(&common)
+            };
+            if best.is_none_or(|(most, _)| depth > most) {
+                best = Some((depth, common));
+            }
+        }
+    }
+    let mut place = best.map_or_else(Aabb::empty, |(_, place)| place);
+    // On an axis where the two are apart, the intersection is the gap, turned around.
+    for i in 0..3 {
+        if place.min[i] > place.max[i] {
+            std::mem::swap(&mut place.min[i], &mut place.max[i]);
+        }
+    }
+    let largest = place.size().into_iter().fold(0.0, f64::max);
+    place.inflate((largest / 2.0).max(CLASH_MARGIN))
 }
 
 /// True for one or more ASCII digits and nothing else.

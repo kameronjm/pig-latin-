@@ -389,7 +389,7 @@ fn an_element_without_a_shape_stands_for_its_parts_in_a_picture() {
         height: Some(90),
         highlight: references.iter().map(|r| (*r).to_string()).collect(),
         focus: references.iter().map(|r| (*r).to_string()).collect(),
-        dim_others: None,
+        ..RenderSpec::default()
     };
     let whole = session
         .render(&spec(&["#100"]))

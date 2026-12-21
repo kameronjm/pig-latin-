@@ -3,7 +3,7 @@
 //! contract, not with the code under test.
 
 use plumb_render::{
-    render, Aabb, Image, Mesh, RenderItem, RenderOptions, Vec3, View, HIGHLIGHT, LIGHT,
+    render, Aabb, Image, Mesh, RenderItem, RenderOptions, Vec3, View, HIGHLIGHT, HIGHLIGHT_B, LIGHT,
 };
 
 const WALL: [u8; 3] = [200, 200, 200];
@@ -249,4 +249,25 @@ fn random_boxes_from_above_match_a_reference() {
             }
         }
     }
+}
+
+#[test]
+fn a_highlighted_item_can_keep_its_own_colour() {
+    let wall = cuboid([0.0, 1.0, 0.0], [6.0, 2.0, 10.0]);
+    let beam = cuboid([2.0, 5.0, 4.0], [9.0, 6.0, 6.0]);
+    let items = [item(&beam, HIGHLIGHT_B, true), item(&wall, WALL, false)];
+    let opts = RenderOptions {
+        own_highlight: true,
+        ..options(View::Front, false, true)
+    };
+    let image = render(&items, &opts);
+    let blue = shade(HIGHLIGHT_B, TO_FRONT);
+    let grey = dimmed(shade(WALL, TO_FRONT));
+    assert_eq!(at(&image, 7.5, 5.0), blue, "not dimmed");
+    assert_eq!(at(&image, 4.0, 5.0), through(blue, grey), "behind the wall");
+    assert_eq!(at(&image, 4.0, 8.0), grey);
+    // Without the option the colour is HIGHLIGHT, whatever the item's own colour is.
+    let image = render(&items, &options(View::Front, false, true));
+    assert_eq!(at(&image, 7.5, 5.0), shade(HIGHLIGHT, TO_FRONT));
+    assert!(!RenderOptions::default().own_highlight);
 }

@@ -174,11 +174,15 @@ clashes: 9 (showing 3)
 ```console
 $ plumb render office.ifc -o office.png
 office.png
-$ plumb render office.ifc -o duct.png --view top --highlight 687 --highlight 489 --focus 489
-duct.png
+$ plumb render office.ifc -o one-clash.png --clash 687 489
+one-clash.png
 ```
 
-`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws an element in red, and pales the others so that it shows through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096.
+`--clash` takes the two elements of a clash. The first is red, the second blue, and the picture is framed on the place where they meet:
+
+![A red duct runs through a blue beam. The wall in front of them is pale, so that both show through it.](docs/images/one-clash.png)
+
+`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws any element in red, and pales the others so that it shows through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096.
 
 ### edit
 
@@ -241,7 +245,7 @@ No command writes to a Revit file, or to a file with a Revit name. A file that p
 | `open` | Open a Revit or IFC file in place of the open one. Edits that are not saved keep it from doing so |
 | `query` | Get the overview, everything about one element, or a list of elements that match a filter, with their properties if wanted |
 | `clash` | Check two sets of elements, chosen by type, name, storey or property, with a tolerance and a clearance |
-| `render` | Get a picture, with elements highlighted and framed |
+| `render` | Get a picture of the model, of single elements, or of a clash |
 | `edit` | Apply edits, undo, redo, and save as IFC. Each edit returns a picture of what changed |
 
 Edits stay in memory until they are saved. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.

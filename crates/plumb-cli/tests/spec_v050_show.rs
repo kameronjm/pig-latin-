@@ -257,3 +257,49 @@ fn the_help_lists_show_and_its_examples_use_options_that_exist() {
         assert!(examples.contains(&format!("plumb {command} model.rvt")));
     }
 }
+
+#[test]
+fn render_draws_a_clash() {
+    let dir = TempDir::new("v050-render-clash");
+    let (path, _) = write_model(&dir, "m.ifc", &default_opts());
+    let file = arg(&path);
+    let report = common::json_line(&plumb([
+        "clash",
+        &file,
+        "--a",
+        "IfcDuctSegment",
+        "--b",
+        "IfcBeam",
+        "--limit",
+        "1",
+        "--json",
+    ]));
+    let id = |side: &str| report["clashes"][0][side]["id"].to_string();
+    let (a, b) = (id("a"), id("b"));
+    let png = arg(&dir.file("clash.png"));
+    let out = plumb(["render", &file, "-o", &png, "--clash", &a, &b]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let first = std::fs::read(&png).expect("the picture");
+    let turned = arg(&dir.file("turned.png"));
+    let out = plumb(["render", &file, "-o", &turned, "--clash", &b, &a]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_ne!(first, std::fs::read(&turned).expect("the picture"));
+
+    for (args, message) in [
+        (vec!["--clash", a.as_str()], "2 values"),
+        (
+            vec!["--clash", &a, &b, "--clash", &a, &b],
+            "--clash takes two elements and can be given once, but there are 4",
+        ),
+        (
+            vec!["--clash", &a, &b, "--highlight", &a],
+            "give clash, or highlight and focus, not both",
+        ),
+    ] {
+        let mut all = vec!["render", &file, "-o", &turned];
+        all.extend(args);
+        let out = plumb(&all);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr_of(&out).contains(message), "{}", stderr_of(&out));
+    }
+}

@@ -299,12 +299,20 @@ pub struct RenderArgs {
     pub height: Option<u32>,
     pub highlight: Vec<String>,
     pub focus: Vec<String>,
+    /// The two elements of `--clash`, or none.
+    pub clash: Vec<String>,
 }
 
 /// `plumb render`: writes a PNG and prints its path. Refuses a Revit output before anything is
 /// opened or written (v0.4.1).
 pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
     plumb_core::check_write_target(output)?;
+    let clash = match args.clash.len() {
+        0 => None,
+        n => Some(<[String; 2]>::try_from(args.clash).map_err(|_| {
+            anyhow!("--clash takes two elements and can be given once, but there are {n}")
+        })?),
+    };
     let mut session = open(file)?;
     let spec = RenderSpec {
         view: args.view,
@@ -313,6 +321,7 @@ pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
         highlight: args.highlight,
         focus: args.focus,
         dim_others: None,
+        clash,
     };
     let image = session.render(&spec)?;
     let png = image.to_png();

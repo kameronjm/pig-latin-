@@ -399,9 +399,14 @@ pub struct RenderSpec {
     /// Element references to focus the camera on.
     #[serde(default)]
     pub focus: Vec<String>,
-    /// Whether other elements are dimmed; `None` means dim when `highlight` is non-empty.
+    /// Whether other elements are dimmed; `None` means dim when `highlight` is non-empty or
+    /// `clash` is given.
     #[serde(default)]
     pub dim_others: Option<bool>,
+    /// (v0.5.0) Two element references: draws the first in red and the second in blue, framed on
+    /// the place where they meet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clash: Option<[String; 2]>,
 }
 
 /// Private mirror of [`ClashSpec`] that does the field-level work for its `Deserialize` impl.
@@ -438,6 +443,8 @@ struct RenderSpecMirror {
     focus: Vec<String>,
     #[serde(default)]
     dim_others: Option<bool>,
+    #[serde(default)]
+    clash: Option<[String; 2]>,
 }
 
 /// Visitor that accepts only a JSON object (a map) and hands it to the mirror type `M`.
@@ -495,6 +502,7 @@ impl From<RenderSpecMirror> for RenderSpec {
             highlight: mirror.highlight,
             focus: mirror.focus,
             dim_others: mirror.dim_others,
+            clash: mirror.clash,
         }
     }
 }

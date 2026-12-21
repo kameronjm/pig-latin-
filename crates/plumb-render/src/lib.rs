@@ -29,7 +29,7 @@ pub enum View {
 pub struct RenderItem<'a> {
     pub mesh: &'a Mesh,
     pub color: [u8; 3],
-    /// Drawn in HIGHLIGHT colour when true.
+    /// Drawn in HIGHLIGHT colour when true (or in `color`, see `RenderOptions::own_highlight`).
     pub highlight: bool,
 }
 
@@ -48,10 +48,13 @@ pub struct RenderOptions {
     pub edges: bool,
     /// Blend non-highlighted items toward the background, and show highlighted items through them.
     pub dim_others: bool,
+    /// (v0.5.0) Draw a highlighted item in its own colour instead of HIGHLIGHT.
+    pub own_highlight: bool,
 }
 
 impl Default for RenderOptions {
-    /// view Iso, 800 x 600, focus None, margin 0.1, white background, edges on, dim_others off.
+    /// view Iso, 800 x 600, focus None, margin 0.1, white background, edges on, dim_others and
+    /// own_highlight off.
     fn default() -> RenderOptions {
         RenderOptions {
             view: View::Iso,
@@ -62,6 +65,7 @@ impl Default for RenderOptions {
             background: [255, 255, 255],
             edges: true,
             dim_others: false,
+            own_highlight: false,
         }
     }
 }
@@ -186,6 +190,8 @@ impl Image {
 
 /// Colour used for highlighted items.
 pub const HIGHLIGHT: [u8; 3] = [230, 40, 40];
+/// (v0.5.0) Colour of the second element in a picture of a clash.
+pub const HIGHLIGHT_B: [u8; 3] = [40, 110, 230];
 /// Light direction (normalised before use).
 pub const LIGHT: Vec3 = [0.4, -0.5, 0.75];
 
@@ -248,6 +254,7 @@ pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
         light: plumb_math::normalize(LIGHT),
         background: opts.background,
         dim_others: opts.dim_others,
+        own_highlight: opts.own_highlight,
         bias: 1e-6 * cam.scale(),
     };
     let mut canvas = Canvas {

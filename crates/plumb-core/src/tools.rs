@@ -382,6 +382,7 @@ impl PlumbTools {
             highlight: references.clone(),
             focus: references,
             dim_others: None,
+            clash: None,
         };
         let rendered = self.session.render_detailed(&spec).ok()?;
         Some(image_content(&rendered.image))
@@ -584,7 +585,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "render".to_string(),
-            description: "Render the open model to a PNG image from a chosen view, with optional highlighting and focus.".to_string(),
+            description: "Render the open model to a PNG image from a chosen view, with optional highlighting and focus. To look at a clash, give its two elements as clash.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "description": "Render options. All properties are optional.",
@@ -622,9 +623,18 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                         ),
                         "description": "Elements to frame the camera on. Empty means the whole model."
                     },
+                    "clash": {
+                        "type": "array",
+                        "items": element_ref_schema(
+                            "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
+                        ),
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Two elements that clash. The first is drawn in red and the second in blue, and the picture is framed on the place where they meet. Use it instead of highlight and focus."
+                    },
                     "dim_others": {
                         "type": "boolean",
-                        "description": "Whether the other elements are dimmed and highlighted ones show through them. Defaults to true when highlight is non-empty."
+                        "description": "Whether the other elements are dimmed and highlighted ones show through them. Defaults to true when highlight is non-empty or clash is given."
                     }
                 },
                 "additionalProperties": false

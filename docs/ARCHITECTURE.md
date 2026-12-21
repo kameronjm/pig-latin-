@@ -680,8 +680,9 @@ pub struct RenderOptions {
     pub background: [u8; 3],
     pub edges: bool,
     pub dim_others: bool,
+    pub own_highlight: bool,   // v0.5.0: a highlighted item is drawn in its own colour, not in HIGHLIGHT
 }
-impl Default for RenderOptions { /* view: Iso, width: 800, height: 600, focus: None, margin: 0.1, background: [255,255,255], edges: true, dim_others: false */ }
+impl Default for RenderOptions { /* view: Iso, width: 800, height: 600, focus: None, margin: 0.1, background: [255,255,255], edges: true, dim_others: false, own_highlight: false */ }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Image { pub width: u32, pub height: u32, pub pixels: Vec<u8> }  // RGB, row-major, top row first
@@ -693,6 +694,7 @@ impl Image {
 }
 
 pub const HIGHLIGHT: [u8; 3] = [230, 40, 40];
+pub const HIGHLIGHT_B: [u8; 3] = [40, 110, 230];   // v0.5.0: the second element of a clash
 pub const LIGHT: Vec3 = [0.4, -0.5, 0.75];         // normalised before use
 
 pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image;
@@ -711,7 +713,7 @@ pub fn color_for_type(ifc_type: &str) -> [u8; 3];
 - Region R = `focus` if given, else the union of the AABBs of all non-empty item meshes. If R is empty, return a background-filled image.
 - Project R's 8 corners: `pu = dot(p, r)`, `pv = dot(p, u)`. Let `w = max pu - min pu`, `h = max pv - min pv`, `s = max(w, h, 1e-9)`. Expand the rectangle by `margin * s` on every side. Uniform scale `k = min(width / (w + 2*margin*s), height / (h + 2*margin*s))`. With `(cu, cv)` the rectangle centre, a point maps to screen `x = (pu - cu) * k + width / 2`, `y = height / 2 - (pv - cv) * k`.
 - A pixel (px, py) is covered by a triangle if its centre `(px + 0.5, py + 0.5)` lies inside or on the edge of the projected triangle. Depth = `dot(p, d)` (smaller is nearer), interpolated; a z-buffer keeps the nearest surface.
-- Flat shading: with `n = normalize(triangle normal)` and `L = normalize(LIGHT)`, each channel is `round(c * (0.35 + 0.65 * |dot(n, L)|))` (two-sided), clamped to 0..=255, where `c` is the item colour, or `HIGHLIGHT` when `highlight` is true.
+- Flat shading: with `n = normalize(triangle normal)` and `L = normalize(LIGHT)`, each channel is `round(c * (0.35 + 0.65 * |dot(n, L)|))` (two-sided), clamped to 0..=255, where `c` is the item colour, or `HIGHLIGHT` when `highlight` is true and `own_highlight` is not (v0.5.0).
 - `dim_others`: if true, every non-highlighted item's shaded colour is blended as `round(0.3 * shaded + 0.7 * background)` per channel. (v0.5.0) A highlighted item also shows through the others: where the nearest highlighted surface of a pixel is hidden behind another item, the pixel is `round(0.6 * h + 0.4 * o)` per channel, with `h` the pixel that the highlighted items alone give (same camera) and `o` the pixel without this rule. Every other pixel is as without the rule. With `dim_others: false` a hidden item stays hidden.
 - `edges`: if true, draw crease edges (edges whose two triangles' normals differ by more than 30 degrees, or edges used by one triangle) in the shaded colour x 0.5, depth-tested with a small bias. With `edges: false` every covered pixel has exactly its fill colour.
 - Degenerate triangles are skipped. Output is deterministic.
@@ -1109,7 +1111,8 @@ pub struct RenderSpec {
     #[serde(default)]
     pub focus: Vec<String>,                // element references
     #[serde(default)]
-    pub dim_others: Option<bool>,          // None = !highlight.is_empty()
+    pub dim_others: Option<bool>,          // None = !highlight.is_empty() || clash.is_some()
+    pub clash: Option<[String; 2]>,        // v0.5.0: two element references; not serialized when None
 }
 
 pub struct Session { /* private */ }
@@ -1241,12 +1244,13 @@ A Revit project can take longer to read than an MCP client waits for the server 
   - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
   - `ClashReport`: `set_a`/`set_b` are the set sizes; `total` is the number of clashes, that is every clash the engine finds before `spec.limit` is applied (v0.4.2); `clashes` is the engine's output, worst first (v0.5.0), truncated to `spec.limit` when given, each id turned into its `ElementRow`; `truncated` (v0.4.2) is `true` exactly when `spec.limit` is `Some(l)` and `l < total`, and `false` otherwise. This is the rule of `search_page` (`count > elements.len()`), so the two agree: `limit 0` with any match gives `truncated: true`.
   - (v0.5.0) Worst first: the hard clashes by `overlap`, largest first, then the clearance violations by `distance`, smallest first. Both are rounded to a micrometre for this, so clashes that differ only by rounding errors are equals, and equals stay in the engine's order (`a`, then `b`). So a limit keeps the clashes that matter most. `ClashRow::overlap` is the engine's `overlap` for a hard clash; it is `None`, and not serialized, for a clearance violation.
-- Parts (v0.5.0): a curtain wall or an assembled stair often has no shape of its own, because its parts are drawn. An entry of `elements()` without a mesh *stands for its parts*: the entries of `elements()` that an IFCRELAGGREGATES (4 RelatingObject, 5 RelatedObjects) relates to it and that have a mesh, and in place of a part without a mesh, that part's own parts, to any depth (a loop in the file ends the walk). This holds for `set_a` and `set_b` of `clash`, whose sizes count the parts, and for `highlight` and `focus` of `render`. An element that has a mesh never stands for its parts. An element without a mesh and without such parts counts for nothing, as before.
+- Parts (v0.5.0): a curtain wall or an assembled stair often has no shape of its own, because its parts are drawn. An entry of `elements()` without a mesh *stands for its parts*: the entries of `elements()` that an IFCRELAGGREGATES (4 RelatingObject, 5 RelatedObjects) relates to it and that have a mesh, and in place of a part without a mesh, that part's own parts, to any depth (a loop in the file ends the walk). This holds for `set_a` and `set_b` of `clash`, whose sizes count the parts, and for `highlight`, `focus` and `clash` of `render`. An element that has a mesh never stands for its parts. A room (an entry of `spatial()`) that has a mesh can be framed with `focus`, as before. An element without a mesh and without such parts counts for nothing, as before.
 - `render(spec)`:
   - Items: every entry of `elements()` that has a mesh, in `elements()` order, coloured with `color_for_type(ifc_type)`, highlighted when its id is in the resolved `highlight` list.
   - View names map to `View`. Width and height must be in 1..=4096. An unknown view, a size out of range or a reference that does not resolve -> `CoreError::Invalid`.
   - `focus`: when non-empty, `RenderOptions::focus` = the union of the mesh AABBs of the focused elements, or of the parts that stand for them (v0.5.0), inflated by 0.5 m. `Invalid` if none of them has a mesh.
-  - `dim_others` defaults to `!highlight.is_empty()`, so a highlighted element that other elements hide still shows (v0.5.0, see plumb-render). Every other render option keeps its default.
+  - `clash` (v0.5.0) draws a picture of two elements where they meet, instead of `highlight` and `focus`: `Invalid("give clash, or highlight and focus, not both")` when one of these is not empty. The first element (or the parts that stand for it) is highlighted in `HIGHLIGHT`, the second in `HIGHLIGHT_B` (`own_highlight`); one that is both is the first. An element of the two without geometry is `Invalid("element '<reference>' has no geometry")`. The picture is framed on the place where they meet: of all pairs of a mesh AABB of the first and one of the second, the pair with the largest overlap (the smallest extent of the intersection, as in plumb-clash) gives its intersection; when no pair intersects, the pair with the smallest distance gives the box between them (on each axis the common interval, or the gap). `RenderOptions::focus` is that box inflated by half of its largest extent, but at least by 1 m.
+  - `dim_others` defaults to `!highlight.is_empty()`, and to true with `clash`, so a highlighted element that other elements hide still shows (v0.5.0, see plumb-render). Every other render option keeps its default.
 - `apply(ops)` = `Editor::apply`, errors as `CoreError::Edit`. `undo`/`redo` = the editor's. `undo_depth`/`redo_depth` = `undo_len`/`redo_len`.
 - `save(path)` never writes a Revit file: it calls `check_write_target(path)` first (v0.4.1; this refuses every case v0.4 refused and more) and returns its error unchanged, and then nothing is written. Then (v0.4.2) it writes the session's pristine bytes when it has them and it is unedited, and otherwise `file()` as `StepFile::write` writes it, as before, and it returns the number of bytes it wrote (also for a target that is not a regular file, such as `/dev/null`, whose length stays 0). It does not change `path()`. (v0.4.3, unix) Both branches open the target the same way: for writing, created and truncated, with `O_NONBLOCK` and `O_NOCTTY`. plumb-core forbids unsafe code, so `O_NONBLOCK` is not cleared with `fcntl`; instead every write goes through a writer that retries a write failing with `WouldBlock` (a FIFO whose reader is slower than plumb, or a full terminal) after sleeping 1 ms, so the bytes and the count are as before. A FIFO that no process has open for reading is therefore an error at once instead of a wait that never ends: the open fails with `ENXIO`, and when the target is a FIFO `save` returns `CoreError::Io` whose message is `'<path>' is a FIFO that no process is reading, so nothing was written` (any other open error is returned unchanged). A FIFO with a reader, a device and a regular file are written as before.
 - (v0.4.2) Pristine bytes. `open` and `from_bytes` keep the bytes they parsed, for the life of the session, edits included: for a Revit file the STEP text of the import (`RevitImport::step`, byte for byte what `SOURCE_DATE_EPOCH=0 rvt-ifc <file>` writes); for an IFC file the input bytes exactly as read. `from_file` keeps none. A session is *unedited* when its undo stack is empty (`undo_depth() == 0`): a new session, a session whose edits were all undone (whatever `redo_depth()` is), and a session whose transactions all changed nothing (plumb-edit records no transaction for them, v0.4.2). A redo makes it edited again. A session whose edits restore the original text by other edits is edited, and is re-serialized.
@@ -1299,7 +1303,7 @@ plumb info <FILE> [--json]
 plumb search <FILE> [--type T]... [--name S] [--storey S] [--guid G]... [--prop [PSET.]NAME[=VALUE]] [--limit N] [--json]
 plumb show <FILE> <REF>... [--json]                 (v0.5.0)
 plumb clash <FILE> [--a TYPES] [--b TYPES] [--tolerance M] [--clearance M] [--limit N] [--fail-on-clash] [--json]
-plumb render <FILE> -o <PNG> [--view top|front|right|iso] [--width W] [--height H] [--highlight REF]... [--focus REF]...
+plumb render <FILE> -o <PNG> [--view top|front|right|iso] [--width W] [--height H] [--highlight REF]... [--focus REF]... [--clash REF REF]   (--clash: v0.5.0)
 plumb edit <FILE> --ops <JSON_FILE> -o <OUT_IFC> [--json]
 plumb gen -o <OUT_IFC> [--storeys N] [--bays-x N] [--bays-y N] [--bay-size M] [--storey-height M] [--ducts N] [--no-clash-ducts] [--metres] [--seed N] [--json]
 plumb convert <FILE> -o <OUT_IFC> [--json]          (v0.4)

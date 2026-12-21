@@ -157,6 +157,10 @@ enum Command {
         /// Element to frame the camera on (#id, id, GlobalId or eid:ElementId); repeatable.
         #[arg(long = "focus", value_name = "REF")]
         focus: Vec<String>,
+        /// Two elements that clash: draws the first in red and the second in blue, framed on the
+        /// place where they meet. Not with --highlight or --focus.
+        #[arg(long = "clash", value_name = "REF", num_args = 2)]
+        clash: Vec<String>,
     },
     /// Apply a JSON list of edit operations and write the result as IFC.
     #[command(after_help = EDIT_HELP)]
@@ -343,6 +347,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
             height,
             highlight,
             focus,
+            clash,
         } => commands::render(
             &file,
             &output,
@@ -352,6 +357,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
                 height,
                 highlight,
                 focus,
+                clash,
             },
         ),
         Command::Edit {

@@ -35,6 +35,7 @@ pub(crate) struct Ctx<'a> {
     pub light: Vec3,
     pub background: [u8; 3],
     pub dim_others: bool,
+    pub own_highlight: bool,
     /// Depth tolerance for edge lines.
     pub bias: f64,
 }
@@ -385,7 +386,7 @@ fn prepare_item(
     if mesh.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let base = if item.highlight {
+    let base = if item.highlight && !ctx.own_highlight {
         HIGHLIGHT
     } else {
         item.color
