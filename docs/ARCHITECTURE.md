@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.4.0)
+# plumb: architecture and API contract (v0.4.1)
 
 plumb is an open-source Rust toolkit for Revit building models. It opens Revit files (`.rvt` projects, `.rfa` families, `.rte` and `.rft` templates) directly, without Revit, through the clean-room Apache-2.0 reader rvt-rs, and it opens IFC (STEP Part 21) files too. It builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -518,6 +518,7 @@ All outputs are metres: multiply every length from the file (coordinates, depths
 - IFCBOOLEANRESULT and IFCBOOLEANCLIPPINGRESULT (0 Operator, 1 FirstOperand, 2 SecondOperand): DIFFERENCE and INTERSECTION -> the FirstOperand mesh only (the subtraction is not computed); UNION -> both operands appended.
 - IFCBOUNDINGBOX (0 Corner, 1 XDim, 2 YDim, 3 ZDim): the box from Corner. IFCBLOCK (0 Position, 1 XLength, 2 YLength, 3 ZLength): a box from the Position origin along +x, +y, +z. IFCRIGHTCIRCULARCYLINDER (0 Position, 1 Height, 2 Radius): z from 0 to Height, `circle_segments` sides.
 - IFCSWEPTDISKSOLID (0 Directrix: any curve of "Curves (v0.3)" or IFCINDEXEDPOLYCURVE, in 3D, 1 Radius, 2 InnerRadius, 3 StartParam, 4 EndParam): one closed `circle_segments`-sided prism per directrix segment (joints may overlap); InnerRadius and the parameters are ignored.
+- IFCFIXEDREFERENCESWEPTAREASOLID (v0.4.1; 0 SweptArea, 1 Position IFCAXIS2PLACEMENT3D or `$`, 2 Directrix: any curve of "Curves (v0.3)" or IFCINDEXEDPOLYCURVE, in 3D, 3 StartParam, 4 EndParam, 5 FixedReference IFCDIRECTION): the profile polygon of SweptArea is swept along each segment of the directrix's points; StartParam and EndParam are ignored, and a whole IFCCIRCLE or IFCELLIPSE directrix is closed, as for IFCSWEPTDISKSOLID. For the segment from `a` to `b`: `z = normalize(b - a)`, `x = normalize(F - dot(F, z) * z)` with `F` the FixedReference (if that is degenerate, any unit vector perpendicular to z), `y = cross(z, x)`; the profile point `(u, v)` goes to `a + u*x + v*y` and to `b + u*x + v*y`. Each segment gives one closed prism (caps triangulated with `triangulate_polygon`, sides two triangles per edge, outward-oriented); joints may overlap. The result is transformed by Position. A FixedReference that is not a reference is `Invalid`. Revit models exported by rvt-rs use it for sloped beams and braces.
 - Anything else -> `Err(Unsupported(type_name, id))`. Degenerate faces or caps (fewer than 3 distinct points, zero area) are skipped without error. Non-finite numbers -> `Invalid`.
 
 ### Curves (v0.3)
@@ -537,7 +538,7 @@ Curves become point lists in metres, after their own Position; a profile uses th
 
 ### Acceptance checklist (plumb-geom)
 
-Placement chains with a 90 degree rotation about z and a millimetre scale; every item type above; every curve rule of "Curves (v0.3)" (full circle and ellipse, trimmed lines by parameter and by point, trimmed circles in both senses with degree parameters, a Revit-style composite of polylines and quarter arcs with exact end points, nested composites); profile areas (rectangle exactly XDim x YDim; circle equals `n/2 * r^2 * sin(2pi/n)`; I-shape exactly `2*B*tf + (D - 2*tf)*tw`); a concave L-shaped polyline extrusion with exact volume; a faceted-brep cube's volume; a triangulated face set with PnIndex; a mapped item with scale and translation; boolean clipping uses the first operand; representation choice (Body preferred over Axis and Box); outward orientation (`signed_volume() > 0` for extrusions and closed breps); `Ok(None)` without a representation; `Unsupported` carrying the type name; `product_meshes` order.
+Placement chains with a 90 degree rotation about z and a millimetre scale; every item type above; every curve rule of "Curves (v0.3)" (full circle and ellipse, trimmed lines by parameter and by point, trimmed circles in both senses with degree parameters, a Revit-style composite of polylines and quarter arcs with exact end points, nested composites); profile areas (rectangle exactly XDim x YDim; circle equals `n/2 * r^2 * sin(2pi/n)`; I-shape exactly `2*B*tf + (D - 2*tf)*tw`); a concave L-shaped polyline extrusion with exact volume; a faceted-brep cube's volume; a triangulated face set with PnIndex; a mapped item with scale and translation; boolean clipping uses the first operand; representation choice (Body preferred over Axis and Box); outward orientation (`signed_volume() > 0` for extrusions and closed breps); `Ok(None)` without a representation; `Unsupported` carrying the type name; `product_meshes` order. v0.4.1, IFCFIXEDREFERENCESWEPTAREASOLID: a rectangle swept along a straight segment with its x axis on the FixedReference (exact vertices and volume), a sloped segment as rvt-rs writes it, a two-segment polyline (two closed prisms), a FixedReference along the segment, Position, millimetres, indexed and trimmed-line directrices, ignored parameters, a closed circle directrix, a zero-length directrix (empty mesh), a concave profile with exact volume, an unsupported directrix, a missing FixedReference (`Invalid`) and `product_mesh` of a member.
 
 ---
 
@@ -915,14 +916,14 @@ pub fn import_path(path: impl AsRef<std::path::Path>) -> Result<RevitImport, Rvt
   3. `rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default())`;
   4. the Revit file is dropped, then `rvt::ifc::step_writer::write_step_to(&run.model, &StepOptions { timestamp: Some(0) }, &mut step)` writes the STEP text into a `Vec<u8>`.
 
-  `reader` is `READER`; `partial` is `run.diagnostics.is_partial()`; `notes` is `run.notes`, each formatted with `Display`, in order. An error in step 1, 3 or 4 is `Read` with the error's `Display` text. A partial read is not an error.
+  `reader` is `READER`; `partial` is `run.diagnostics.is_partial()`, or `true` when step 2's `basic_file_info()` failed (v0.4.1: the file's basic information could not be read, so the import is incomplete); `notes` is `run.notes`, each formatted with `Display`, in order. An error in step 1, 3 or 4 is `Read` with the error's `Display` text. A partial read is not an error.
 - The STEP text is byte for byte what `SOURCE_DATE_EPOCH=0 rvt-ifc <file> -o <out>` (rvt-rs 0.29.0, no other options) writes, with `--allow-partial` added for a partial read. The fixed timestamp makes it deterministic.
 - `import_path(path)` reads the whole file (`Io` on failure) and calls `import_bytes`.
 - plumb-rvt itself never panics on malformed input. It does not catch panics inside rvt-rs.
 
 ### Acceptance checklist (plumb-rvt)
 
-`is_revit` on `CFB_MAGIC` alone, on IFC text, on an empty slice and on the first 7 bytes of `CFB_MAGIC`; `NotRevit` for IFC bytes; `Read` for `CFB_MAGIC` followed by garbage; `fixtures/rvt/synthetic-2024.rvt` imports to exactly the bytes of `fixtures/rvt/synthetic-2024.ifc` with `version == Some(2024)`, `build == Some("20230101_0000(x64)")`, `reader == READER`, `partial == false` and no notes, through both `import_path` and `import_bytes`; `import_path` of a missing file is `Io`.
+`is_revit` on `CFB_MAGIC` alone, on IFC text, on an empty slice and on the first 7 bytes of `CFB_MAGIC`; `NotRevit` for IFC bytes; `Read` for `CFB_MAGIC` followed by garbage; `fixtures/rvt/synthetic-2024.rvt` imports to exactly the bytes of `fixtures/rvt/synthetic-2024.ifc` with `version == Some(2024)`, `build == Some("20230101_0000(x64)")`, `reader == READER`, `partial == false` and no notes, through both `import_path` and `import_bytes`; `import_path` of a missing file is `Io`. v0.4.1: the first 16448 bytes of `fixtures/rvt/synthetic-2024.rvt` (cut inside its BasicFileInfo stream) import without error, with `partial == true`, `version == None`, `build == None`, at least one note, and STEP text equal to `fixtures/rvt/synthetic-2024-cut16448.ifc` (what `SOURCE_DATE_EPOCH=0 rvt-ifc` writes for the cut file).
 
 ---
 
@@ -1057,6 +1058,9 @@ impl PlumbTools {
     pub fn session_mut(&mut self) -> &mut Session;
 }
 impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
+
+/// v0.4.1: `Ok` when plumb may write a file at `path`, `Err(CoreError::Invalid)` when that could write a Revit file.
+pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreError>;
 ```
 
 ### Session semantics
@@ -1079,7 +1083,13 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
   - `focus`: when non-empty, `RenderOptions::focus` = the union of the focused elements' mesh AABBs, inflated by 0.5 m. `Invalid` if none of them has a mesh.
   - `dim_others` defaults to `!highlight.is_empty()`. Every other render option keeps its default.
 - `apply(ops)` = `Editor::apply`, errors as `CoreError::Edit`. `undo`/`redo` = the editor's. `undo_depth`/`redo_depth` = `undo_len`/`redo_len`.
-- `save(path)` writes `file()` with `StepFile::write`; it does not change `path()`. It never writes over a Revit file (v0.4): a `path` whose extension is `rvt`, `rfa`, `rte` or `rft` (ASCII case-insensitive), or that names an existing file whose first 8 bytes are `plumb_rvt::CFB_MAGIC`, is `CoreError::Invalid` with a message saying that plumb writes IFC only, and nothing is written.
+- `save(path)` writes `file()` with `StepFile::write`; it does not change `path()`. It never writes a Revit file: it calls `check_write_target(path)` first (v0.4.1; this refuses every case v0.4 refused and more) and returns its error unchanged, and then nothing is written.
+- `check_write_target(path)` (v0.4.1) writes nothing and reads at most the first 8 bytes of one existing file. It is `Err(CoreError::Invalid(message))`, with a message that contains `path.display()`, "Revit" and "IFC" (for example `plumb never writes Revit files: '<path>' is a Revit file name or an existing Revit file, so nothing was written; write IFC instead`), when:
+  1. the last component of `path`, or of a path in its chain of symbolic links (rule 4), has the extension `rvt`, `rfa`, `rte` or `rft`, or is exactly `.rvt`, `.rfa`, `.rte` or `.rft` (ASCII case-insensitive; `Path::extension` gives none for these names);
+  2. `path` names an existing regular file (`std::fs::metadata`, links followed, `is_file()`) whose first 8 bytes are `plumb_rvt::CFB_MAGIC`;
+  3. `path` names an existing regular file whose first bytes cannot be read: opening it or reading it fails (a file shorter than 8 bytes is not a failure);
+  4. `path` is a symbolic link (`std::fs::symlink_metadata`): its target (`std::fs::read_link`; a relative target is resolved against the link's parent directory) is checked by rule 1, and while that target is itself a link, so is the next one; a chain of more than 8 links (a loop included) is refused.
+  Otherwise `Ok(())`: a new file name, an existing IFC or other file, a directory, a FIFO or a device (nothing is opened), or a path whose parent does not exist (the write itself then fails).
 
 ### MCP tools
 
@@ -1095,6 +1105,8 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 Input schemas (`inputSchema`) are JSON Schema objects (`"type": "object"`) describing the arguments above, with a `description` on every property.
 
 ### Acceptance checklist (plumb-core)
+
+v0.4.1: `check_write_target` on every Revit extension in mixed case, on the names `.rvt` and `.RFA`, on `x.ifc.rvt` (refused) and `x.rvt.ifc` (allowed); on existing files holding exactly `CFB_MAGIC`, a 7-byte prefix of it, 5 bytes, nothing, and IFC text; on a directory, a FIFO (returns at once), a missing parent; on links to a compound file, to a missing `.rvt` and to a missing `.ifc`, a chain ending in a missing `.rvt`, a chain of 8 links (allowed) and of 9 (refused), and a loop; the message; `save` refusing through it and writing nothing.
 
 Open, from_bytes and from_file; resolve by `#id`, bare id and GlobalId; rows and search; details with property sets and bounds; mesh caching dropped after an edit; bounds of a generated model equal to its extents; summary fields; clash on a `plumb-gen` model finds exactly `expected_duct_beam_clashes` duct/beam hard clashes (ducts in `a`, beams in `b`) and none between doors and their host walls; render size, highlight and invalid arguments; apply/undo/redo/save round trip (saved file re-opens with the edit applied); each MCP tool's success and error results; preview images.
 
@@ -1124,14 +1136,16 @@ plumb bench <FILE> [--runs N] [--json]
 - Help texts call `<FILE>` a Revit (.rvt, .rfa) or IFC file, and element references `#id, id, GlobalId or eid:ElementId` (v0.4). `about`: "Inspect, search, clash-check, render, edit and convert Revit and IFC building models".
 - `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: `{"count": n, "elements": [ElementRow, ...]}` with `limit` applied by the query.
 - `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none). `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
-- `render`: writes the PNG of `Session::render`; prints the output path.
+- `render`: calls `plumb_core::check_write_target(-o)` first (v0.4.1: on `Err`, exit 1 with `error: <message>` and nothing written), then writes the PNG of `Session::render`; prints the output path.
 - `edit`: reads a JSON array of `EditOp`, applies it as one transaction, writes `-o`. `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
-- `gen`: writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
+- `gen`: calls `plumb_core::check_write_target(-o)` first (v0.4.1, like `render`), then writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
 - `mcp`: `plumb_mcp::Server::new(PlumbTools::new(session)).serve(stdin.lock(), stdout)`.
 - `bench`: times each stage `--runs` times (default 5) in-process and reports medians in milliseconds: `parse` (`StepFile::parse` from bytes already in memory), `index` (`IfcIndex::build`), `geometry` (`product_meshes` over all elements), `clash` (single-set test over all elements with meshes, tolerance 0.0, `fills_pairs` ignored), `render` (Iso, 800x600, all elements), `write` (`to_step_string`). `--json`: `{"file": path, "bytes": n, "runs": r, "entities": e, "elements": m, "meshes": k, "clashes": c, "parse_ms": ..., "index_ms": ..., "geometry_ms": ..., "clash_ms": ..., "render_ms": ..., "write_ms": ..., "parse_mb_per_s": ...}`. `file` is the path exactly as given on the command line; `bytes` the file size; `entities` the parsed file's `len()`; `elements` the index's `elements().len()`; `meshes` the number of elements whose `product_meshes` result is `Ok(Some(_))`; `clashes` the number of clashes the clash stage finds; `parse_mb_per_s` = `bytes / 1e6 / (parse_ms / 1000)`. Geometry uses `GeomOptions` with the index's length and angle scales, as `Session::mesh` does; render items are coloured with `color_for_type`, none highlighted. The CLI may depend on plumb-step, plumb-geom, plumb-clash and plumb-render directly for `bench`. Without `--json`, `bench` prints one line per stage with its median.
 - `bench` on a Revit file (v0.4): an `import` stage runs first, `plumb_rvt::import_bytes` on the file's bytes already in memory, timed `--runs` times like the other stages; `parse` then parses the last import's STEP text, and the session the later stages use is built from that text (`StepFile::parse` and `Session::from_file`), so the file is imported exactly `runs` times. An IFC file has no import stage. `--json` gains `"source_format"` (`"revit"` or `"ifc"`), `"import_ms"` (the median, or `null` for IFC) and `"step_bytes"` (the length of the STEP text parsed; `bytes` for IFC); `bytes` stays the input file's size, and `parse_mb_per_s` becomes `step_bytes / 1e6 / (parse_ms / 1000)`. Without `--json`, an `import` line comes before `parse` for a Revit file.
 
 ### Acceptance checklist (plumb-cli)
+
+v0.4.1: no subcommand writes a Revit file. `render -o` and `gen -o` refuse a `.rvt` name (nothing created), an existing Revit file (unchanged), a compound file under another name (unchanged), the name `.rvt`, and a dangling link to a `.rvt` path (no file created behind it), each with exit 1 and one `error:` line that mentions Revit; they still write to ordinary paths. `convert` and `edit` refuse the name `.rvt` and a dangling link to a `.rvt` path through `Session::save`.
 
 `--version`; each subcommand's `--json` output on a generated model (counts, clash totals equal to `expected_duct_beam_clashes`, edit round trip, gen summary); `--fail-on-clash` exit status; errors (missing file, bad ops JSON) exit 1 with `error:` on stderr; `render` writes a decodable PNG of the requested size; `mcp` answers `initialize`, `tools/list` (four tools) and a `query` call over stdin/stdout.
 

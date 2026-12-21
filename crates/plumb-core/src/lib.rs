@@ -40,6 +40,12 @@ pub enum CoreError {
     Revit(#[from] plumb_rvt::RvtError),
 }
 
+/// Refuses a write target that is, or leads to, a Revit file (v0.4.1). Writes nothing.
+pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreError> {
+    let _ = path;
+    todo!("plumb-core v0.4.1: check_write_target")
+}
+
 /// One element as a flat row: the output of `Session::row`, `Session::search` and the clash report.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ElementRow {
