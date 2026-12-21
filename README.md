@@ -298,6 +298,18 @@ error: entity #999999 not found
 
 Here `ops-bad.json` holds `[{"op":"set_name","id":999999,"value":"nope"}]`.
 
+Every operation is checked before any is applied. An operation must be a JSON object, and a key that its `op` does not take is an error that names the key, so a misspelled key cannot be skipped without notice. Here `ops-typo.json` holds `[{"op":"set_name","id":609,"valeu":"W-L1-S renamed"}]`:
+
+```
+plumb edit gen1.ifc --ops ops-typo.json -o ed-typo.ifc
+```
+
+```
+error: invalid ops JSON in 'ops-typo.json': unknown field `valeu`, expected `id` or `value` at line 1 column 52
+```
+
+The text operations (`set_name`, `set_description`, `set_object_type` and `set_tag`) need `value`. Write `"value":null` to clear the field. An operation without `value` stops the edit with `` missing field `value` ``. In each of these cases the exit status is 1 and no output file is written.
+
 An edit output must not be a Revit file name or an existing Revit file. See the refusal rule under `convert`.
 
 ### convert
@@ -375,6 +387,18 @@ The server answers `ping` with an empty result (`{}`). An unknown method gets a 
 | `edit` | `ops`, `undo`, `redo`, `save`, `preview` | Applies operations, undoes or redoes an edit, or saves the model as IFC. `preview` defaults to true, so an edit returns a PNG image as well as the changeset. Set `"preview":false` to get the changeset text only. |
 
 Element references can be `#id`, a bare id, a GlobalId, or `eid:<ElementId>` for Revit models. Invalid arguments and unresolved references come back as error results (`isError: true`). For example, `element "#999999"` returns `element reference '#999999' does not resolve`. They do not stop the server.
+
+Arguments are strict. A key that a tool does not take, at any depth, is an error result that names the key, and nothing is changed. Filters, clash sets and operations must be JSON objects. For example, this call misspells `preview`:
+
+```
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit","arguments":{"undo":true,"previw":false}}}
+```
+
+```
+{"jsonrpc":"2.0","id":5,"result":{"content":[{"text":"unknown argument 'previw' for edit; it takes ops, undo, redo, save and preview.","type":"text"}],"isError":true}}
+```
+
+A save to a FIFO that no process is reading returns an error result at once instead of waiting for a reader.
 
 ### bench
 
