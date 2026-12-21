@@ -288,12 +288,14 @@ fn show_hidden_highlights(canvas: &mut Canvas, ctx: &Ctx, items: &[RenderItem], 
         zbuf: &mut zbuf,
     };
     raster::draw_items(&mut alone, ctx, &highlighted, edges);
-    for (i, &depth) in zbuf.iter().enumerate() {
-        if depth.is_finite() && canvas.zbuf[i] + ctx.bias < depth {
-            for k in 3 * i..3 * i + 3 {
-                let mixed = HIDDEN_SHARE * f64::from(pixels[k])
-                    + (1.0 - HIDDEN_SHARE) * f64::from(canvas.pixels[k]);
-                canvas.pixels[k] = mixed.round() as u8;
+    let front = canvas.pixels.chunks_exact_mut(3).zip(canvas.zbuf.iter());
+    let behind = pixels.chunks_exact(3).zip(zbuf.iter());
+    for ((pixel, &near), (red, &depth)) in front.zip(behind) {
+        if depth.is_finite() && near + ctx.bias < depth {
+            for (channel, &r) in pixel.iter_mut().zip(red) {
+                let mixed =
+                    HIDDEN_SHARE * f64::from(r) + (1.0 - HIDDEN_SHARE) * f64::from(*channel);
+                *channel = mixed.round() as u8;
             }
         }
     }
