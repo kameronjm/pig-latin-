@@ -234,6 +234,19 @@ pub struct ClashReport {
     pub total: usize,
     /// The clashes, truncated to the requested limit.
     pub clashes: Vec<ClashRow>,
+    /// (v0.4.2) True exactly when a limit is given and it is below `total`.
+    pub truncated: bool,
+}
+
+/// (v0.4.2) One page of search results: the output of `Session::search_page`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SearchPage {
+    /// Every match of the query, with its limit ignored.
+    pub count: usize,
+    /// `count > elements.len()`: a limit is given and fewer matches are listed than exist.
+    pub truncated: bool,
+    /// The first `limit` matches (all of them without a limit), in index order.
+    pub elements: Vec<ElementRow>,
 }
 
 /// Render request: the input of `Session::render` and the `render` MCP tool.

@@ -202,7 +202,11 @@ fn content_restored_to_identical_is_not_modified() {
         .apply(&[set_name(10, "Zed"), set_name(10, "Wall A")])
         .unwrap();
     assert_eq!(cs, Changeset::default());
-    assert_eq!(ed.undo_len(), 1, "the transaction is still recorded");
+    assert_eq!(
+        ed.undo_len(),
+        0,
+        "a transaction whose changeset is empty records nothing (v0.4.2)"
+    );
     assert_eq!(ed.file(), &model());
 }
 

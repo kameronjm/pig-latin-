@@ -65,18 +65,34 @@ fn search_matches_the_library_result_for_type_union() {
 #[test]
 fn search_limit_truncates_and_reports_the_truncated_count() {
     let dir = TempDir::new("search-limit");
-    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let (model, summary) = write_model(&dir, "m.ifc", &default_opts());
     let json = search_json(&model, &["--type", "IfcBeam", "--limit", "5"]);
-    assert_eq!(json["count"], 5);
+    // v0.4.2: `count` is every match, not the number listed.
+    assert_eq!(
+        json["count"], summary.beams,
+        "count is every beam, got {json}"
+    );
+    assert_eq!(
+        json["truncated"], true,
+        "5 of the beams are listed, got {json}"
+    );
     assert_eq!(json["elements"].as_array().expect("elements").len(), 5);
 }
 
 #[test]
 fn search_limit_zero_returns_nothing() {
     let dir = TempDir::new("search-limit0");
-    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let (model, summary) = write_model(&dir, "m.ifc", &default_opts());
     let json = search_json(&model, &["--type", "IfcBeam", "--limit", "0"]);
-    assert_eq!(json["count"], 0);
+    // v0.4.2: `count` is every match; with `--limit 0` nothing is listed and the page is truncated.
+    assert_eq!(
+        json["count"], summary.beams,
+        "--limit 0 still counts every beam, got {json}"
+    );
+    assert_eq!(
+        json["truncated"], true,
+        "--limit 0 with beams is truncated, got {json}"
+    );
     assert_eq!(json["elements"], serde_json::json!([]));
 }
 

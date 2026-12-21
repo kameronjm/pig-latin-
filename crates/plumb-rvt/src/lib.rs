@@ -93,6 +93,19 @@ fn read_error(error: impl std::fmt::Display) -> RvtError {
     RvtError::Read(error.to_string())
 }
 
+/// (v0.4.2) Installs, once per process, a panic hook that is silent for panics caught by the
+/// plumb-rvt guard and otherwise defers to the hook installed before it.
+pub fn quiet_guarded_panics() {
+    todo!("v0.4.2: quiet_guarded_panics")
+}
+
+/// (v0.4.2) Runs `f` through the guard used for every rvt-rs call. For acceptance tests only.
+#[doc(hidden)]
+pub fn guard_for_tests<T>(f: impl FnOnce() -> T) -> Result<T, RvtError> {
+    let _ = f;
+    todo!("v0.4.2: guard_for_tests")
+}
+
 /// Reads the Revit file at `path` into IFC4 STEP text.
 pub fn import_path(path: impl AsRef<Path>) -> Result<RevitImport, RvtError> {
     let bytes = std::fs::read(path)?;

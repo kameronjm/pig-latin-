@@ -2,7 +2,7 @@
 
 use crate::{
     Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
-    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, View,
+    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, View,
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
@@ -147,6 +147,12 @@ impl Session {
             .collect()
     }
 
+    /// (v0.4.2) Every match of `query` counted, the first `query.limit` of them listed.
+    pub fn search_page(&self, query: &Query) -> SearchPage {
+        let _ = query;
+        todo!("v0.4.2: Session::search_page")
+    }
+
     /// Full detail of an element; `None` if it has no row. Computes its mesh bounds.
     pub fn details(&mut self, id: EntityId) -> Option<ElementDetails> {
         let info = self.index.element(id)?;
@@ -221,6 +227,8 @@ impl Session {
                 set_b: size_b,
                 total: 0,
                 clashes: Vec::new(),
+                // v0.4.2 skeleton: not computed yet.
+                truncated: false,
             };
         }
 
@@ -264,6 +272,8 @@ impl Session {
             set_b: size_b,
             total,
             clashes,
+            // v0.4.2 skeleton: not computed yet.
+            truncated: false,
         }
     }
 

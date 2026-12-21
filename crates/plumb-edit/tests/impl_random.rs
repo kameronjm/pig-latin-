@@ -152,7 +152,11 @@ fn run_sequence(seed: u64, steps: usize) -> (usize, usize) {
                     ed.file(),
                     "write/parse round trip, batch {batch:?}"
                 );
-                states.push(ed.file().clone());
+                // (v0.4.2) A batch whose changeset is empty records nothing: no state, no undo step.
+                let empty = cs.added.is_empty() && cs.modified.is_empty() && cs.removed.is_empty();
+                if !empty {
+                    states.push(ed.file().clone());
+                }
                 ok += 1;
             }
             Err(err) => {

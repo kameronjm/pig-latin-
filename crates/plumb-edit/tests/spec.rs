@@ -565,7 +565,11 @@ fn setting_the_same_value_is_not_reported_as_modified() {
     let mut ed = Editor::new(model(BASE));
     let changes = ed.apply(&[set_name(5, Some("Wall A"))]).unwrap();
     assert_eq!(changes, Changeset::default());
-    assert_eq!(ed.undo_len(), 1, "the transaction is still recorded");
+    assert_eq!(
+        ed.undo_len(),
+        0,
+        "a transaction whose changeset is empty records nothing (v0.4.2)"
+    );
 }
 
 #[test]
@@ -1526,11 +1530,14 @@ fn error_variant_not_rooted_for_point_target() {
 }
 
 #[test]
-fn error_variant_not_rooted_for_argument_0_that_is_not_22_characters() {
-    // IFCPROPERTYSINGLEVALUE('Short',...) has no GlobalId.
+fn error_variant_bad_global_id_for_argument_0_that_is_not_22_characters() {
+    // IFCPROPERTYSINGLEVALUE('Short',...) has a 5-character GlobalId; an IFC GlobalId has 22 (v0.4.2).
     let mut ed = Editor::new(model(BASE));
     let err = ed.apply(&[set_name(30, Some("x"))]).unwrap_err();
-    assert!(matches!(err, EditError::NotRooted(30)));
+    assert!(
+        matches!(err, EditError::BadGlobalId(30, 5)),
+        "gave {err:?}, expected BadGlobalId(30, 5)"
+    );
 }
 
 #[test]

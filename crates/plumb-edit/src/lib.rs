@@ -91,6 +91,9 @@ pub enum EditError {
     NotFound(EntityId),
     #[error("entity #{0} has no GlobalId")]
     NotRooted(EntityId),
+    /// (v0.4.2) Argument 0 is a String whose length in characters is not 22.
+    #[error("entity #{0} has a GlobalId of {1} characters; an IFC GlobalId has 22")]
+    BadGlobalId(EntityId, usize),
     #[error("entity #{0} has no editable placement")]
     NoPlacement(EntityId),
     #[error("invalid edit: {0}")]

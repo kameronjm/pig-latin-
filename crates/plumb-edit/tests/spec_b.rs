@@ -1776,13 +1776,16 @@ fn delete_of_rooted_set_deletes_the_relationship_that_refers_to_it_directly() {
 }
 
 #[test]
-fn delete_of_unrooted_property_is_not_rooted_and_changes_nothing() {
-    // Boss fix: #50 is an IFCPROPERTYSINGLEVALUE whose argument 0 is 'Width', not a 22-character GlobalId,
-    // and the contract requires every op target (Delete included) to be rooted.
+fn delete_of_property_with_a_5_character_global_id_is_bad_global_id_and_changes_nothing() {
+    // #50 is an IFCPROPERTYSINGLEVALUE whose argument 0 is 'Width' (5 characters). An IFC GlobalId has 22
+    // characters, so the op is refused with BadGlobalId (v0.4.2), checked before any change.
     let original = model(&wall_with_pset());
     let mut ed = Editor::new(original.clone());
     let err = ed.apply(&[EditOp::Delete { id: 50 }]).unwrap_err();
-    assert!(matches!(err, EditError::NotRooted(50)));
+    assert!(
+        matches!(err, EditError::BadGlobalId(50, 5)),
+        "gave {err:?}, expected BadGlobalId(50, 5)"
+    );
     assert_eq!(ed.file(), &original);
     assert_eq!(ed.undo_len(), 0);
 }
@@ -1863,11 +1866,14 @@ fn every_op_on_unrooted_point_reports_not_rooted() {
 }
 
 #[test]
-fn name_on_entity_with_21_char_first_argument_is_not_rooted() {
+fn name_on_entity_with_21_char_first_argument_is_bad_global_id() {
     let data = format!("{PLACE}#20=IFCWALL('abcdefghijklmnopqrstu',$,'Wall A',$,$,#14,$,$,$);\n");
     let mut ed = Editor::new(model(&data));
     let err = expect_err(ed.apply(&[rename(20, "x")]));
-    assert!(matches!(err, EditError::NotRooted(20)));
+    assert!(
+        matches!(err, EditError::BadGlobalId(20, 21)),
+        "gave {err:?}, expected BadGlobalId(20, 21)"
+    );
 }
 
 #[test]
