@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![allow(unused_variables, dead_code)]
 //! plumb-rvt: Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) read through rvt-rs into IFC4 STEP
 //! text in memory.
 //!
@@ -53,15 +52,47 @@ pub struct RevitImport {
 
 /// True if `bytes` starts with `CFB_MAGIC`.
 pub fn is_revit(bytes: &[u8]) -> bool {
-    todo!("plumb-rvt v0.4: is_revit")
+    bytes.starts_with(&CFB_MAGIC)
 }
 
 /// Reads a Revit file from its bytes into IFC4 STEP text.
 pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
-    todo!("plumb-rvt v0.4: import_bytes")
+    if !is_revit(&bytes) {
+        return Err(RvtError::NotRevit);
+    }
+    let mut file = rvt::RevitFile::open_bytes(bytes).map_err(read_error)?;
+    let (version, build) = match file.basic_file_info() {
+        Ok(info) => (Some(info.version).filter(|&v| v != 0), info.build),
+        Err(_) => (None, None),
+    };
+    let run =
+        rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default()).map_err(read_error)?;
+    let partial = run.diagnostics.is_partial();
+    let notes: Vec<String> = run.notes.iter().map(ToString::to_string).collect();
+    // The Revit file is no longer needed; drop it before the STEP text is written.
+    drop(file);
+    let mut step = Vec::new();
+    let options = rvt::ifc::step_writer::StepOptions { timestamp: Some(0) };
+    rvt::ifc::step_writer::write_step_to(&run.model, &options, &mut step).map_err(read_error)?;
+    Ok(RevitImport {
+        step,
+        source: RevitSource {
+            version,
+            build,
+            reader: READER.to_string(),
+            partial,
+            notes,
+        },
+    })
+}
+
+/// Maps an error of rvt-rs or of the STEP writer to `RvtError::Read` with its text.
+fn read_error(error: impl std::fmt::Display) -> RvtError {
+    RvtError::Read(error.to_string())
 }
 
 /// Reads the Revit file at `path` into IFC4 STEP text.
 pub fn import_path(path: impl AsRef<Path>) -> Result<RevitImport, RvtError> {
-    todo!("plumb-rvt v0.4: import_path")
+    let bytes = std::fs::read(path)?;
+    import_bytes(bytes)
 }

@@ -196,10 +196,13 @@ fn mcp_stdout_holds_only_json_rpc_lines() {
 
 // ---- bench -------------------------------------------------------------------------------
 
-const BENCH_KEYS: [&str; 14] = [
+const BENCH_KEYS: [&str; 17] = [
     "file",
     "bytes",
     "runs",
+    "source_format",
+    "import_ms",
+    "step_bytes",
     "entities",
     "elements",
     "meshes",

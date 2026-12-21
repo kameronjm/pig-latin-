@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! The `plumb` command-line binary: inspect, search, clash-check, render, edit, generate and
-//! serve IFC models. Contract: docs/ARCHITECTURE.md, section "plumb-cli: the `plumb` binary".
+//! The `plumb` command-line binary: inspect, search, clash-check, render, edit, convert, generate
+//! and serve Revit and IFC models. Contract: docs/ARCHITECTURE.md, section "plumb-cli: the `plumb` binary".
 //!
 //! Every failure prints `error: <message>` on stderr and exits with status 1. The only other
 //! non-zero status is 2, used by `clash --fail-on-clash` after the report has been printed.
@@ -21,7 +21,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "plumb",
     version,
-    about = "Inspect, search, clash-check, render, edit and generate IFC building models"
+    about = "Inspect, search, clash-check, render, edit and convert Revit and IFC building models"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -31,9 +31,9 @@ struct Cli {
 /// The subcommands.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Print an overview of an IFC model.
+    /// Print an overview of a Revit or IFC model.
     Info {
-        /// IFC file (STEP Part 21).
+        /// Revit (.rvt, .rfa) or IFC file (STEP Part 21).
         file: PathBuf,
         /// Print the model summary as one JSON document.
         #[arg(long)]
@@ -41,7 +41,7 @@ enum Command {
     },
     /// Search elements by type, name, storey, GlobalId or property.
     Search {
-        /// IFC file.
+        /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// Canonical IFC type name, e.g. IfcWall; repeatable.
         #[arg(long = "type", value_name = "T")]
@@ -67,7 +67,7 @@ enum Command {
     },
     /// Find hard clashes and clearance violations between elements.
     Clash {
-        /// IFC file.
+        /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// Comma-separated types for set A (default: every element).
         #[arg(long, value_name = "TYPES")]
@@ -93,7 +93,7 @@ enum Command {
     },
     /// Render a PNG view of the model.
     Render {
-        /// IFC file.
+        /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// Output PNG path.
         #[arg(short = 'o', long, value_name = "PNG")]
@@ -107,16 +107,16 @@ enum Command {
         /// Image height in pixels, 1..=4096 (default 600).
         #[arg(long, value_name = "H")]
         height: Option<u32>,
-        /// Element to highlight (#id, id or GlobalId); repeatable.
+        /// Element to highlight (#id, id, GlobalId or eid:ElementId); repeatable.
         #[arg(long = "highlight", value_name = "REF")]
         highlight: Vec<String>,
-        /// Element to frame the camera on (#id, id or GlobalId); repeatable.
+        /// Element to frame the camera on (#id, id, GlobalId or eid:ElementId); repeatable.
         #[arg(long = "focus", value_name = "REF")]
         focus: Vec<String>,
     },
     /// Apply a JSON list of edit operations and write the result as IFC.
     Edit {
-        /// IFC file.
+        /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// JSON file holding an array of edit operations.
         #[arg(long, value_name = "JSON_FILE")]
@@ -125,6 +125,17 @@ enum Command {
         #[arg(short = 'o', long, value_name = "OUT_IFC")]
         output: PathBuf,
         /// Print the changeset as one JSON document.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert a Revit or IFC file to an IFC file (plumb never writes Revit files).
+    Convert {
+        /// Revit (.rvt, .rfa) or IFC file.
+        file: PathBuf,
+        /// Output IFC path.
+        #[arg(short = 'o', long, value_name = "OUT_IFC")]
+        output: PathBuf,
+        /// Print the result as one JSON document.
         #[arg(long)]
         json: bool,
     },
@@ -166,12 +177,12 @@ enum Command {
     },
     /// Serve the model to Claude over MCP (JSON-RPC on stdin and stdout).
     Mcp {
-        /// IFC file to serve.
+        /// Revit (.rvt, .rfa) or IFC file to serve.
         file: PathBuf,
     },
-    /// Time the parse, index, geometry, clash, render and write stages.
+    /// Time the import (Revit files only), parse, index, geometry, clash, render and write stages.
     Bench {
-        /// IFC file.
+        /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// Repetitions per stage (default 5).
         #[arg(long, value_name = "N")]
@@ -297,6 +308,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
             output,
             json,
         } => commands::edit(&file, &ops, &output, json),
+        Command::Convert { file, output, json } => commands::convert(&file, &output, json),
         Command::Gen {
             output,
             storeys,

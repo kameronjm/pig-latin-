@@ -42,18 +42,31 @@ pub(crate) struct Rendered {
 }
 
 impl Session {
-    /// Reads and parses the IFC file at `path`, and remembers the path.
+    /// Reads the file at `path` and remembers the path. A Revit file (detected by its content,
+    /// not its name) is imported through plumb-rvt; anything else is parsed as IFC.
     pub fn open(path: impl AsRef<Path>) -> Result<Session, CoreError> {
         let path = path.as_ref();
-        let file = StepFile::read(path)?;
-        let mut session = Session::from_file(file);
+        let bytes = std::fs::read(path)?;
+        let mut session = Session::from_owned_bytes(bytes)?;
         session.path = Some(path.to_path_buf());
         Ok(session)
     }
 
-    /// Parses an IFC file from bytes. `path()` is `None`.
+    /// Opens bytes as a Revit file (detected by content, through plumb-rvt) or as IFC text.
+    /// `path()` is `None`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Session, CoreError> {
-        Ok(Session::from_file(StepFile::parse(bytes)?))
+        Session::from_owned_bytes(bytes.to_vec())
+    }
+
+    /// The shared body of `open` and `from_bytes`.
+    fn from_owned_bytes(bytes: Vec<u8>) -> Result<Session, CoreError> {
+        if plumb_rvt::is_revit(&bytes) {
+            let import = plumb_rvt::import_bytes(bytes)?;
+            let mut session = Session::from_file(StepFile::parse(&import.step)?);
+            session.source = Some(import.source);
+            return Ok(session);
+        }
+        Ok(Session::from_file(StepFile::parse(&bytes)?))
     }
 
     /// Wraps an already parsed file. `path()` is `None`.
@@ -89,9 +102,22 @@ impl Session {
         &self.index
     }
 
-    /// Resolves an element reference: `#<digits>`, `<digits>` or a GlobalId. `None` if it does not resolve.
+    /// Resolves an element reference: `#<digits>`, `<digits>`, a GlobalId, or `eid:<ElementId>`
+    /// (v0.4, the Revit ElementId kept as the element's tag). `None` if it does not resolve.
     pub fn resolve(&self, reference: &str) -> Option<EntityId> {
         let text = reference.trim();
+        if let Some(rest) = strip_eid_prefix(text) {
+            // An ElementId reference is never looked up as a GlobalId.
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return self
+                .index
+                .elements()
+                .iter()
+                .find(|info| info.tag.as_deref() == Some(rest))
+                .map(|info| info.id);
+        }
         let digits = text.strip_prefix('#').unwrap_or(text);
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
             if let Some(info) = digits
@@ -277,8 +303,17 @@ impl Session {
         self.editor.redo_len()
     }
 
-    /// Writes the current file to `path`. Does not change `path()`.
+    /// Writes the current file to `path` as IFC. Does not change `path()`. A Revit file is never
+    /// written (v0.4): a path with a Revit extension, or one that names an existing compound
+    /// file, is `CoreError::Invalid` and nothing is written.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
+        let path = path.as_ref();
+        if is_revit_path(path) || names_revit_file(path) {
+            return Err(CoreError::Invalid(format!(
+                "plumb writes IFC only; '{}' would be a Revit file, so nothing was written",
+                path.display()
+            )));
+        }
         self.editor.file().write(path)?;
         Ok(())
     }
@@ -411,6 +446,40 @@ impl Session {
             })
             .collect()
     }
+}
+
+/// The text after an ASCII case-insensitive `eid:` prefix, if `text` has one.
+fn strip_eid_prefix(text: &str) -> Option<&str> {
+    let head = text.get(..4)?;
+    head.eq_ignore_ascii_case("eid:").then(|| &text[4..])
+}
+
+/// True if the extension names a Revit file: rvt, rfa, rte or rft, ASCII case-insensitively.
+fn is_revit_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["rvt", "rfa", "rte", "rft"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+/// True if `path` names an existing file that starts with the compound-file signature.
+fn names_revit_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(plumb_rvt::CFB_MAGIC.len());
+    if file
+        .take(plumb_rvt::CFB_MAGIC.len() as u64)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return false;
+    }
+    plumb_rvt::is_revit(&head)
 }
 
 /// Builds the row of an index entry, with the name of its storey.

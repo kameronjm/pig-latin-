@@ -43,6 +43,24 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
         return Ok(OK);
     }
     say!("file: {}", file.display());
+    if let Some(source) = &summary.source {
+        let version = source
+            .version
+            .map_or_else(|| "unknown".to_string(), |v| v.to_string());
+        let build = source.build.as_deref().unwrap_or("unknown");
+        say!(
+            "source: Revit {}, build {}, read with {}",
+            version,
+            build,
+            source.reader
+        );
+        if source.partial {
+            say!("partial read: some streams were not read whole");
+        }
+        for note in &source.notes {
+            say!("note: {note}");
+        }
+    }
     say!("schema: {}", summary.schema);
     say!("entities: {}", summary.entities);
     say!("elements: {}", summary.elements);
@@ -241,6 +259,36 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
             changeset.removed.len()
         );
         say!("wrote '{}' ({} entities)", output.display(), entities);
+    }
+    Ok(OK)
+}
+
+/// `plumb convert` (v0.4): writes the model of a Revit or IFC file as IFC. Refuses a Revit target
+/// through `Session::save`, so nothing is written then.
+pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
+    let session = open(file)?;
+    session
+        .save(output)
+        .with_context(|| format!("cannot write '{}'", output.display()))?;
+    let entities = session.file().len();
+    let elements = session.index().elements().len();
+    if json {
+        let bytes = fs::metadata(output)
+            .with_context(|| format!("cannot read '{}'", output.display()))?
+            .len();
+        print_json(&json!({
+            "source": session.source(),
+            "entities": entities,
+            "elements": elements,
+            "bytes": bytes,
+        }))?;
+    } else {
+        say!(
+            "wrote '{}' ({} entities, {} elements)",
+            output.display(),
+            entities,
+            elements
+        );
     }
     Ok(OK)
 }

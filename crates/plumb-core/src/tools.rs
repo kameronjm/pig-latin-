@@ -13,12 +13,15 @@ const DEFAULT_QUERY_LIMIT: usize = 100;
 /// Default maximum number of clashes returned by the `clash` tool.
 const DEFAULT_CLASH_LIMIT: usize = 100;
 /// Instructions returned from `initialize`.
-const INSTRUCTIONS: &str = "This server holds one open IFC building model. \
-Use query to summarise the model, look up one element by reference, or search for elements by \
-type, name, storey, GlobalId or property. Use clash to find hard clashes and clearance violations \
-between two sets of elements. Use render to draw the model as a PNG from a view, optionally \
-highlighting and focusing elements. Use edit to apply edit operations, undo or redo the last \
-edit, or save the model to a file; edits return a preview image unless preview is false.";
+const INSTRUCTIONS: &str = "This server holds one open IFC building model, read from a Revit \
+file (.rvt, .rfa) or an IFC file. Use query to summarise the model, look up one element by \
+reference, or search for elements by type, name, storey, GlobalId or property. An element can be \
+referenced by #id, a bare id, a GlobalId or, for Revit models, eid:<ElementId>. Use clash to find \
+hard clashes and clearance violations between two sets of elements. Use render to draw the model \
+as a PNG from a view, optionally highlighting and focusing elements. Use edit to apply edit \
+operations, undo or redo the last edit, or save the model to a file. Edits stay in memory until \
+saved, and are saved as IFC, never as a Revit file; edits return a preview image unless preview \
+is false.";
 
 /// The MCP tool handler: four tools over one open Session.
 pub struct PlumbTools {
@@ -63,13 +66,13 @@ impl ToolHandler for PlumbTools {
         vec![
             ToolDef {
                 name: "query".to_string(),
-                description: "Summarise the open IFC model, look up one element in detail, or search for elements.".to_string(),
+                description: "Summarise the open model, look up one element in detail, or search for elements.".to_string(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "description": "Give nothing for the model summary, element for one element, or filter to search. Do not give both element and filter.",
                     "properties": {
                         "element": element_ref_schema(
-                            "Element reference: \"#<id>\", a bare id, or an IFC GlobalId. Returns the element's details."
+                            "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\". Returns the element's details."
                         ),
                         "filter": query_schema(),
                         "properties": {
@@ -144,14 +147,14 @@ impl ToolHandler for PlumbTools {
                         "highlight": {
                             "type": "array",
                             "items": element_ref_schema(
-                                "Element reference: \"#<id>\", a bare id, or an IFC GlobalId."
+                                "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
                             ),
                             "description": "Elements to draw highlighted in red."
                         },
                         "focus": {
                             "type": "array",
                             "items": element_ref_schema(
-                                "Element reference: \"#<id>\", a bare id, or an IFC GlobalId."
+                                "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
                             ),
                             "description": "Elements to frame the camera on. Empty means the whole model."
                         },
@@ -229,7 +232,7 @@ impl ToolHandler for PlumbTools {
                         },
                         "save": {
                             "type": "string",
-                            "description": "File path to write the current model to."
+                            "description": "File path to write the current model to, as IFC. A Revit file path (.rvt, .rfa, .rte, .rft) is refused."
                         },
                         "preview": {
                             "type": "boolean",
