@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! The `plumb` command-line binary: inspect, search, clash-check, render, edit, convert, generate
-//! and serve Revit and IFC models. Contract: docs/ARCHITECTURE.md, section "plumb-cli: the `plumb` binary".
+//! The `plumb` command-line binary: inspect, search, show, clash-check, render, edit, convert,
+//! generate and serve Revit and IFC models. Contract: docs/ARCHITECTURE.md, section "plumb-cli: the `plumb` binary".
 //!
 //! Every failure prints `error: <message>` on stderr and exits with status 1. The only other
 //! non-zero status is 2, used by `clash --fail-on-clash` after the report has been printed.
@@ -15,6 +15,36 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
+
+/// The end of `plumb edit --help` (v0.5.0): one example of every operation. A test reads them.
+const EDIT_HELP: &str = r#"Operations. The file holds a list of these; either all of them are applied or none:
+  {"op":"set_name","id":609,"value":"New name"}
+  {"op":"set_description","id":609,"value":"Check with structure"}
+  {"op":"set_object_type","id":609,"value":"New type name"}
+  {"op":"set_tag","id":609,"value":"W-101"}
+  {"op":"move","id":609,"delta":[0.5,0,0]}
+  {"op":"set_property","id":609,"pset":"Pset_WallCommon","name":"FireRating","value":"1 HR"}
+  {"op":"remove_property","id":609,"pset":"Pset_WallCommon","name":"FireRating"}
+  {"op":"delete","id":609}
+
+The id is the number after the # in the output of search and show. A null value clears a name,
+description, object type or tag. A property value is text, a number, true or false. A move is in
+the model's length unit, which info shows, along the axes of the element's parent."#;
+
+/// The end of `plumb search --help` (v0.5.0).
+const SEARCH_HELP: &str = r#"Examples:
+  plumb search model.rvt --type IfcDoor --storey "Level 2"
+  plumb search model.rvt --prop Pset_WallCommon.IsExternal=true --json
+
+An element must match every option that is given. Upper and lower case count as the same, except
+in a GlobalId. Use show to see everything about one element."#;
+
+/// The end of `plumb clash --help` (v0.5.0).
+const CLASH_HELP: &str = r#"Example:
+  plumb clash model.rvt --a IfcDuctSegment,IfcPipeSegment --b IfcBeam --tolerance 0.01
+
+At tolerance 0, elements that only touch are clashes too; 0.01 leaves out most of those. A door or
+window is not checked against the wall it sits in."#;
 
 /// Command-line interface of `plumb`.
 #[derive(Debug, Parser)]
@@ -40,48 +70,61 @@ enum Command {
         json: bool,
     },
     /// Search elements by type, name, storey, GlobalId or property.
+    #[command(after_help = SEARCH_HELP)]
     Search {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// Canonical IFC type name, e.g. IfcWall; repeatable.
+        /// IFC type, such as IfcWall, with the types derived from it; repeatable.
         #[arg(long = "type", value_name = "T")]
         types: Vec<String>,
-        /// Element name filter.
+        /// Text that the element's name contains.
         #[arg(long, value_name = "S")]
         name: Option<String>,
-        /// Storey name filter.
+        /// Text that the name of the element's storey contains.
         #[arg(long, value_name = "S")]
         storey: Option<String>,
         /// GlobalId to match exactly; repeatable.
         #[arg(long = "guid", value_name = "G")]
         guids: Vec<String>,
-        /// Property filter: [PSET.]NAME[=VALUE].
+        /// Property that the element has, with this value if one is given.
         #[arg(long, value_name = "[PSET.]NAME[=VALUE]")]
         prop: Option<String>,
-        /// Maximum number of elements returned.
+        /// List at most N elements (default: all); the count is still of all of them.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         /// Print the result as one JSON document.
         #[arg(long)]
         json: bool,
     },
+    /// Show everything about one or more elements: type, tag, bounds and properties.
+    Show {
+        /// Revit (.rvt, .rfa) or IFC file.
+        file: PathBuf,
+        /// Element to show (#id, id, GlobalId or eid:ElementId); repeatable.
+        #[arg(value_name = "REF", required = true)]
+        references: Vec<String>,
+        /// Print the elements as one JSON document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Find hard clashes and clearance violations between elements.
+    #[command(after_help = CLASH_HELP)]
     Clash {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// Comma-separated types for set A (default: every element).
+        /// IFC types of set A, separated by commas (default: every element).
         #[arg(long, value_name = "TYPES")]
         a: Option<String>,
-        /// Comma-separated types for set B (default: single-set test on A).
+        /// IFC types of set B (default: the elements of set A are checked against each other).
         #[arg(long, value_name = "TYPES")]
         b: Option<String>,
-        /// Tolerance in metres.
+        /// Leave out clashes whose bounding boxes overlap by less than M metres (default 0).
         #[arg(long, value_name = "M")]
         tolerance: Option<f64>,
-        /// Clearance distance in metres.
+        /// Also report elements that do not touch but are closer than M metres.
         #[arg(long, value_name = "M")]
         clearance: Option<f64>,
-        /// Maximum number of clashes reported.
+        /// List at most N clashes (default: all); the total is still of all of them.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         /// Exit with status 2 when at least one clash is found.
@@ -107,7 +150,7 @@ enum Command {
         /// Image height in pixels, 1..=4096 (default 600).
         #[arg(long, value_name = "H")]
         height: Option<u32>,
-        /// Element to highlight (#id, id, GlobalId or eid:ElementId); repeatable.
+        /// Element to draw in red (#id, id, GlobalId or eid:ElementId); repeatable.
         #[arg(long = "highlight", value_name = "REF")]
         highlight: Vec<String>,
         /// Element to frame the camera on (#id, id, GlobalId or eid:ElementId); repeatable.
@@ -115,10 +158,11 @@ enum Command {
         focus: Vec<String>,
     },
     /// Apply a JSON list of edit operations and write the result as IFC.
+    #[command(after_help = EDIT_HELP)]
     Edit {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// JSON file holding an array of edit operations.
+        /// JSON file with the list of operations (see below).
         #[arg(long, value_name = "JSON_FILE")]
         ops: PathBuf,
         /// Output IFC path.
@@ -264,6 +308,11 @@ fn run(command: Command) -> anyhow::Result<u8> {
             },
             json,
         ),
+        Command::Show {
+            file,
+            references,
+            json,
+        } => commands::show(&file, &references, json),
         Command::Clash {
             file,
             a,

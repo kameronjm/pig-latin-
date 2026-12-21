@@ -455,7 +455,7 @@ fn query_schema() -> Value {
             },
             "name": {
                 "type": "string",
-                "description": "Element name to match."
+                "description": "Text that the element's name contains. Case does not matter."
             },
             "global_ids": {
                 "type": "array",
@@ -464,23 +464,23 @@ fn query_schema() -> Value {
             },
             "storey": {
                 "type": "string",
-                "description": "Name of the containing storey to match."
+                "description": "Text that the name of the element's storey contains. Case does not matter."
             },
             "property": {
                 "type": "object",
-                "description": "Property to match. Its name is required; pset and value are optional.",
+                "description": "Property that the element has. Its name is required; pset and value are optional. Case does not matter.",
                 "properties": {
                     "pset": {
                         "type": "string",
-                        "description": "Property set name to match."
+                        "description": "Name of the property set. Omit it to look in every set."
                     },
                     "name": {
                         "type": "string",
-                        "description": "Property name to match."
+                        "description": "Name of the property."
                     },
                     "value": {
                         "type": "string",
-                        "description": "Property value to match, as text."
+                        "description": "Value as text: the whole text, a number, \"true\" or \"false\". Omit it to find every element that has the property."
                     }
                 },
                 "required": ["name"]
@@ -488,7 +488,7 @@ fn query_schema() -> Value {
             "limit": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "Maximum number of elements returned."
+                "description": "Maximum number of elements taken. query takes 100 when it is omitted, and still counts all of them."
             }
         }
     })
@@ -542,12 +542,12 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                         "type": "number",
                         "minimum": 0,
                         "default": 0,
-                        "description": "Tolerance in metres."
+                        "description": "Leave out clashes whose bounding boxes overlap by less than this many metres."
                     },
                     "clearance": {
                         "type": "number",
                         "minimum": 0,
-                        "description": "Clearance distance in metres. Omit it to test hard clashes only."
+                        "description": "Also report elements that do not touch but are closer than this many metres. Omit it to test hard clashes only."
                     },
                     "limit": {
                         "type": "integer",
@@ -638,17 +638,17 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                                 "id": {
                                     "type": "integer",
                                     "minimum": 0,
-                                    "description": "Instance id of the element to edit."
+                                    "description": "Id of the element to edit: the id that query returns."
                                 },
                                 "value": {
-                                    "description": "New value for set_name, set_description, set_object_type, set_tag, or set_property. A string or null for the set_* text ops."
+                                    "description": "New value. For set_name, set_description, set_object_type and set_tag: text, or null to clear it. For set_property: text, a number, true or false."
                                 },
                                 "delta": {
                                     "type": "array",
                                     "items": { "type": "number" },
                                     "minItems": 3,
                                     "maxItems": 3,
-                                    "description": "Translation [x, y, z] in model units, in the element's parent frame, for move."
+                                    "description": "For move: translation [x, y, z] in the model's length unit (the summary's length_unit_scale is its size in metres), along the axes of the element's parent."
                                 },
                                 "pset": {
                                     "type": "string",

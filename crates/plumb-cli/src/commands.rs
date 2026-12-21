@@ -5,14 +5,14 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
-use plumb_core::{ClashSpec, EditOp, LoadingTools, Query, RenderSpec, Session};
+use plumb_core::{ClashSpec, EditOp, ElementDetails, LoadingTools, Query, RenderSpec, Session};
 use plumb_gen::{GenOptions, GenSummary};
 use plumb_mcp::Server;
 use serde_json::json;
 
 use crate::output::{
-    check_non_negative, describe_bounds, describe_element, describe_row, parse_prop, print_json,
-    split_types, stdout,
+    check_non_negative, describe_bounds, describe_element, describe_row, describe_value,
+    parse_prop, print_json, split_types, stdout,
 };
 
 /// Exit status of a successful command.
@@ -140,6 +140,63 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     }
     for row in &page.elements {
         say!("{}", describe_row(row));
+    }
+    Ok(OK)
+}
+
+/// The JSON document of `plumb show`.
+#[derive(serde::Serialize)]
+struct Shown<'a> {
+    elements: &'a [ElementDetails],
+}
+
+/// `plumb show` (v0.5.0): the details of the given elements. Every reference is resolved before
+/// anything is printed.
+pub fn show(file: &Path, references: &[String], json: bool) -> Result<u8> {
+    let mut session = open(file)?;
+    let mut elements = Vec::with_capacity(references.len());
+    for reference in references {
+        let details = session
+            .resolve(reference)
+            .and_then(|id| session.details(id))
+            .ok_or_else(|| anyhow!("element reference '{reference}' does not resolve"))?;
+        elements.push(details);
+    }
+    if json {
+        print_json(&Shown {
+            elements: &elements,
+        })?;
+        return Ok(OK);
+    }
+    for (i, details) in elements.iter().enumerate() {
+        if i > 0 {
+            say!("");
+        }
+        say!("{}", describe_row(&details.row));
+        for (label, text) in [
+            ("description", &details.description),
+            ("object type", &details.object_type),
+            ("tag", &details.tag),
+        ] {
+            if let Some(text) = text {
+                say!("  {label}: {text}");
+            }
+        }
+        say!("  bounds: {}", describe_bounds(details.bounds));
+        if details.box_shape {
+            say!("  shape: drawn as its bounding box, because rvt-rs could not decode its shape");
+        }
+        for set in &details.property_sets {
+            let origin = if set.from_type {
+                " (from the type)"
+            } else {
+                ""
+            };
+            say!("  {}{origin}", set.name);
+            for (name, value) in &set.properties {
+                say!("    {name} = {}", describe_value(value));
+            }
+        }
     }
     Ok(OK)
 }

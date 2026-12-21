@@ -4,7 +4,7 @@ use std::io::{self, StdoutLock, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, Result};
-use plumb_core::{Aabb, ElementRow, PropertyFilter};
+use plumb_core::{Aabb, ElementRow, PropValue, PropertyFilter};
 
 /// Set once a write to stdout has failed with `BrokenPipe`, meaning the reader has gone away.
 static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
@@ -103,6 +103,17 @@ pub fn describe_row(row: &ElementRow) -> String {
         row.name.as_deref().unwrap_or("-"),
         row.storey.as_deref().unwrap_or("-"),
     )
+}
+
+/// Human form of a property value (v0.5.0): text without quotes, and `-` for null.
+pub fn describe_value(value: &PropValue) -> String {
+    match value {
+        PropValue::Bool(b) => b.to_string(),
+        PropValue::Int(i) => i.to_string(),
+        PropValue::Real(r) => r.to_string(),
+        PropValue::Text(text) => text.clone(),
+        PropValue::Null => "-".to_owned(),
+    }
 }
 
 /// Human form of an element in a clash line: `#<id> <IfcType> '<name>'`, with the GlobalId in
