@@ -150,7 +150,8 @@ enum Command {
         /// Image height in pixels, 1..=4096 (default 600).
         #[arg(long, value_name = "H")]
         height: Option<u32>,
-        /// Element to draw in red (#id, id, GlobalId or eid:ElementId); repeatable.
+        /// Element to draw in red, paler where others hide it (#id, id, GlobalId or eid:ElementId);
+        /// repeatable.
         #[arg(long = "highlight", value_name = "REF")]
         highlight: Vec<String>,
         /// Element to frame the camera on (#id, id, GlobalId or eid:ElementId); repeatable.

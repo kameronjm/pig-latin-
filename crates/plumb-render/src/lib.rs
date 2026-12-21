@@ -46,7 +46,7 @@ pub struct RenderOptions {
     pub background: [u8; 3],
     /// Draw crease edges.
     pub edges: bool,
-    /// Blend non-highlighted items toward the background.
+    /// Blend non-highlighted items toward the background, and show highlighted items through them.
     pub dim_others: bool,
 }
 
@@ -258,5 +258,43 @@ pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
     };
 
     raster::draw_items(&mut canvas, &ctx, items, opts.edges);
+    if opts.dim_others {
+        show_hidden_highlights(&mut canvas, &ctx, items, opts.edges);
+    }
     img
+}
+
+/// Share of the highlighted item's colour in a pixel where another item hides it.
+const HIDDEN_SHARE: f64 = 0.6;
+
+/// Shows the highlighted items through the others (v0.5.0). `canvas` holds every item, drawn.
+/// Where the nearest highlighted surface is behind another item, the pixel is mixed with the one
+/// that the highlighted items alone give. Changes nothing if there is no memory for that image.
+fn show_hidden_highlights(canvas: &mut Canvas, ctx: &Ctx, items: &[RenderItem], edges: bool) {
+    let highlighted: Vec<RenderItem> = items.iter().filter(|i| i.highlight).copied().collect();
+    if highlighted.is_empty() || highlighted.len() == items.len() {
+        return;
+    }
+    let size = canvas.zbuf.len();
+    let (Some(mut pixels), Some(mut zbuf)) =
+        (try_filled(size * 3, 0u8), try_filled(size, f64::INFINITY))
+    else {
+        return;
+    };
+    let mut alone = Canvas {
+        width: canvas.width,
+        height: canvas.height,
+        pixels: &mut pixels,
+        zbuf: &mut zbuf,
+    };
+    raster::draw_items(&mut alone, ctx, &highlighted, edges);
+    for (i, &depth) in zbuf.iter().enumerate() {
+        if depth.is_finite() && canvas.zbuf[i] + ctx.bias < depth {
+            for k in 3 * i..3 * i + 3 {
+                let mixed = HIDDEN_SHARE * f64::from(pixels[k])
+                    + (1.0 - HIDDEN_SHARE) * f64::from(canvas.pixels[k]);
+                canvas.pixels[k] = mixed.round() as u8;
+            }
+        }
+    }
 }

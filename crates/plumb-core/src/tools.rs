@@ -590,7 +590,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                         "items": element_ref_schema(
                             "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
                         ),
-                        "description": "Elements to draw highlighted in red."
+                        "description": "Elements to draw in red. Where other elements hide them, they show through in a paler red."
                     },
                     "focus": {
                         "type": "array",
@@ -601,7 +601,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                     },
                     "dim_others": {
                         "type": "boolean",
-                        "description": "Whether elements other than the highlighted ones are dimmed. Defaults to true when highlight is non-empty."
+                        "description": "Whether the other elements are dimmed and highlighted ones show through them. Defaults to true when highlight is non-empty."
                     }
                 },
                 "additionalProperties": false
