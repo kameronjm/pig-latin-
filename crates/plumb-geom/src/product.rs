@@ -34,11 +34,11 @@ pub(crate) fn product(
     }
     let shape = target(file, id, e.arg(6), "Representation")?;
     let reps = list(shape.id, shape.arg(2), "Representations")?;
-    let Some(rep) = choose_representation(file, reps) else {
+    let Some(rep) = choose_representation(file, &reps) else {
         return Ok(None);
     };
     let items = list(rep.id, rep.arg(3), "Items")?;
-    let mut mesh = collect_items(file, rep.id, items, opts, st)?;
+    let mut mesh = collect_items(file, rep.id, &items, opts, st)?;
     if mesh.is_empty() {
         return Ok(None);
     }
@@ -61,7 +61,7 @@ fn choose_representation<'a>(file: &'a StepFile, reps: &[Value]) -> Option<&'a E
         let Some(rep) = v.as_ref_id().and_then(|rid| file.get(rid)) else {
             continue;
         };
-        if rep.list_at(3).is_none() {
+        if !matches!(rep.arg(3), Some(Value::List(_) | Value::Table(_))) {
             continue;
         }
         let ident = rep.str_at(1).map(|s| s.to_ascii_uppercase());

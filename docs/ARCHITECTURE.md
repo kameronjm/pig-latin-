@@ -1,4 +1,4 @@
-# plumb: architecture and API contract (v0.4.2)
+# plumb: architecture and API contract (v0.5.0)
 
 plumb is an open-source Rust toolkit for Revit building models. It opens Revit files (`.rvt` projects, `.rfa` families, `.rte` and `.rft` templates) directly, without Revit, through the clean-room Apache-2.0 reader rvt-rs, and it opens IFC (STEP Part 21) files too. It builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
@@ -35,6 +35,8 @@ crates/plumb-core       Session tying everything together, and the MCP tool hand
 crates/plumb-cli        the `plumb` binary
 fixtures/               small test files with documented expected facts (fixtures/rvt: a synthetic Revit file and its IFC)
 docs/                   this document
+tools/                  third_party_notices.py, which writes THIRD-PARTY-NOTICES.md from Cargo.lock (v0.5.0)
+.github/workflows/      ci.yml (Linux, Windows, macOS) and release.yml (binaries for a v* tag) (v0.5.0)
 ```
 
 | Crate | Dependencies (exact list) |
@@ -139,7 +141,7 @@ Wherever plumb-geom decides which way a closed mesh faces in order to make it ou
 pub type EntityId = u64;
 pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64; // largest accepted id (v0.3.3)
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Value {
     Null,                       // $
     Derived,                    // *
@@ -151,7 +153,9 @@ pub enum Value {
     Binary(String),             // "0FF" -> "0FF" (the text between the double quotes)
     List(Vec<Value>),
     Typed(String, Box<Value>),  // IFCLABEL('x') -> Typed("IFCLABEL", String("x")); name uppercase
+    Table(Box<NumberTable>),    // (v0.5.0) a long list of equally long rows of numbers, stored compactly
 }
+impl PartialEq for Value { /* by content; a Table equals the List of its rows (v0.5.0) */ }
 impl Value {
     pub fn as_ref_id(&self) -> Option<EntityId>;   // Ref
     pub fn as_f64(&self) -> Option<f64>;           // Real, or Integer as f64; looks through Typed
@@ -159,8 +163,24 @@ impl Value {
     pub fn as_str(&self) -> Option<&str>;          // String; looks through Typed
     pub fn as_enum(&self) -> Option<&str>;         // Enum; looks through Typed
     pub fn as_bool(&self) -> Option<bool>;         // Enum "T" -> true, "F" -> false; looks through Typed
-    pub fn as_list(&self) -> Option<&[Value]>;     // List (does not look through Typed)
+    pub fn as_list(&self) -> Option<&[Value]>;     // List (does not look through Typed; None for a Table)
+    pub fn as_table(&self) -> Option<&NumberTable>; // Table (does not look through Typed) (v0.5.0)
+    pub fn items(&self) -> Option<Cow<'_, [Value]>>; // List, or the rows of a Table each as a List (does not look through Typed) (v0.5.0)
     pub fn is_null(&self) -> bool;                 // Null or Derived
+}
+
+pub const MIN_TABLE_ROWS: usize = 16;              // fewest rows the parser stores as a Table (v0.5.0)
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumberTable { /* private */ }           // (v0.5.0)
+impl NumberTable {
+    pub fn from_rows(rows: &[Value]) -> Option<NumberTable>;
+    pub fn len(&self) -> usize;                    // number of rows, at least 1
+    pub fn is_empty(&self) -> bool;                // always false
+    pub fn width(&self) -> usize;                  // numbers in each row, at least 1
+    pub fn reals(&self) -> Option<&[f64]>;         // every number, row by row, if they are Real
+    pub fn integers(&self) -> Option<&[i32]>;      // every number, row by row, if they are Integer
+    pub fn to_rows(&self) -> Vec<Value>;           // the rows, each a List
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +261,18 @@ pub fn decode_string(raw: &str) -> String;
 - `inverse_refs()` maps each referenced id (present or dangling) to the ids of the entities that reference it, each referencing id listed once, in `iter()` order.
 - `read` reads the file into memory and calls `parse`.
 
+### Number tables (v0.5.0)
+
+Tessellated models keep almost all of their data in lists such as `((0.,0.,0.),(1.,0.,0.),...)`: coordinates and triangle indices. As nested `Value`s each row costs about 144 bytes. A `NumberTable` holds the same numbers in one array: 8 bytes per Real, 4 bytes per Integer.
+
+- A list is *tabular* when it has at least one row, every row is a `List` of the same length `w >= 1`, and either every item of every row is a `Real`, or every item of every row is an `Integer` from `i32::MIN` to `i32::MAX`. Mixed kinds, rows of different lengths, empty rows, and rows holding anything else are not tabular.
+- The parser stores a tabular list of at least `MIN_TABLE_ROWS` rows as `Table`, wherever it appears in an instance (nested, or inside `Typed`), and every other list as `List`. A row is always a list of numbers, so a row is never itself a table.
+- `from_rows(rows)` gives the table of a tabular list with any number of rows, and `None` for a list that is not tabular. A row that is itself a `Table` is not tabular.
+- Only the parser makes tables. `insert`, `insert_at`, `add`, `replace` and `get_mut` keep the values they are given.
+- A `Table` means exactly what the `List` of its rows (`to_rows()`) means: the two are equal, are written as the same text, hold no references (`refs`, `inverse_refs`), and give the same result in every plumb crate, including the same mesh and the same error with the same text.
+- Reading a table never changes an error: a malformed list gives the same `StepError` (text and line) as it would without tables, and the nesting limit is the same.
+- Memory: what `parse` keeps for a table is at most 8 bytes per Real or 4 bytes per Integer, plus 200 bytes per table. The array of the table being read grows as it goes, so for a moment it may take three times its final size.
+
 ### Parsing rules
 
 - Structure: `ISO-10303-21;` `HEADER;` header entities `ENDSEC;` then one or more `DATA;` ... `ENDSEC;` sections (merged in order), then `END-ISO-10303-21;`. Keywords are case-insensitive. Whitespace (space, tab, CR, LF) and comments `/* ... */` may appear between any two tokens. Text after `END-ISO-10303-21;` is ignored.
@@ -253,7 +285,7 @@ pub fn decode_string(raw: &str) -> String;
   - `.ABC.` -> `Enum("ABC")`, uppercased.
   - `#123` -> `Ref(123)`.
   - `"0FF"` -> `Binary("0FF")`.
-  - `( ... )` -> `List` (may be empty or nested).
+  - `( ... )` -> `List` (may be empty or nested), or `Table` for a long list of rows of numbers (v0.5.0, see Number tables).
   - `NAME( param )` -> `Typed("NAME", Box(param))`.
 - `decode_string(raw)` decodes the body of a string literal (without the surrounding quotes):
   - `''` -> `'`; `\\` -> `\`;
@@ -283,7 +315,7 @@ END-ISO-10303-21;
 ```
 
 - Every line ends with `\n`. One instance per line in `iter()` order. Arguments are comma-separated with no spaces.
-- `Null` -> `$`, `Derived` -> `*`, `Integer` -> decimal, `Real` -> `format_real`, `String` -> `encode_string`, `Enum` -> `.X.`, `Ref` -> `#n`, `Binary` -> `"..."`, `List` -> `(a,b)`, `Typed` -> `NAME(v)`.
+- `Null` -> `$`, `Derived` -> `*`, `Integer` -> decimal, `Real` -> `format_real`, `String` -> `encode_string`, `Enum` -> `.X.`, `Ref` -> `#n`, `Binary` -> `"..."`, `List` -> `(a,b)`, `Typed` -> `NAME(v)`, `Table` -> as the `List` of its rows (v0.5.0).
 - `format_real(x)`: let `s = format!("{:?}", x)` (Rust Debug formatting, which round-trips exactly).
   - If `s` contains `e`: split it into mantissa and exponent at the `e`. Add a `.` to the mantissa if it has none. The result is `mantissa + "E" + exponent`: `1e-5` -> `1.E-5`, `1e21` -> `1.E21`, `1.5e-7` -> `1.5E-7`.
   - Otherwise, if `s` ends with `.0`, drop the final `0`: `1.0` -> `1.`, `0.0` -> `0.`, `-0.0` -> `-0.`, `123456789.0` -> `123456789.`. Any other `s` is kept: `0.1`, `-2.5`.
@@ -295,6 +327,8 @@ END-ISO-10303-21;
 ### Acceptance checklist (plumb-step)
 
 Every `Value` variant parsed and written; nested and empty lists; typed parameters including nested typed values; complex instances; comments and whitespace everywhere; CRLF; header entities and `schema()`; every string escape listed; errors and line numbers (unterminated string, duplicate id, missing semicolon); the `format_real` examples and random round trips; `encode_string`/`decode_string` inverse on Unicode; `insert`/`insert_at`/`position`/`add`/`remove`/`replace`/`next_id` (never reuses an id, even after removing the largest); `of_type` case-insensitivity; `inverse_refs`; `get_mut`; iteration order; write -> parse round trip of a realistic IFC snippet; `Value` accessors including looking through `Typed`.
+
+Number tables (v0.5.0): which lists become tables and which do not (15 rows, mixed kinds, uneven rows, empty rows, integers beyond i32); comments and whitespace inside a table; equality with the list form both ways; the same written text; the same errors and lines; tables inside `Typed` and complex instances; edits and undo of an entity that holds a table; memory kept per number.
 
 ---
 
@@ -369,6 +403,9 @@ impl IfcIndex {
     pub fn search(&self, file: &StepFile, query: &Query) -> Vec<&ElementInfo>;
     pub fn fills_pairs(&self) -> &[(EntityId, EntityId)];
     pub fn counts_by_type(&self) -> Vec<(String, usize)>;
+    pub fn is_box_shape(&self, id: EntityId) -> bool;   // see "Box shapes" (v0.5.0)
+    pub fn box_shapes(&self) -> usize;                  // how many of elements() are box shapes (v0.5.0)
+    pub fn by_element_id(&self, element_id: i64) -> Option<EntityId>; // first of elements(), then spatial(), whose RvtElementRecordGeometry ElementId is element_id (v0.5.0)
 }
 ```
 
@@ -443,7 +480,18 @@ IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRS
   - `limit`: keep at most this many results, applied last.
 - (v0.4.3) Strict JSON form. `Query` and `PropertyFilter` implement `Deserialize` by hand, with the same field names, defaults and Rust types as the derive gave, plus two rules: the value must be a JSON object, and a key that is not one of the fields is an error whose message names it (as serde's `unknown field` message does). Before v0.4.3 a misspelled key (`typez`, `type`) was ignored, which widened a search to every element, and a JSON array was read field by field in declaration order (serde's derive accepts both). `null` is still accepted for the optional fields. A suggested shape: a private `#[derive(Deserialize)] #[serde(deny_unknown_fields)]` mirror of the fields, read through `Deserializer::deserialize_map` and `serde::de::value::MapAccessDeserializer`, so that only a map reaches it.
 
+### Box shapes (v0.5.0)
+
+rvt-rs cannot decode the shape of every element. Where it cannot, mostly in files of Revit 2015 to 2022, it places the element's bounding box, with the right position and size, and says so in the model. plumb passes that on, because a clash with such a box may not be a clash.
+
+- An element is a *box shape* when it has an occurrence property set named `RvtElementRecordGeometry` whose single-value property `BodySource` is the text `partition_element_record_bbox` or `partition_beam_box_along_axis`, and that set has no property `ProfileResolved` that is true. Names and values are compared exactly. This is rvt-rs's own definition (`exported.bounding_box_bodies`). When an element has several sets of that name, one that makes it a box shape is enough.
+- It is worked out once, in `build`, from the relationships, not by reading the property sets of every element. The set is an ordinary part of the model, so a converted IFC file keeps the answer.
+- `is_box_shape(id)` is false for an id that is not an element. An IFC file that no Revit file was read into has no box shapes.
+
 ### Acceptance checklist (plumb-ifc)
+
+v0.5.0: box shapes (both markers, a resolved profile, another set or property of the same name, a set shared by several elements, several sets, spatial entries, an edit that removes or changes the property).
+
 
 v0.4.3: the JSON form of `Query` and `PropertyFilter` rejects a JSON array and an unknown key, the latter with a message naming it (`typez`, `type`, `limt`, `globalIds`, `Storey`, `psett`, `valeu`); it parses every field and `{}`, accepts `null` for the optional fields, and round-trips.
 
@@ -481,6 +529,8 @@ pub fn item_mesh(file: &StepFile, item: EntityId, opts: &GeomOptions) -> Result<
 pub fn product_mesh(file: &StepFile, product: EntityId, opts: &GeomOptions) -> Result<Option<Mesh>, GeomError>;
 pub fn product_meshes(file: &StepFile, products: &[EntityId], opts: &GeomOptions) -> Vec<(EntityId, Result<Option<Mesh>, GeomError>)>;
 ```
+
+Coordinate and index lists (`CoordList`, `CoordIndex`, `PnIndex` and the like) may arrive as `Value::Table` (v0.5.0). A table gives the same mesh or the same error, text included, as the list of its rows, and is read without building that list.
 
 ### Scaling
 
@@ -589,6 +639,7 @@ pub fn mesh_distance(a: &Mesh, b: &Mesh, max_distance: f64) -> Option<(f64, Vec3
 ### Semantics
 
 - `new`: empty meshes are ignored; for a repeated id the last mesh wins. `len()` counts the meshes kept. `aabb(id)` is the mesh's AABB.
+- Memory (v0.5.0): `new` keeps at most 400 bytes per mesh and nothing per triangle. The search structure of a mesh (its triangle hierarchy) is built the first time a `run` needs that mesh for a candidate pair, and the engine keeps it. What the engine holds after a `run` is at most 80 bytes per triangle of the meshes that were in a candidate pair. The meshes themselves are borrowed, never copied. Results do not depend on when a structure is built, on the thread count, or on earlier runs.
 - Candidate pairs in `run`: if `set_b` is empty, every unordered pair of distinct ids in `set_a`; otherwise every pair `(a, b)` with `a` in `set_a`, `b` in `set_b`, `a != b`. Each unordered pair is tested at most once. Pairs in `ignore_pairs` (either order) are skipped. Ids without a mesh in the engine are ignored.
 - **Hard**: `meshes_intersect(a, b)` is true. If `tolerance > 0`, it is reported only when the intersection of the two AABBs has all three extents `>= tolerance`. Hard clashes have `distance = 0.0` and `point` = centre of the AABB intersection.
 - **Clearance**: only if `clearance` is `Some(c)` with `c > 0`, and only for pairs where `meshes_intersect` is false. Report when `mesh_distance(a, b, c)` returns `Some((d, pa, pb))`: `distance = d`, `point` = midpoint of `pa` and `pb`.
@@ -798,6 +849,7 @@ impl<H: ToolHandler> Server<H> {
 
 ### Protocol
 
+- (v0.5.0) `serve` skips a UTF-8 byte order mark (EF BB BF) at the very start of the input. Anywhere else it is part of the line, as before.
 - Transport: newline-delimited JSON-RPC 2.0 messages. Responses are compact single-line JSON (`serde_json::to_string`).
 - `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response. Integer ids in the i64 or u64 range are echoed digit for digit; a larger or fractional number is echoed as serde_json reads it (its nearest f64) (v0.3.3). (v0.4.3) `-0` is an integer in that range, so it is echoed as `-0`. serde_json reads it as the float -0.0, which it writes as `-0.0`, so the server takes the id's text from the message itself (serde_json's `raw_value` feature) when the id is that float; `-0.0`, `-0e0` and other numbers written with a fraction or an exponent are still echoed as serde_json reads them. A number beyond the f64 range, such as `1e309`, anywhere in a line makes the line invalid JSON for serde_json (RFC 8259 section 6 lets a parser limit the range of numbers), so the reply is -32700 with `id: null` even when the line has an id.
 - Response shapes: `{"jsonrpc":"2.0","id":<id>,"result":<value>}` and `{"jsonrpc":"2.0","id":<id>,"error":{"code":<int>,"message":<string>}}`.
@@ -990,11 +1042,13 @@ pub struct ElementRow {
 pub struct ElementDetails {
     #[serde(flatten)]
     pub row: ElementRow,
+    pub description: Option<String>,       // v0.5.0: argument 3 of the entity, what set_description changes
     pub object_type: Option<String>,
     pub tag: Option<String>,
     pub container: Option<EntityId>,
     pub property_sets: Vec<PropertySet>,
     pub bounds: Option<Aabb>,              // AABB of the element's mesh, metres
+    pub box_shape: bool,                   // v0.5.0: index().is_box_shape(id); not serialized when false
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -1004,6 +1058,7 @@ pub struct ModelSummary {
     pub schema: String,
     pub entities: usize,                   // file().len()
     pub elements: usize,                   // index().elements().len()
+    pub box_shapes: usize,                 // v0.5.0: index().box_shapes(); not serialized when 0
     pub spatial: usize,                    // index().spatial().len()
     pub length_unit_scale: f64,
     pub storeys: Vec<StoreyInfo>,
@@ -1011,6 +1066,7 @@ pub struct ModelSummary {
     pub bounds: Option<Aabb>,              // Session::bounds()
     pub undo_depth: usize,
     pub redo_depth: usize,
+    pub hints: Vec<String>,                // v0.5.0: see "Hints"
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form, as Query
@@ -1028,13 +1084,13 @@ pub struct ClashSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ClashRow { pub a: ElementRow, pub b: ElementRow, pub kind: ClashKind, pub distance: f64, pub point: [f64; 3] }
+pub struct ClashRow { pub a: ElementRow, pub b: ElementRow, pub kind: ClashKind, pub distance: f64, pub point: [f64; 3], pub box_shape: bool } // box_shape: v0.5.0
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ClashReport { pub set_a: usize, pub set_b: usize, pub total: usize, pub clashes: Vec<ClashRow>, pub truncated: bool } // truncated: v0.4.2
+pub struct ClashReport { pub set_a: usize, pub set_b: usize, pub total: usize, pub clashes: Vec<ClashRow>, pub truncated: bool, pub box_shapes: usize, pub hints: Vec<String> } // truncated: v0.4.2, box_shapes and hints: v0.5.0
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct SearchPage { pub count: usize, pub truncated: bool, pub elements: Vec<ElementRow> } // v0.4.2
+pub struct SearchPage { pub count: usize, pub truncated: bool, pub elements: Vec<ElementRow>, pub hints: Vec<String> } // v0.4.2, hints: v0.5.0
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form, as Query
 pub struct RenderSpec {
@@ -1088,21 +1144,78 @@ impl PlumbTools {
 }
 impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 
+/// The same four tools over a model that is still being opened (v0.5.0).
+pub const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(50);
+pub struct LoadingTools { /* private */ }
+impl LoadingTools {
+    pub fn open(path: impl AsRef<std::path::Path>) -> LoadingTools;      // `start` with `Session::open(path)`; the name is the path as given
+    pub fn start<F>(name: impl Into<String>, load: F) -> LoadingTools
+        where F: FnOnce() -> Result<Session, CoreError> + Send + 'static; // runs `load` on a thread of its own
+    pub fn with_wait(self, wait: std::time::Duration) -> LoadingTools;   // how long a call waits for the model, instead of LOAD_WAIT
+    pub fn finish(&mut self) -> Result<&mut PlumbTools, String>;         // waits for the load to end, however long it takes
+}
+impl plumb_mcp::ToolHandler for LoadingTools { /* see "Loading" */ }
+
 /// v0.4.1: `Ok` when plumb may write a file at `path`, `Err(CoreError::Invalid)` when that could write a Revit file.
 pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreError>;
+
+/// v0.5.0: writes a file so that a failure leaves the one that was there as it was. See "Safe saves".
+pub fn write_file<T>(path: impl AsRef<std::path::Path>, write: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<T>) -> Result<T, CoreError>;
 ```
+
+### Safe saves (v0.5.0)
+
+Until v0.4.3 a save emptied the target first and then wrote to it, so a full disk destroyed the model that was there. Now every file plumb writes (`Session::save`, and `render -o` and `gen -o` in plumb-cli) goes through `write_file(path, write)`:
+
+1. `check_write_target(path)`; its error is returned unchanged and nothing is written.
+2. The *destination* is the end of the chain of symbolic links that starts at `path` (the chain `check_write_target` follows), so a link stays a link.
+3. When the destination exists and is not a regular file (a FIFO, a device, a terminal, a directory), it is opened and written directly, with the rules of v0.4.3 (never waits for a FIFO without a reader). An error leaves what an interrupted write leaves.
+4. An existing regular file must be writable: it is opened for writing, without changing it, and an error of that open (read-only, or held by another program on Windows) is returned.
+5. `write` then writes to a new file in the destination's directory, created with `create_new` and named `.plumb-<process id>-<number>.tmp` (without the file name, which may already be as long as a name can be); `write` gets a buffered writer. When `write`, the flush and the close have succeeded, an existing destination's permissions are copied to the new file, and the new file is renamed over the destination.
+6. When anything fails after the new file was made, the new file is removed, the destination is what it was, and the first error is returned.
+7. When the new file cannot be made because the directory does not allow it (`PermissionDenied`) but the destination exists and passed rule 4, the destination is written directly, as in v0.4.3.
+
+So a save needs room for the old and the new file at once, and other hard links to the old file keep the old contents. It protects against errors, not against a power cut: nothing is synced to the disk by force. What `write` returns is returned.
+
+### Hints (v0.5.0)
+
+An empty answer often means that the question was wrong: a misspelled type gives 0 clashes, which reads as "all clear". So plumb says what cannot match. A hint is one plain sentence or two, for a person or an AI. `hints` is not serialized when it is empty.
+
+- `ModelSummary::hints`, in this order:
+  1. `source` is `Some` and `elements` is 0: `No building elements were read from this Revit file. rvt-rs does not read most family files (.rfa) yet, so they look empty.`
+  2. `elements` is above 0 and `storeys` is empty: `This model has no storeys, so a storey filter matches nothing. In a Revit model the property 'Base Constraint' may name the level.`
+  3. `box_shapes` is above 0: `<n> of <elements> elements are drawn as their bounding box, because rvt-rs could not decode their shape. A clash with one of them is a possible clash.`
+- *Query hints* of a `Query` that matches no entry at all (its `limit` ignored), in this order:
+  1. `storey` is given and no storey has a name that contains it (the rule of the filter). If the model has no storeys: summary hint 2. Otherwise: `No storey is called '<storey>'. Storeys in this model: 'A', 'B'.`, with the names in `storeys()` order, unnamed storeys left out.
+  2. `types` holds names that no entry of `elements()` or `spatial()` matches: `No element is of type 'IfcWal', 'IfcFoo'. Types in this model: 'IfcWall', 'IfcSlab'.`, with those names as given, in order, and the model's types in `counts_by_type()` order.
+  3. `property` is given and no entry has a property of that name (in a set of that name, if `pset` is given), whatever its value: `No element has a property '<name>'.` or `No element has a property '<name>' in a set '<pset>'.`
+  - A list of names shows at most 20, then ` and <n> more` before the full stop. An empty list leaves its sentence out.
+- `SearchPage::hints`: the query hints when `count` is 0.
+- `ClashReport::hints`: when `set_a` is 0, the query hints of `a`, or `No element of set A has geometry.` when `a` does match entries; then, when `b` is given and `set_b` is 0, the same for `b` (`set B`).
+
+### Loading (v0.5.0)
+
+A Revit project can take longer to read than an MCP client waits for the server to start (30 s in Claude Code), so the server must answer before the model is open.
+
+- `start` returns at once; `load` runs on a new thread with a stack of at least 8 MiB. A load that fails is not tried again.
+- `server_name`, `server_version`, `instructions` and `tools` give exactly what `PlumbTools` gives, without waiting for the model.
+- `call` waits for the model, for at most `LOAD_WAIT` from the start of that call (a client gives up on a request after about 60 s), and then does what `PlumbTools::call` does. Edits are kept from call to call.
+- If the model is still not open by then, the result is an error with the text `'<name>' is still loading after <n> s. Large Revit files can take minutes; call the tool again.`, where `n` is the number of whole seconds since `start`. The load goes on.
+- If the load failed, the result of this and every later call is an error with the text `cannot open '<name>': <error>`. A panic in `load` is a failed load with the error `the file could not be read (the reader stopped unexpectedly)`.
+- `finish` waits for the load to end and gives the tools, or `Err` with the same `cannot open ...` text.
 
 ### Session semantics
 
 - `open(path)` reads the file's bytes and remembers `path`. When `plumb_rvt::is_revit(&bytes)` (v0.4), the bytes go to `plumb_rvt::import_bytes`, the import's `step` is parsed with `StepFile::parse`, and `source()` is the import's `source`; import errors are `CoreError::Revit`. Otherwise the bytes are parsed as IFC with `StepFile::parse` and `source()` is `None`. The file name and extension are not looked at, with one exception (v0.4.2): when the bytes are not a compound file, the last component of `path` is a Revit name (rule 1 of `check_write_target`) and the IFC parse fails with error `e`, `open` returns `CoreError::Revit(RvtError::Read(format!("it is not a compound file, and not IFC text either ({e})")))`, whose message is `cannot read the Revit file: it is not a compound file, and not IFC text either (<e>)`. So Revit content under any name is imported, IFC text under a Revit name opens as IFC, and an empty or damaged file with a Revit name says what it is. `from_bytes` does the same with bytes; `from_file` wraps a parsed file, with `source()` `None`. Both leave `path()` as `None`. The session owns a `plumb_edit::Editor` over the file and an `IfcIndex` built from it. After every successful `apply`, `undo` and `redo` the index is rebuilt and every cached mesh is dropped.
 - `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>` and the digits name an entry of `elements()` or `spatial()` (`index().element(id)`), that id. Otherwise the trimmed reference is looked up with `index().by_global_id` (a GlobalId may be all digits) (v0.3.3). Anything else is `None`.
-- `resolve` with a Revit ElementId (v0.4): a trimmed reference that starts with `eid:` (prefix ASCII case-insensitive) is an ElementId reference. When the rest is one or more ASCII digits and nothing else, it resolves to the first entry of `elements()` whose `tag` is exactly those digits; otherwise, and when no tag matches, it is `None` and is not looked up as a GlobalId. Example: `eid:198694`.
+- `resolve` with a Revit ElementId (v0.4): a trimmed reference that starts with `eid:` (prefix ASCII case-insensitive) is an ElementId reference. When the rest is one or more ASCII digits and nothing else, it resolves to the first entry of `elements()` whose `tag` is exactly those digits; otherwise it is `None`. (v0.5.0) When no tag matches, it resolves to the first entry of `elements()`, then of `spatial()`, that has an occurrence property set `RvtElementRecordGeometry` whose property `ElementId` is that integer, so that a Revit room, which has no tag in IFC, is found too; when none has, it is `None`. It is never looked up as a GlobalId. Example: `eid:198694`.
 - `row(id)`: the `ElementRow` of an entry of `elements()` or `spatial()`, else `None`. `search(query)` is `index().search(file(), query)` mapped to rows, same order.
 - `details(id)`: `None` unless `row(id)` exists; `property_sets` from `index().property_sets`; `bounds` = `mesh(id)`'s AABB.
 - `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), angle_scale: index().angle_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
 - `bounds()`: the union of the AABBs of the meshes of every entry of `elements()` (not `spatial()`); `None` if there are none. Meshes for many elements are computed with `product_meshes` (parallel) and cached.
 - `summary()`: the fields as commented; `path` is `path()` as a lossy string; `source` is `source()` cloned (`null` in JSON for an IFC file).
 - `search_page(query)` (v0.4.2): `count` is the number of elements and spatial entries that match `query` with `query.limit` ignored, the same matches `search` returns with no limit. `elements` is the first `query.limit` of those matches, in the same order, each as an `ElementRow` (all of them when `limit` is `None`). `truncated` is `count > elements.len()`: a limit is given and fewer matches are listed than exist. `search` itself is unchanged. The CLI `search` and the MCP `query` filter both return this page, so they cannot disagree. Limits (v0.4.2, stated once): the MCP `query` filter and MCP `clash` default their limit to 100; the CLI `search` and `clash` have no default limit.
+- Box shapes (v0.5.0, see plumb-ifc): `ClashRow::box_shape` is true when `a` or `b` is a box shape, and is not serialized when false. `ClashReport::box_shapes` is how many of the `total` clashes (not only of the listed ones) involve one, and is not serialized when 0. So the JSON for a model without box shapes is what it was in v0.4.3. Which clashes are found, and their order, does not change.
 - `clash(spec)`:
   - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh. `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test). When `spec.b` is `Some` but its set is empty (nothing to test against), or `set_a` is empty, no test runs: `total` is 0 and `clashes` is empty. A `b` that matches nothing never turns into a single-set test of `a`.
   - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
@@ -1131,6 +1244,10 @@ pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreE
 | `clash` | `ClashSpec` (`limit` default 100) | `ClashReport` |
 | `render` | `RenderSpec` | Two items: an `Image` (`image/png`, standard base64 of `Image::to_png`) then a `Text` line `"<view> <width>x<height>, <n> elements, <h> highlighted"`, where `<view>` is the lowercase view name (`top`, `front`, `right` or `iso`), `<n>` the number of items drawn and `<h>` the number of them highlighted. |
 | `edit` | exactly one of `{"ops": [EditOp, ...]}`, `{"undo": true}`, `{"redo": true}`, `{"save": path}`; plus optional `"preview": bool` (default true) | `ops`/`undo`/`redo` -> `{"changeset": Changeset, "undo_depth": n, "redo_depth": m}`; nothing to undo or redo is an error. An `ops` transaction whose changeset is empty is not an error (v0.4.2): it replies `{"changeset": {"added": [], "modified": [], "removed": []}, "undo_depth": n, "redo_depth": m}` with `n` and `m` unchanged, and it returns no preview image. When `preview` is true and at least one preview element has a mesh, a second item: an `Image` rendered like `render` with `view: "iso"`, `highlight` and `focus` = the preview elements (those of them that have meshes). Preview elements: for `ops`, the distinct op `id`s that still exist in `elements()` (none when the changeset is empty, v0.4.2); for `undo`/`redo`, the changeset's `added` and `modified` ids that are in `elements()`. `save` -> `{"saved": path, "bytes": n}`. |
+
+(v0.5.0) `instructions()` also says that a large model may still be loading, in which case the result says so and the tool should be called again; and that `box_shape` marks an element drawn as its bounding box, because its Revit shape could not be decoded, so that a clash with it is possible, not certain. The description of `clash` says the same about `box_shape`.
+
+(v0.5.0) `query` with a `filter` replies with `hints` too, when there are any. The description of `clash` also says that at tolerance 0 elements that only touch are reported, and that 0.01 leaves most of those out. When `edit` cannot save, the error text is `cannot write '<path>': <error>`, as in plumb-cli.
 
 (v0.4.2) `edit` with `save` writes the file as `Session::save` does: the pristine bytes of an unedited model, otherwise the re-serialized model (see Session semantics); its `bytes` is the number of bytes written, the value `Session::save` returns.
 
@@ -1167,15 +1284,15 @@ plumb mcp <FILE>
 plumb bench <FILE> [--runs N] [--json]
 ```
 
-- `info --json`: the `ModelSummary`. Without `--json`, a Revit file adds a line `source: Revit <version>, build <build>, read with <reader>` (`unknown` for a missing version or build), then `partial read: the model is incomplete; the notes below say why` when `partial` (v0.4.2; v0.4.1 printed `partial read: some streams were not read whole`), then one line `note: <note>` per note (v0.4).
+- `info --json`: the `ModelSummary`. Without `--json`, a Revit file adds a line `source: Revit <version>, build <build>, read with <reader>` (`unknown` for a missing version or build), then `partial read: the model is incomplete; the notes below say why` when `partial` (v0.4.2; v0.4.1 printed `partial read: some streams were not read whole`), then one line `note: <note>` per note (v0.4). Each of the summary's hints is a line `hint: <hint>` directly after the `elements:` line (v0.5.0).
 - `convert` (v0.4): opens `<FILE>` and writes it with `Session::save(-o)`, so a Revit path for `-o` is an error. `--json`: `{"source": RevitSource or null, "entities": n, "elements": m, "bytes": b}`, with `n` = `file().len()`, `m` = `index().elements().len()` and `b` the number of bytes written (v0.4.2: the value `Session::save` returns, not the length of the target afterwards). Without `--json`: `wrote '<OUT_IFC>' (<n> entities, <m> elements)`. (v0.4.2) An unedited model is written as its pristine bytes (plumb-core Session semantics): for a Revit file the STEP text of the import, byte for byte `SOURCE_DATE_EPOCH=0 rvt-ifc <FILE>`; for an IFC file a byte copy of `<FILE>`. `b` in `--json` is the size of what was written.
 - Help texts call `<FILE>` a Revit (.rvt, .rfa) or IFC file, and element references `#id, id, GlobalId or eid:ElementId` (v0.4). `about`: "Inspect, search, clash-check, render, edit and convert Revit and IFC building models".
-- `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: the `SearchPage` of `Session::search_page`, with `Query::limit` set from `--limit` (none: every match is listed), as `{"count": n, "truncated": bool, "elements": [ElementRow, ...]}` (v0.4.2). `count` is every match, not the number listed; `truncated` is as in `search_page`; the keys and their meaning are the same as the MCP `query` filter reply. Text output (v0.4.2): the first line is `<count> element(s)` when `truncated` is false, and `<count> element(s) (showing <listed>)` when it is true, where `<listed>` is the number of elements printed, as the clash line `clashes: <total> (showing <listed>)` does; then one line per listed element, as before.
-- `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none), including `truncated` (v0.4.2). The text line `clashes: <total> (showing <listed>)` is unchanged. `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
+- `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: the `SearchPage` of `Session::search_page`, with `Query::limit` set from `--limit` (none: every match is listed), as `{"count": n, "truncated": bool, "elements": [ElementRow, ...]}` (v0.4.2). `count` is every match, not the number listed; `truncated` is as in `search_page`; the keys and their meaning are the same as the MCP `query` filter reply. Text output (v0.4.2): the first line is `<count> element(s)` when `truncated` is false, and `<count> element(s) (showing <listed>)` when it is true, where `<listed>` is the number of elements printed, as the clash line `clashes: <total> (showing <listed>)` does; then one line per listed element, as before. (v0.5.0) Each hint is a line `hint: <hint>` after the first line.
+- `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none), including `truncated` (v0.4.2). The text line `clashes: <total> (showing <listed>)` is unchanged; when `box_shapes > 0` the next line is `box shapes: <n> of these clashes involve an element drawn as its bounding box, so they are possible clashes`, and the line of such a clash ends with ` [box shape]`; then each hint is a line `hint: <hint>`, before the clashes (v0.5.0). `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
 - `render`: calls `plumb_core::check_write_target(-o)` first (v0.4.1: on `Err`, exit 1 with `error: <message>` and nothing written), then writes the PNG of `Session::render`; prints the output path.
-- `edit`: reads a JSON array of `EditOp`, applies it as one transaction, writes `-o` with `Session::save` (v0.4.2: when the ops list is empty or changes nothing, no transaction is recorded, so the input is written as its pristine bytes). (v0.4.3) The array is read through the strict JSON form of `EditOp`: an op given as an array, a key an op does not take, or a set_* op without `value`, is an error (exit 1, one `error:` line, which names the key when there is one, nothing written). `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
+- `edit`: (v0.5.0) the ops file is UTF-8, with or without a byte order mark, or UTF-16 (little or big endian) that starts with one, which is what Windows PowerShell writes; text that is neither is the error `cannot read ops file '<path>': ...`. Reads a JSON array of `EditOp`, applies it as one transaction, writes `-o` with `Session::save` (v0.4.2: when the ops list is empty or changes nothing, no transaction is recorded, so the input is written as its pristine bytes). (v0.4.3) The array is read through the strict JSON form of `EditOp`: an op given as an array, a key an op does not take, or a set_* op without `value`, is an error (exit 1, one `error:` line, which names the key when there is one, nothing written). `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
 - `gen`: calls `plumb_core::check_write_target(-o)` first (v0.4.1, like `render`), then writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
-- `mcp`: `plumb_mcp::Server::new(PlumbTools::new(session)).serve(stdin.lock(), stdout)`.
+- `mcp`: `plumb_mcp::Server::new(LoadingTools::open(<FILE>)).serve(stdin.lock(), stdout)` (v0.5.0), so `initialize`, `ping` and `tools/list` are answered while the model is loading. When the input ends it calls `finish`: a file that could not be opened gives exit status 1 and the one line `error: cannot open '<FILE>': <error>` on stderr, as for every other command.
 - `bench`: times each stage `--runs` times (default 5) in-process and reports medians in milliseconds: `parse` (`StepFile::parse` from bytes already in memory), `index` (`IfcIndex::build`), `geometry` (`product_meshes` over all elements), `clash` (single-set test over all elements with meshes, tolerance 0.0, `fills_pairs` ignored), `render` (Iso, 800x600, all elements), `write` (`to_step_string`). `--json`: `{"file": path, "bytes": n, "runs": r, "entities": e, "elements": m, "meshes": k, "clashes": c, "parse_ms": ..., "index_ms": ..., "geometry_ms": ..., "clash_ms": ..., "render_ms": ..., "write_ms": ..., "parse_mb_per_s": ...}`. `file` is the path exactly as given on the command line; `bytes` the file size; `entities` the parsed file's `len()`; `elements` the index's `elements().len()`; `meshes` the number of elements whose `product_meshes` result is `Ok(Some(_))`; `clashes` the number of clashes the clash stage finds; `parse_mb_per_s` = `bytes / 1e6 / (parse_ms / 1000)`. Geometry uses `GeomOptions` with the index's length and angle scales, as `Session::mesh` does; render items are coloured with `color_for_type`, none highlighted. The CLI may depend on plumb-step, plumb-geom, plumb-clash and plumb-render directly for `bench`. Without `--json`, `bench` prints one line per stage with its median.
 - `bench` on a Revit file (v0.4): an `import` stage runs first, `plumb_rvt::import_bytes` on the file's bytes already in memory, timed `--runs` times like the other stages; `parse` then parses the last import's STEP text, and the session the later stages use is built from that text (`StepFile::parse` and `Session::from_file`), so the file is imported exactly `runs` times. An IFC file has no import stage. `--json` gains `"source_format"` (`"revit"` or `"ifc"`), `"import_ms"` (the median, or `null` for IFC) and `"step_bytes"` (the length of the STEP text parsed; `bytes` for IFC); `bytes` stays the input file's size, and `parse_mb_per_s` becomes `step_bytes / 1e6 / (parse_ms / 1000)`. Without `--json`, an `import` line comes before `parse` for a Revit file.
 

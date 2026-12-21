@@ -2,7 +2,8 @@
 
 use crate::{GeomError, GeomOptions};
 use plumb_math::{Mesh, Vec3};
-use plumb_step::{Entity, EntityId, StepFile, Value};
+use plumb_step::{Entity, EntityId, NumberTable, StepFile, Value};
+use std::borrow::Cow;
 
 /// Maximum nesting of items, profiles and derived profiles, and the placement chain length.
 pub(crate) const MAX_DEPTH: u32 = 64;
@@ -160,24 +161,121 @@ pub(crate) fn nonneg_length(
     }
 }
 
-/// A list argument.
+/// One row of a list: the items of a `List`, or the numbers of a row of a `Table` (v0.5.0).
+/// Table numbers become `Value`s on the spot, so reading a table row allocates nothing.
+#[derive(Clone, Copy)]
+pub(crate) enum Row<'a> {
+    Items(&'a [Value]),
+    Reals(&'a [f64]),
+    Integers(&'a [i32]),
+}
+
+impl<'a> Row<'a> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Row::Items(x) => x.len(),
+            Row::Reals(x) => x.len(),
+            Row::Integers(x) => x.len(),
+        }
+    }
+
+    /// Item `k`, for `k < len()`.
+    pub(crate) fn get(self, k: usize) -> Cow<'a, Value> {
+        match self {
+            Row::Items(x) => Cow::Borrowed(&x[k]),
+            Row::Reals(x) => Cow::Owned(Value::Real(x[k])),
+            Row::Integers(x) => Cow::Owned(Value::Integer(i64::from(x[k]))),
+        }
+    }
+}
+
+/// The rows of a list of rows: the items of a `List`, or a `Table` (v0.5.0), which is read row
+/// by row without building its rows.
+#[derive(Clone, Copy)]
+pub(crate) enum Rows<'a> {
+    Items(&'a [Value]),
+    Table(&'a NumberTable),
+}
+
+impl<'a> Rows<'a> {
+    /// The rows of the list argument `v`, or the error of a missing or non-list argument.
+    pub(crate) fn of(
+        owner: EntityId,
+        v: Option<&'a Value>,
+        what: &str,
+    ) -> Result<Rows<'a>, GeomError> {
+        if let Some(table) = v.and_then(Value::as_table) {
+            return Ok(Rows::Table(table));
+        }
+        v.and_then(Value::as_list)
+            .map(Rows::Items)
+            .ok_or_else(|| invalid(owner, &format!("{what} must be a list")))
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Rows::Items(x) => x.len(),
+            Rows::Table(table) => table.len(),
+        }
+    }
+
+    /// Row `k`, for `k < len()`; `None` if that item is not a list.
+    pub(crate) fn row(self, k: usize) -> Option<Row<'a>> {
+        match self {
+            Rows::Items(x) => x[k].as_list().map(Row::Items),
+            Rows::Table(table) => {
+                let width = table.width();
+                let span = k * width..(k + 1) * width;
+                table
+                    .reals()
+                    .map(|x| Row::Reals(&x[span.clone()]))
+                    .or_else(|| table.integers().map(|x| Row::Integers(&x[span])))
+            }
+        }
+    }
+}
+
+/// A list argument, as its items. A `Table` gives the list of its rows, which is only read
+/// for a malformed argument: it fails with the same error as that list.
 pub(crate) fn list<'a>(
     owner: EntityId,
     v: Option<&'a Value>,
     what: &str,
-) -> Result<&'a [Value], GeomError> {
-    v.and_then(Value::as_list)
-        .ok_or_else(|| invalid(owner, &format!("{what} must be a list")))
+) -> Result<Cow<'a, [Value]>, GeomError> {
+    match v {
+        Some(Value::List(items)) => Ok(Cow::Borrowed(items)),
+        Some(Value::Table(table)) => Ok(Cow::Owned(table.to_rows())),
+        _ => Err(invalid(owner, &format!("{what} must be a list"))),
+    }
+}
+
+/// The coordinates of a coordinate list (`CoordList`) in metres, one per row. A row that is not
+/// a list fails with `row_error`.
+pub(crate) fn coord_list(
+    owner: EntityId,
+    v: Option<&Value>,
+    scale: f64,
+    row_error: &str,
+) -> Result<Vec<Vec3>, GeomError> {
+    let rows = Rows::of(owner, v, "CoordList")?;
+    let mut out = Vec::with_capacity(rows.len());
+    for k in 0..rows.len() {
+        let row = rows.row(k).ok_or_else(|| invalid(owner, row_error))?;
+        out.push(coords3(owner, row, scale)?);
+    }
+    Ok(out)
 }
 
 /// A 2D or 3D coordinate tuple (missing z is 0), each value multiplied by `scale`.
-pub(crate) fn coords3(owner: EntityId, vals: &[Value], scale: f64) -> Result<Vec3, GeomError> {
-    if vals.len() != 2 && vals.len() != 3 {
+pub(crate) fn coords3(owner: EntityId, vals: Row<'_>, scale: f64) -> Result<Vec3, GeomError> {
+    let n = vals.len();
+    if n != 2 && n != 3 {
         return Err(invalid(owner, "coordinate tuple must have 2 or 3 values"));
     }
     let mut out = [0.0; 3];
-    for (slot, v) in out.iter_mut().zip(vals) {
-        let x = v
+    for (k, slot) in out.iter_mut().enumerate().take(n) {
+        let x = vals
+            .get(k)
             .as_f64()
             .filter(|x| x.is_finite())
             .ok_or_else(|| invalid(owner, "coordinate is not a finite number"))?
@@ -203,7 +301,7 @@ pub(crate) fn opt_coords(
     }
     let e = target(file, owner, v, what)?;
     let row = list(owner, e.arg(0), what)?;
-    coords3(owner, row, scale).map(Some)
+    coords3(owner, Row::Items(&row[..]), scale).map(Some)
 }
 
 /// Coordinates of a required IFCCARTESIANPOINT reference.

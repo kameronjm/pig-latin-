@@ -11,10 +11,14 @@ mod prim;
 
 use rayon::prelude::*;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 pub use plumb_math::{Aabb, Mesh, Vec3};
 
-use prep::{best_axis, overlaps_eps, point_in_linear, prepared_distance, prepared_intersect, Prep};
+use prep::{
+    best_axis, finite_aabb, has_valid_tri, overlaps_eps, point_in_linear, prepared_distance,
+    prepared_intersect, Index, Prep,
+};
 use prim::{body_distance, tri_finite, witness, Body, EPS};
 
 /// Element identifier used by the clash engine.
@@ -55,32 +59,41 @@ pub struct ClashTest {
     pub ignore_pairs: Vec<(ElemId, ElemId)>,
 }
 
+/// One kept mesh: its id, the borrowed mesh, its box, and its search structure
+/// once a run has needed it.
+struct Entry<'a> {
+    id: ElemId,
+    mesh: &'a Mesh,
+    /// Bounding box over all finite positions of `mesh`.
+    aabb: Aabb,
+    ix: OnceLock<Index>,
+}
+
 /// Clash engine over a set of meshes.
 pub struct ClashEngine<'a> {
     /// Kept meshes, sorted by id.
-    meshes: Vec<(ElemId, &'a Mesh)>,
-    /// Prepared data for `meshes`, same order.
-    prep: Vec<Prep>,
+    meshes: Vec<Entry<'a>>,
 }
 
 impl<'a> ClashEngine<'a> {
     /// Builds the engine; empty meshes are ignored and the last mesh wins for a repeated id.
+    /// Keeps only each mesh's box; the search structure is built by the first run that needs it.
     pub fn new<I: IntoIterator<Item = (ElemId, &'a Mesh)>>(meshes: I) -> ClashEngine<'a> {
-        let mut map: BTreeMap<ElemId, (&'a Mesh, Prep)> = BTreeMap::new();
+        let mut map: BTreeMap<ElemId, Entry<'a>> = BTreeMap::new();
         for (id, mesh) in meshes {
-            if let Some(p) = Prep::from_mesh(mesh) {
-                map.insert(id, (mesh, p));
+            if has_valid_tri(mesh) {
+                let entry = Entry {
+                    id,
+                    mesh,
+                    aabb: finite_aabb(mesh),
+                    ix: OnceLock::new(),
+                };
+                map.insert(id, entry);
             }
         }
-        let mut out = ClashEngine {
-            meshes: Vec::with_capacity(map.len()),
-            prep: Vec::with_capacity(map.len()),
-        };
-        for (id, (mesh, p)) in map {
-            out.meshes.push((id, mesh));
-            out.prep.push(p);
+        ClashEngine {
+            meshes: map.into_values().collect(),
         }
-        out
     }
 
     /// Number of meshes kept.
@@ -95,12 +108,24 @@ impl<'a> ClashEngine<'a> {
 
     /// AABB of the mesh with this id.
     pub fn aabb(&self, id: ElemId) -> Option<Aabb> {
-        self.index_of(id).map(|i| self.prep[i].aabb)
+        self.index_of(id).map(|i| self.meshes[i].aabb)
+    }
+
+    /// Search view of mesh `i`, building its structure on first use.
+    fn prep(&self, i: usize) -> Prep<'_> {
+        let e = &self.meshes[i];
+        let ix =
+            e.ix.get_or_init(|| Index::build(e.mesh).expect("checked by new"));
+        Prep {
+            mesh: e.mesh,
+            aabb: e.aabb,
+            ix,
+        }
     }
 
     /// Runs one test; output sorted by (a, b), identical for any thread count.
     pub fn run(&self, test: &ClashTest) -> Vec<Clash> {
-        let n = self.prep.len();
+        let n = self.meshes.len();
         let mut in_a = vec![false; n];
         for id in &test.set_a {
             if let Some(i) = self.index_of(*id) {
@@ -129,7 +154,7 @@ impl<'a> ClashEngine<'a> {
         let inflate = clearance.unwrap_or(0.0);
         let items: Vec<(usize, Aabb)> = (0..n)
             .filter(|&i| in_a[i] || in_b[i])
-            .map(|i| (i, self.prep[i].aabb.inflate(inflate)))
+            .map(|i| (i, self.meshes[i].aabb.inflate(inflate)))
             .collect();
 
         let mut work: Vec<(usize, usize)> = Vec::new();
@@ -155,7 +180,7 @@ impl<'a> ClashEngine<'a> {
     }
 
     fn index_of(&self, id: ElemId) -> Option<usize> {
-        self.meshes.binary_search_by_key(&id, |&(i, _)| i).ok()
+        self.meshes.binary_search_by_key(&id, |e| e.id).ok()
     }
 
     /// Narrow phase for one pair. `x` is the `a` side and `y` the `b` side.
@@ -166,10 +191,10 @@ impl<'a> ClashEngine<'a> {
         test: &ClashTest,
         clearance: Option<f64>,
     ) -> Option<Clash> {
-        let (a, b) = (self.meshes[x].0, self.meshes[y].0);
-        let (pa, pb) = (&self.prep[x], &self.prep[y]);
-        if prepared_intersect(pa, pb) {
-            let inter = pa.aabb.intersection(&pb.aabb);
+        let (ea, eb) = (&self.meshes[x], &self.meshes[y]);
+        let (a, b) = (ea.id, eb.id);
+        if overlaps_eps(&ea.aabb, &eb.aabb) && prepared_intersect(&self.prep(x), &self.prep(y)) {
+            let inter = ea.aabb.intersection(&eb.aabb);
             if test.tolerance > 0.0 {
                 if inter.is_empty() {
                     return None;
@@ -180,7 +205,7 @@ impl<'a> ClashEngine<'a> {
                 }
             }
             let point = if inter.is_empty() {
-                plumb_math::lerp(pa.aabb.center(), pb.aabb.center(), 0.5)
+                plumb_math::lerp(ea.aabb.center(), eb.aabb.center(), 0.5)
             } else {
                 inter.center()
             };
@@ -193,10 +218,10 @@ impl<'a> ClashEngine<'a> {
             });
         }
         let c = clearance?;
-        if pa.aabb.distance(&pb.aabb) >= c {
+        if ea.aabb.distance(&eb.aabb) >= c {
             return None;
         }
-        let (d, p1, p2) = prepared_distance(pa, pb, c)?;
+        let (d, p1, p2) = prepared_distance(&self.prep(x), &self.prep(y), c)?;
         Some(Clash {
             a,
             b,
@@ -257,15 +282,36 @@ pub fn point_in_mesh(p: Vec3, mesh: &Mesh) -> bool {
 
 /// True if the surfaces intersect, or one mesh contains a vertex of the other.
 pub fn meshes_intersect(a: &Mesh, b: &Mesh) -> bool {
-    match (Prep::from_mesh(a), Prep::from_mesh(b)) {
-        (Some(pa), Some(pb)) => prepared_intersect(&pa, &pb),
+    match (Index::build(a), Index::build(b)) {
+        (Some(ia), Some(ib)) => prepared_intersect(
+            &Prep {
+                mesh: a,
+                aabb: finite_aabb(a),
+                ix: &ia,
+            },
+            &Prep {
+                mesh: b,
+                aabb: finite_aabb(b),
+                ix: &ib,
+            },
+        ),
         _ => false,
     }
 }
 
 /// Minimum surface distance with a closest point on each, if < max_distance; otherwise None.
 pub fn mesh_distance(a: &Mesh, b: &Mesh, max_distance: f64) -> Option<(f64, Vec3, Vec3)> {
-    let pa = Prep::from_mesh(a)?;
-    let pb = Prep::from_mesh(b)?;
+    let ia = Index::build(a)?;
+    let ib = Index::build(b)?;
+    let pa = Prep {
+        mesh: a,
+        aabb: finite_aabb(a),
+        ix: &ia,
+    };
+    let pb = Prep {
+        mesh: b,
+        aabb: finite_aabb(b),
+        ix: &ib,
+    };
     prepared_distance(&pa, &pb, max_distance)
 }

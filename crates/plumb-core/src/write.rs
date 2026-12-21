@@ -1,0 +1,184 @@
+//! Safe file writes (v0.5.0): a failed write leaves the file that was there as it was. See
+//! docs/ARCHITECTURE.md, "Safe saves (v0.5.0)".
+
+use crate::CoreError;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How many numbers `create_temp` tries before it gives up on a temporary name.
+const TEMP_TRIES: usize = 16;
+
+/// Numbers the temporary files of this process (v0.5.0).
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Writes the file at `path` through `write` (v0.5.0), so that a failure leaves the file that was
+/// there as it was. The write goes to a new file in the destination's directory, which is renamed
+/// over the destination when `write`, the flush and the close have succeeded. The destination is
+/// the end of the chain of symbolic links that starts at `path`, so a link stays a link. An
+/// existing destination that is not a regular file (a FIFO, a device) is written directly, and an
+/// existing regular file must be writable. Its permissions are kept. Returns what `write` returns.
+pub fn write_file<T>(
+    path: impl AsRef<Path>,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
+) -> Result<T, CoreError> {
+    let dest = crate::write_target(path.as_ref())?;
+    let permissions = match std::fs::metadata(&dest) {
+        Ok(meta) if !meta.is_file() => return write_direct(&dest, write),
+        Ok(_) => Some(writable_permissions(&dest)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    let (temp, file) = match create_temp(&dest) {
+        Ok(made) => made,
+        // A directory that forbids new files still allows writing an existing file in place.
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && permissions.is_some() => {
+            return write_direct(&dest, write)
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let result = write_through(file, write).and_then(|value| {
+        if let Some(permissions) = permissions {
+            std::fs::set_permissions(&temp, permissions)?;
+        }
+        std::fs::rename(&temp, &dest)?;
+        Ok(value)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(CoreError::from)
+}
+
+/// Opens an existing regular file for writing, without changing it, and returns its permissions.
+/// The error of the open is returned (read-only, or held by another program).
+fn writable_permissions(dest: &Path) -> std::io::Result<Permissions> {
+    let file = OpenOptions::new().write(true).open(dest)?;
+    file.metadata().map(|meta| meta.permissions())
+}
+
+/// Writes `dest` in place, as `write_file` does for a destination that is not a regular file.
+fn write_direct<T>(
+    dest: &Path,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
+) -> Result<T, CoreError> {
+    let file = open_save_target(dest)?;
+    Ok(write_through(file, write)?)
+}
+
+/// Runs `write` on a buffered writer over `file`, flushes it, and closes `file` when it returns.
+fn write_through<T>(
+    file: File,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut out = BufWriter::new(RetryWriter { inner: file });
+    let value = write(&mut out)?;
+    out.flush()?;
+    Ok(value)
+}
+
+/// Creates a new file in the directory of `dest` with a name no other file has, and returns its
+/// path and the open file: `.plumb-<process id>-<number>.tmp`. The name of `dest` is not part of
+/// it, because that may already be as long as a name can be.
+fn create_temp(dest: &Path) -> std::io::Result<(PathBuf, File)> {
+    if dest.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no file name",
+        ));
+    }
+    let dir = match dest.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    for _ in 0..TEMP_TRIES {
+        let number = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".plumb-{}-{number}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free temporary file name",
+    ))
+}
+
+/// Opens the target of a direct write for writing, creating and truncating it. On unix the file
+/// is opened with `O_NONBLOCK | O_NOCTTY`, so a FIFO with no reader fails at once with `ENXIO`
+/// instead of waiting; that error is reported as a `CoreError::Io` naming the FIFO. Any other
+/// open error is returned unchanged.
+fn open_save_target(path: &Path) -> Result<File, CoreError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(file),
+        Err(err) if is_fifo_without_reader(&err, path) => {
+            Err(CoreError::Io(std::io::Error::other(format!(
+                "'{}' is a FIFO that no process is reading, so nothing was written",
+                path.display()
+            ))))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// True if opening `path` failed with `ENXIO` and `path` is a FIFO (unix only).
+#[cfg(unix)]
+fn is_fifo_without_reader(err: &std::io::Error, path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    err.raw_os_error() == Some(libc::ENXIO)
+        && std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo())
+}
+
+/// Never true off unix: no open is made without `O_NONBLOCK`, so there is no `ENXIO` case.
+#[cfg(not(unix))]
+fn is_fifo_without_reader(_err: &std::io::Error, _path: &Path) -> bool {
+    false
+}
+
+/// How long `RetryWriter` sleeps before it retries a write or flush that would block.
+const RETRY_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// A writer over a save target that retries a write or flush failing with `WouldBlock` (the
+/// target may be open `O_NONBLOCK`), sleeping 1 ms between tries, and retries `Interrupted`.
+/// Any other error is returned.
+struct RetryWriter<W> {
+    inner: W,
+}
+
+impl<W: Write> Write for RetryWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.inner.write(buf) {
+                Ok(n) => return Ok(n),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(RETRY_SLEEP)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        loop {
+            match self.inner.flush() {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(RETRY_SLEEP)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}

@@ -10,6 +10,8 @@ pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The UTF-8 byte order mark (EF BB BF), which `serve` skips at the start of its input.
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -182,6 +184,7 @@ impl<H: ToolHandler> Server<H> {
     /// Reads lines until EOF, writing and flushing each response.
     pub fn serve<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> io::Result<()> {
         let mut buf: Vec<u8> = Vec::new();
+        let mut first = true;
         loop {
             buf.clear();
             if reader.read_until(b'\n', &mut buf)? == 0 {
@@ -192,6 +195,10 @@ impl<H: ToolHandler> Server<H> {
             }
             if buf.last() == Some(&b'\r') {
                 buf.pop();
+            }
+            // (v0.5.0) A UTF-8 byte order mark at the very start of the input is skipped.
+            if std::mem::take(&mut first) && buf.starts_with(UTF8_BOM) {
+                buf.drain(..UTF8_BOM.len());
             }
 
             let response = match std::str::from_utf8(&buf) {

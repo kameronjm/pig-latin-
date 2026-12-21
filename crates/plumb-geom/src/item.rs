@@ -6,7 +6,8 @@ use crate::place::{axis2, frame, operator3d, optional_axis2};
 use crate::profile::{ellipse, profile};
 use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
 use crate::util::{
-    append_mesh, coords, ent, invalid, is_absent, list, nonneg_length, seg_count, target, State,
+    append_mesh, coord_list, coords, ent, invalid, is_absent, list, nonneg_length, seg_count,
+    target, Rows, State,
 };
 use crate::{GeomError, GeomOptions};
 use plumb_math::{add, cross, dot, length, scale, sub, Aabb, Mat4, Mesh, Vec3};
@@ -38,7 +39,7 @@ fn item_body(
         }
         "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => {
             let mut mesh = Mesh::new();
-            for v in list(id, e.arg(0), "shells")? {
+            for v in list(id, e.arg(0), "shells")?.iter() {
                 let shell = target(file, id, Some(v), "shell")?;
                 let part = shell_mesh(file, shell, ls)?;
                 append_mesh(&mut mesh, id, &part)?;
@@ -199,7 +200,7 @@ fn extruded(
 /// Outward-oriented mesh of an IfcClosedShell or IfcOpenShell (or connected face set).
 fn shell_mesh(file: &StepFile, shell: &Entity, ls: f64) -> Result<Mesh, GeomError> {
     let mut mesh = Mesh::new();
-    for f in list(shell.id, shell.arg(0), "CfsFaces")? {
+    for f in list(shell.id, shell.arg(0), "CfsFaces")?.iter() {
         let face = target(file, shell.id, Some(f), "face")?;
         add_face(file, face, ls, &mut mesh)?;
     }
@@ -262,14 +263,7 @@ fn coord_points(
     ls: f64,
 ) -> Result<Vec<Vec3>, GeomError> {
     let pl = target(file, owner, v, "coordinate list")?;
-    let mut out = Vec::new();
-    for row in list(owner, pl.arg(0), "CoordList")? {
-        let r = row
-            .as_list()
-            .ok_or_else(|| invalid(owner, "coordinate row must be a list"))?;
-        out.push(crate::util::coords3(owner, r, ls)?);
-    }
-    Ok(out)
+    coord_list(owner, pl.arg(0), ls, "coordinate row must be a list")
 }
 
 /// Optional PnIndex: a 0-based coordinate index for every 1-based PnIndex value.
@@ -282,7 +276,7 @@ fn pn_map(
         return Ok(None);
     }
     let mut map = Vec::new();
-    for x in list(owner, v, "PnIndex")? {
+    for x in list(owner, v, "PnIndex")?.iter() {
         let n = x
             .as_i64()
             .ok_or_else(|| invalid(owner, "PnIndex must hold integers"))?;
@@ -327,15 +321,19 @@ fn triangulated_face_set(
     let coords_list = coord_points(file, id, e.arg(0), ls)?;
     let count = coords_list.len();
     let pn = pn_map(id, e.arg(4), count)?;
-    let mut triangles = Vec::new();
-    for row in list(id, e.arg(3), "CoordIndex")? {
-        let r = list(id, Some(row), "triangle")?;
+    let rows = Rows::of(id, e.arg(3), "CoordIndex")?;
+    let mut triangles = Vec::with_capacity(rows.len());
+    for k in 0..rows.len() {
+        let r = rows
+            .row(k)
+            .ok_or_else(|| invalid(id, "triangle must be a list"))?;
         if r.len() != 3 {
             return Err(invalid(id, "triangle needs 3 indices"));
         }
         let mut g = [0u32; 3];
-        for (slot, v) in g.iter_mut().zip(r) {
-            let n = v
+        for (j, slot) in g.iter_mut().enumerate() {
+            let n = r
+                .get(j)
                 .as_i64()
                 .ok_or_else(|| invalid(id, "triangle index must be an integer"))?;
             *slot = map_index(id, n, pn.as_deref(), count)?;
@@ -363,11 +361,11 @@ fn polygonal_face_set(
     let count = coords_list.len();
     let pn = pn_map(id, e.arg(3), count)?;
     let mut triangles = Vec::new();
-    for f in list(id, e.arg(2), "Faces")? {
+    for f in list(id, e.arg(2), "Faces")?.iter() {
         let face = target(file, id, Some(f), "face")?;
         let refs = list(face.id, face.arg(0), "CoordIndex")?;
         let mut globals = Vec::with_capacity(refs.len());
-        for v in refs {
+        for v in refs.iter() {
             let n = v
                 .as_i64()
                 .ok_or_else(|| invalid(face.id, "face index must be an integer"))?;
@@ -403,7 +401,7 @@ fn mapped(
     let op_id = target(file, id, e.arg(1), "MappingTarget")?.id;
     let op = operator3d(file, op_id, opts)?;
     let items = list(rep.id, rep.arg(3), "Items")?;
-    let mut mesh = collect_items(file, rep.id, items, opts, st)?;
+    let mut mesh = collect_items(file, rep.id, &items, opts, st)?;
     mesh.transform(&op.mul(&origin));
     Ok(mesh)
 }

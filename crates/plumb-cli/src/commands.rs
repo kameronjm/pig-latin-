@@ -4,9 +4,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
-use plumb_core::PlumbTools;
-use plumb_core::{ClashSpec, EditOp, Query, RenderSpec, Session};
+use anyhow::{anyhow, bail, Context, Result};
+use plumb_core::{ClashSpec, EditOp, LoadingTools, Query, RenderSpec, Session};
 use plumb_gen::{GenOptions, GenSummary};
 use plumb_mcp::Server;
 use serde_json::json;
@@ -64,6 +63,10 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
     say!("schema: {}", summary.schema);
     say!("entities: {}", summary.entities);
     say!("elements: {}", summary.elements);
+    // (v0.5.0) Each hint is a line of its own, right after the count it is about.
+    for hint in &summary.hints {
+        say!("hint: {hint}");
+    }
     say!("spatial: {}", summary.spatial);
     say!(
         "length unit: {} m per model unit",
@@ -131,6 +134,10 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     } else {
         say!("{} element(s)", page.count);
     }
+    // (v0.5.0) Why nothing matched, one line per hint.
+    for hint in &page.hints {
+        say!("hint: {hint}");
+    }
     for row in &page.elements {
         say!("{}", describe_row(row));
     }
@@ -195,16 +202,27 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
             report.total,
             report.clashes.len()
         );
+        // (v0.5.0) Box shapes count every clash, listed or not; hints come before the clashes.
+        if report.box_shapes > 0 {
+            say!(
+                "box shapes: {} of these clashes involve an element drawn as its bounding box, so they are possible clashes",
+                report.box_shapes
+            );
+        }
+        for hint in &report.hints {
+            say!("hint: {hint}");
+        }
         for c in &report.clashes {
             say!(
-                "  {} <-> {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3})",
+                "  {} <-> {}  {:?} distance {:.4} m at ({:.3}, {:.3}, {:.3}){}",
                 describe_element(&c.a),
                 describe_element(&c.b),
                 c.kind,
                 c.distance,
                 c.point[0],
                 c.point[1],
-                c.point[2]
+                c.point[2],
+                if c.box_shape { " [box shape]" } else { "" }
             );
         }
     }
@@ -241,7 +259,8 @@ pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
     if png.is_empty() {
         bail!("cannot encode the image as PNG");
     }
-    fs::write(output, &png).with_context(|| format!("cannot write '{}'", output.display()))?;
+    plumb_core::write_file(output, |out| out.write_all(&png))
+        .with_context(|| format!("cannot write '{}'", output.display()))?;
     say!("{}", output.display());
     Ok(OK)
 }
@@ -249,8 +268,10 @@ pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
 /// `plumb edit`: applies a JSON list of operations as one transaction and writes the result.
 pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u8> {
     let mut session = open(file)?;
-    let text = fs::read_to_string(ops_path)
+    let bytes = fs::read(ops_path)
         .with_context(|| format!("cannot read ops file '{}'", ops_path.display()))?;
+    let text = decode_ops(&bytes)
+        .map_err(|why| anyhow!("cannot read ops file '{}': {why}", ops_path.display()))?;
     let ops: Vec<EditOp> = serde_json::from_str(&text)
         .with_context(|| format!("invalid ops JSON in '{}'", ops_path.display()))?;
     let changeset = session.apply(&ops)?;
@@ -272,6 +293,37 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
         say!("wrote '{}' ({} entities)", output.display(), entities);
     }
     Ok(OK)
+}
+
+/// Decodes an ops file (v0.5.0): UTF-8 with or without a byte order mark, or UTF-16 that starts
+/// with one, little or big endian (what Windows PowerShell writes). Any other bytes are an error.
+fn decode_ops(bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    const UTF8: &str = "stream did not contain valid UTF-8";
+    const UTF16: &str = "stream did not contain valid UTF-16";
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return std::str::from_utf8(rest)
+            .map(str::to_owned)
+            .map_err(|_| UTF8);
+    }
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        if !rest.len().is_multiple_of(2) {
+            return Err(UTF16);
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16(&units).map_err(|_| UTF16)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| UTF8)
 }
 
 /// `plumb convert` (v0.4): writes the model of a Revit or IFC file as IFC. Refuses a Revit target
@@ -363,7 +415,8 @@ pub fn gen(output: &Path, args: GenArgs, json: bool) -> Result<u8> {
     plumb_core::check_write_target(output)?;
     let opts = gen_options(&args)?;
     let (text, summary) = plumb_gen::generate(&opts);
-    fs::write(output, text).with_context(|| format!("cannot write '{}'", output.display()))?;
+    plumb_core::write_file(output, |out| out.write_all(text.as_bytes()))
+        .with_context(|| format!("cannot write '{}'", output.display()))?;
     if json {
         print_json(&gen_summary_json(&summary))?;
     } else {
@@ -402,13 +455,16 @@ fn gen_summary_json(s: &GenSummary) -> serde_json::Value {
     })
 }
 
-/// `plumb mcp`: serves the model over MCP on stdin and stdout until stdin closes.
+/// `plumb mcp`: serves the model over MCP on stdin and stdout until stdin closes. The server
+/// answers while the model is still loading. When stdin closes, the load is waited for, and a
+/// file that does not open is an error. A transport error (such as a closed stdout) ends the
+/// command at once, without waiting for the load.
 pub fn mcp(file: &Path) -> Result<u8> {
-    let session = open(file)?;
-    let mut server = Server::new(PlumbTools::new(session));
+    let mut server = Server::new(LoadingTools::open(file));
     let stdin = io::stdin();
     server
         .serve(stdin.lock(), stdout())
         .context("MCP transport failed")?;
+    server.handler_mut().finish().map_err(anyhow::Error::msg)?;
     Ok(OK)
 }

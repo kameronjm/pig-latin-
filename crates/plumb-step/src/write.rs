@@ -1,7 +1,7 @@
 //! STEP Part 21 writer.
 
 use crate::codec::{encode_string, format_real};
-use crate::{Entity, EntityId, StepFile, Value};
+use crate::{Entity, EntityId, NumberTable, StepFile, Value};
 use std::fmt::Write as _;
 use std::io;
 
@@ -93,5 +93,34 @@ fn render_value(out: &mut String, value: &Value) {
             render_value(out, inner);
             out.push(')');
         }
+        Value::Table(table) => render_table(out, table),
     }
+}
+
+/// A table as the list of its rows: `((1.,2.),(3.,4.))`.
+fn render_table(out: &mut String, table: &NumberTable) {
+    if let Some(reals) = table.reals() {
+        render_rows(out, reals, table.width(), |out, x| {
+            out.push_str(&format_real(*x));
+        });
+    } else if let Some(integers) = table.integers() {
+        render_rows(out, integers, table.width(), |out, i| {
+            let _ = write!(out, "{i}");
+        });
+    }
+}
+
+fn render_rows<T>(out: &mut String, numbers: &[T], width: usize, render: impl Fn(&mut String, &T)) {
+    out.push('(');
+    for (i, row) in numbers.chunks_exact(width).enumerate() {
+        out.push_str(if i == 0 { "(" } else { ",(" });
+        for (k, number) in row.iter().enumerate() {
+            if k > 0 {
+                out.push(',');
+            }
+            render(out, number);
+        }
+        out.push(')');
+    }
+    out.push(')');
 }

@@ -4,10 +4,14 @@
 //! Contract: docs/ARCHITECTURE.md, section "plumb-step".
 
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 
 mod codec;
 mod parse;
+mod table;
 mod write;
+
+pub use table::{NumberTable, MIN_TABLE_ROWS};
 
 /// Numeric id of a STEP instance (`#12` -> 12).
 pub type EntityId = u64;
@@ -17,7 +21,7 @@ pub type EntityId = u64;
 pub const MAX_ENTITY_ID: EntityId = i64::MAX as u64;
 
 /// One parameter value of a STEP instance.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Value {
     /// `$`
     Null,
@@ -39,6 +43,30 @@ pub enum Value {
     List(Vec<Value>),
     /// `NAME(param)`, name uppercase
     Typed(String, Box<Value>),
+    /// `((1.,2.),(3.,4.),...)`: a long list of equally long rows of numbers (v0.5.0)
+    Table(Box<NumberTable>),
+}
+
+impl PartialEq for Value {
+    /// Equality by content: a `Table` equals the `List` of its rows (v0.5.0).
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) | (Value::Derived, Value::Derived) => true,
+            (Value::Integer(a), Value::Integer(b)) => a == b,
+            (Value::Real(a), Value::Real(b)) => a == b,
+            (Value::String(a), Value::String(b))
+            | (Value::Enum(a), Value::Enum(b))
+            | (Value::Binary(a), Value::Binary(b)) => a == b,
+            (Value::Ref(a), Value::Ref(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Typed(a, x), Value::Typed(b, y)) => a == b && x == y,
+            (Value::Table(a), Value::Table(b)) => a == b,
+            (Value::Table(table), Value::List(rows)) | (Value::List(rows), Value::Table(table)) => {
+                table.equals_rows(rows)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The innermost value of a chain of `Typed` wrappers.
@@ -105,6 +133,24 @@ impl Value {
     pub fn as_list(&self) -> Option<&[Value]> {
         match self {
             Value::List(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// The items of a `List`, or the rows of a `Table` each as a `List`; does not look through
+    /// `Typed` (v0.5.0). Builds the rows, so read large tables through `as_table`.
+    pub fn items(&self) -> Option<Cow<'_, [Value]>> {
+        match self {
+            Value::List(items) => Some(Cow::Borrowed(items)),
+            Value::Table(table) => Some(Cow::Owned(table.to_rows())),
+            _ => None,
+        }
+    }
+
+    /// The table of a `Table` (does not look through `Typed`) (v0.5.0).
+    pub fn as_table(&self) -> Option<&NumberTable> {
+        match self {
+            Value::Table(table) => Some(table),
             _ => None,
         }
     }

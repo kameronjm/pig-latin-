@@ -3,12 +3,13 @@
 
 use crate::place::axis2;
 use crate::util::{
-    coords, coords3, curve_segments, ent, invalid, is_absent, length as file_length, list, num,
+    coord_list, coords, curve_segments, ent, invalid, is_absent, length as file_length, list, num,
     opt_coords, target, State,
 };
 use crate::{GeomError, GeomOptions};
 use plumb_math::{add, cross, distance, dot, length, normalize, scale, sub, Mat4, Vec3};
 use plumb_step::{Entity, EntityId, StepFile, Value};
+use std::borrow::Cow;
 use std::f64::consts::TAU;
 
 /// Points closer than this (metres) are one point.
@@ -71,7 +72,7 @@ pub(crate) fn push_point(out: &mut Vec<Vec3>, p: Vec3) {
 /// the first is kept (v0.4.2); only a profile drops it, in `clean_outline`.
 fn polyline(file: &StepFile, owner: EntityId, e: &Entity, ls: f64) -> Result<Vec<Vec3>, GeomError> {
     let mut pts: Vec<Vec3> = Vec::new();
-    for v in list(owner, e.arg(0), "polyline points")? {
+    for v in list(owner, e.arg(0), "polyline points")?.iter() {
         push_point(
             &mut pts,
             coords(file, owner, Some(v), ls, "polyline point")?,
@@ -89,13 +90,7 @@ fn indexed(
 ) -> Result<Vec<Vec3>, GeomError> {
     let ls = opts.length_scale;
     let pl = target(file, owner, e.arg(0), "Points")?;
-    let mut all: Vec<Vec3> = Vec::new();
-    for row in list(owner, pl.arg(0), "CoordList")? {
-        let r = row
-            .as_list()
-            .ok_or_else(|| invalid(owner, "point row must be a list"))?;
-        all.push(coords3(owner, r, ls)?);
-    }
+    let all = coord_list(owner, pl.arg(0), ls, "point row must be a list")?;
     let segments = e.arg(1);
     if is_absent(segments) {
         let mut out = Vec::with_capacity(all.len());
@@ -113,7 +108,7 @@ fn indexed(
     };
     let steps = (crate::util::seg_count(opts) / 4).max(2);
     let mut out: Vec<Vec3> = Vec::new();
-    for seg in list(owner, segments, "Segments")? {
+    for seg in list(owner, segments, "Segments")?.iter() {
         let (name, idx) = index_entry(owner, seg)?;
         match name.as_str() {
             "IFCLINEINDEX" => {
@@ -144,9 +139,15 @@ fn index_entry(owner: EntityId, v: &Value) -> Result<(String, Vec<i64>), GeomErr
     let Value::Typed(name, inner) = v else {
         return Err(invalid(owner, "curve segment must be a typed index"));
     };
-    let mut items: &[Value] = inner
-        .as_list()
-        .ok_or_else(|| invalid(owner, "curve segment index list expected"))?;
+    let rows: Cow<[Value]> = match &**inner {
+        Value::Table(table) => Cow::Owned(table.to_rows()),
+        other => Cow::Borrowed(
+            other
+                .as_list()
+                .ok_or_else(|| invalid(owner, "curve segment index list expected"))?,
+        ),
+    };
+    let mut items: &[Value] = &rows;
     if let [single] = items {
         if let Some(l) = single.as_list() {
             items = l;
@@ -179,7 +180,7 @@ fn composite(
         ));
     }
     let mut out: Vec<Vec3> = Vec::new();
-    for s in list(owner, e.arg(0), "Segments")? {
+    for s in list(owner, e.arg(0), "Segments")?.iter() {
         let seg = target(file, owner, Some(s), "composite curve segment")?;
         let same_sense = seg.arg(1).and_then(Value::as_bool).unwrap_or(true);
         let parent = target(file, owner, seg.arg(2), "ParentCurve")?;
@@ -307,13 +308,14 @@ fn trim_parts(
     v: Option<&Value>,
     opts: &GeomOptions,
 ) -> Result<TrimParts, GeomError> {
-    let items: &[Value] = match v {
-        Some(Value::List(items)) => items.as_slice(),
-        Some(other) => std::slice::from_ref(other),
-        None => &[],
+    let items: Cow<[Value]> = match v {
+        Some(Value::List(items)) => Cow::Borrowed(items),
+        Some(Value::Table(table)) => Cow::Owned(table.to_rows()),
+        Some(other) => Cow::Borrowed(std::slice::from_ref(other)),
+        None => Cow::Borrowed(&[]),
     };
     let mut parts = TrimParts::default();
-    for item in items {
+    for item in items.iter() {
         match item {
             Value::Ref(_) => {
                 if parts.point.is_none() {

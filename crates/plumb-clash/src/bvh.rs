@@ -4,13 +4,15 @@
 //! spread, so it is balanced (depth at most about `log2(n)`) whatever the
 //! input. Nodes are stored depth-first: the left child of inner node `k` is
 //! `k + 1`, and `right` is stored explicitly. Leaves hold a range of entries
-//! of `order`, which are indices into the triangle list of the owning mesh.
-//! Construction is O(n log n) time and O(n) extra memory.
+//! of `order`, which are triangle indices of the owning mesh.
+//! Construction is O(n log n) time and O(n) extra memory; the vectors are
+//! trimmed to their length, so a finished hierarchy keeps about 2/3 of a node
+//! per triangle plus 4 bytes per triangle.
 
 use plumb_math::Aabb;
 
 /// Maximum number of triangles in a leaf.
-const LEAF_SIZE: usize = 4;
+pub(crate) const LEAF_SIZE: usize = 4;
 
 /// One node: its box, the triangle count below it, and either a leaf range
 /// (`count > 0`) or the index of the right child (`count == 0`).
@@ -33,7 +35,7 @@ impl Node {
     }
 }
 
-/// Bounding-volume hierarchy over a fixed list of boxes.
+/// Bounding-volume hierarchy over a fixed list of triangles.
 #[derive(Debug, Clone)]
 pub(crate) struct Bvh {
     pub(crate) nodes: Vec<Node>,
@@ -43,13 +45,30 @@ pub(crate) struct Bvh {
 
 impl Bvh {
     /// Builds the hierarchy over `boxes` (one per triangle). `boxes` must not
-    /// be empty and must have at most `u32::MAX` entries.
+    /// be empty and must have at most `u32::MAX` entries. The entries of the
+    /// result are positions in `boxes`; see [`Bvh::map_ids`].
     pub(crate) fn build(boxes: &[Aabb]) -> Bvh {
         let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
         let mut nodes = Vec::with_capacity(2 * boxes.len() / LEAF_SIZE + 2);
         let n = order.len();
         build_range(boxes, &mut order, 0, n, &mut nodes);
+        nodes.shrink_to_fit();
+        order.shrink_to_fit();
         Bvh { nodes, order }
+    }
+
+    /// Replaces every entry `k` by `ids[k]`, so that entries become the
+    /// caller's triangle indices. `ids` must be as long as `boxes` was.
+    pub(crate) fn map_ids(&mut self, ids: &[u32]) {
+        for o in &mut self.order {
+            *o = ids[*o as usize];
+        }
+    }
+
+    /// Number of triangles in the hierarchy.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.order.len()
     }
 
     /// Triangle indices stored in a leaf.

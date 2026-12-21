@@ -4,6 +4,7 @@
 
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 
 use crate::journal::{self, Tx};
 use crate::{EditError, EditOp, PropertyValue};
@@ -115,6 +116,8 @@ impl<'a> Work<'a> {
         let slot = &mut entity.args[index];
         if slot.is_null() {
             *slot = Value::List(Vec::new());
+        } else if let Value::Table(table) = slot {
+            *slot = Value::List(table.to_rows());
         }
         match slot {
             Value::List(items) => edit(items),
@@ -346,8 +349,9 @@ impl<'a> Work<'a> {
         let mut set_args = set_entity.args.clone();
         pad_args(&mut set_args, 5);
         let props: Vec<Value> = set_entity
-            .list_at(4)
-            .map(<[Value]>::to_vec)
+            .arg(4)
+            .and_then(Value::items)
+            .map(Cow::into_owned)
             .unwrap_or_default();
         let copies: Vec<Option<Entity>> = props
             .iter()

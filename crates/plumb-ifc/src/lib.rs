@@ -456,7 +456,75 @@ pub struct IfcIndex {
     spatial_pos: FxHashMap<EntityId, usize>,
     /// GlobalId -> (is spatial, index into that list); first in file order wins.
     global_pos: FxHashMap<String, (bool, usize)>,
+    /// (v0.5.0) Elements drawn as their bounding box (see `is_box_shape`).
+    box_ids: FxHashSet<EntityId>,
+    /// (v0.5.0) Revit ElementId -> entry; elements() before spatial(), first in order wins.
+    element_ids: FxHashMap<i64, EntityId>,
     links: Links,
+}
+
+/// (v0.5.0) The occurrence property set rvt-rs writes for the geometry of each element.
+const RECORD_SET: &str = "RvtElementRecordGeometry";
+
+/// (v0.5.0) The `BodySource` texts that mark a bounding box (rvt-rs's `bounding_box_bodies`).
+const BOX_BODIES: [&str; 2] = [
+    "partition_element_record_bbox",
+    "partition_beam_box_along_axis",
+];
+
+/// (v0.5.0) What one `RvtElementRecordGeometry` set says: whether its elements are bounding boxes,
+/// and the Revit ElementId it gives.
+#[derive(Debug, Clone, Copy, Default)]
+struct RecordSet {
+    box_body: bool,
+    element_id: Option<i64>,
+}
+
+/// (v0.5.0) Reads a property set. A set that is not `RvtElementRecordGeometry`, or a missing
+/// one, says nothing. Only single-value properties count.
+fn record_set(file: &StepFile, id: EntityId) -> RecordSet {
+    let mut out = RecordSet::default();
+    let Some(set) = file.get(id) else {
+        return out;
+    };
+    if !set.is("IFCPROPERTYSET") || set.str_at(2) != Some(RECORD_SET) {
+        return out;
+    }
+    let mut resolved = false;
+    for p in refs_of(set.arg(4)).into_iter().filter_map(|p| file.get(p)) {
+        if !p.is("IFCPROPERTYSINGLEVALUE") {
+            continue;
+        }
+        match p.str_at(0) {
+            Some("BodySource") => {
+                out.box_body |= text_of(p.arg(2)).is_some_and(|t| BOX_BODIES.contains(&t));
+            }
+            Some("ProfileResolved") => {
+                resolved |=
+                    matches!(p.arg(2).map(untyped), Some(Value::Enum(s)) if s.as_str() == "T");
+            }
+            Some("ElementId") if out.element_id.is_none() => {
+                if let Some(Value::Integer(i)) = p.arg(2).map(untyped) {
+                    out.element_id = Some(*i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.box_body &= !resolved;
+    out
+}
+
+/// (v0.5.0) The text of `IFCTEXT('..')`, `IFCLABEL('..')` or a plain string value.
+fn text_of(value: Option<&Value>) -> Option<&str> {
+    match value? {
+        Value::Typed(kind, inner) if kind == "IFCTEXT" || kind == "IFCLABEL" => match &**inner {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        },
+        Value::String(s) => Some(s.as_str()),
+        _ => None,
+    }
 }
 
 /// Argument references: a single `Ref` or the `Ref`s of a list.
@@ -683,6 +751,10 @@ impl IfcIndex {
         // Pass 1: relationships.
         let mut links = Links::default();
         let mut fills: Vec<(EntityId, EntityId)> = Vec::new();
+        // (v0.5.0) Each property set is read once, however many relationships name it.
+        let mut records: FxHashMap<EntityId, RecordSet> = FxHashMap::default();
+        let mut box_objects: FxHashSet<EntityId> = FxHashSet::default();
+        let mut rvt_ids: FxHashMap<EntityId, Vec<i64>> = FxHashMap::default();
         for e in file.iter() {
             if e.is("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
                 if let Some(structure) = e.ref_at(5) {
@@ -705,8 +777,20 @@ impl IfcIndex {
                     fills.push((opening, filler));
                 }
             } else if e.is("IFCRELDEFINESBYPROPERTIES") {
-                for object in refs_of(e.arg(4)) {
+                let objects = refs_of(e.arg(4));
+                for &object in &objects {
                     push_unique(links.defines_props.entry(object).or_default(), e.id);
+                }
+                for def in refs_of(e.arg(5)) {
+                    let record = *records.entry(def).or_insert_with(|| record_set(file, def));
+                    if record.box_body {
+                        box_objects.extend(objects.iter().copied());
+                    }
+                    if let Some(element_id) = record.element_id {
+                        for &object in &objects {
+                            rvt_ids.entry(object).or_default().push(element_id);
+                        }
+                    }
                 }
             } else if e.is("IFCRELDEFINESBYTYPE") {
                 if let Some(type_id) = e.ref_at(5) {
@@ -794,6 +878,20 @@ impl IfcIndex {
             }
         }
 
+        // (v0.5.0) Only elements can be box shapes. ElementIds: elements first, then spatial
+        // entries, in order, so the first entry that has an ElementId keeps it.
+        let box_ids: FxHashSet<EntityId> = elements
+            .iter()
+            .map(|info| info.id)
+            .filter(|id| box_objects.contains(id))
+            .collect();
+        let mut element_ids: FxHashMap<i64, EntityId> = FxHashMap::default();
+        for info in elements.iter().chain(spatial.iter()) {
+            for &element_id in rvt_ids.get(&info.id).into_iter().flatten() {
+                element_ids.entry(element_id).or_insert(info.id);
+            }
+        }
+
         storeys.sort_by(|a, b| match (a.elevation, b.elevation) {
             (Some(x), Some(y)) => cmp_elevation(x, y),
             (Some(_), None) => Ordering::Less,
@@ -812,6 +910,8 @@ impl IfcIndex {
             element_pos,
             spatial_pos,
             global_pos,
+            box_ids,
+            element_ids,
             links,
         }
     }
@@ -862,6 +962,23 @@ impl IfcIndex {
         } else {
             self.elements.get(i)
         }
+    }
+
+    /// (v0.5.0) The entry whose occurrence set `RvtElementRecordGeometry` has property `ElementId`
+    /// `element_id`: the first of elements(), then of spatial(), in order. `None` if none has.
+    pub fn by_element_id(&self, element_id: i64) -> Option<EntityId> {
+        self.element_ids.get(&element_id).copied()
+    }
+
+    /// (v0.5.0) True when `id` is an element drawn as its bounding box, because rvt-rs could not
+    /// decode its shape (see "Box shapes"). False for any other id.
+    pub fn is_box_shape(&self, id: EntityId) -> bool {
+        self.box_ids.contains(&id)
+    }
+
+    /// (v0.5.0) How many of `elements()` are box shapes.
+    pub fn box_shapes(&self) -> usize {
+        self.box_ids.len()
     }
 
     /// Property sets (occurrence then type) of entity `id`.

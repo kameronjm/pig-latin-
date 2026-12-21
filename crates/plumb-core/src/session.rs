@@ -1,5 +1,6 @@
 //! `Session`: one open IFC model with its index, mesh cache, clash, render and edit history.
 
+use crate::hints;
 use crate::{
     Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
     ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, View,
@@ -132,12 +133,19 @@ impl Session {
             if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            return self
+            // (v0.5.0) A tag first; then the ElementId of an occurrence set, as a room has no tag.
+            if let Some(info) = self
                 .index
                 .elements()
                 .iter()
                 .find(|info| info.tag.as_deref() == Some(rest))
-                .map(|info| info.id);
+            {
+                return Some(info.id);
+            }
+            return rest
+                .parse::<i64>()
+                .ok()
+                .and_then(|element_id| self.index.by_element_id(element_id));
         }
         let digits = text.strip_prefix('#').unwrap_or(text);
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -179,6 +187,12 @@ impl Session {
         let matches = self.index.search(self.editor.file(), &unlimited);
         let count = matches.len();
         let shown = query.limit.map_or(count, |limit| limit.min(count));
+        // (v0.5.0) Why nothing matched; only computed then.
+        let hints = if count == 0 {
+            hints::query_hints(&self.index, self.editor.file(), query)
+        } else {
+            Vec::new()
+        };
         let elements = matches
             .into_iter()
             .take(shown)
@@ -188,6 +202,7 @@ impl Session {
             count,
             truncated: count > elements.len(),
             elements,
+            hints,
         }
     }
 
@@ -199,14 +214,23 @@ impl Session {
         let tag = info.tag.clone();
         let container = info.container;
         let property_sets = self.index.property_sets(self.editor.file(), id);
+        let description = self
+            .editor
+            .file()
+            .get(id)
+            .and_then(|e| e.str_at(3))
+            .map(str::to_owned);
+        let box_shape = self.index.is_box_shape(id);
         let bounds = self.mesh(id).map(Mesh::aabb);
         Some(ElementDetails {
             row,
+            description,
             object_type,
             tag,
             container,
             property_sets,
             bounds,
+            box_shape,
         })
     }
 
@@ -239,6 +263,7 @@ impl Session {
             schema: self.index.schema().to_string(),
             entities: self.editor.file().len(),
             elements: self.index.elements().len(),
+            box_shapes: self.index.box_shapes(),
             spatial: self.index.spatial().len(),
             length_unit_scale: self.index.length_scale(),
             storeys: self.index.storeys(),
@@ -246,6 +271,12 @@ impl Session {
             bounds,
             undo_depth: self.undo_depth(),
             redo_depth: self.redo_depth(),
+            hints: hints::summary_hints(
+                self.source.is_some(),
+                self.index.elements().len(),
+                self.index.storeys().len(),
+                self.index.box_shapes(),
+            ),
         }
     }
 
@@ -260,12 +291,32 @@ impl Session {
         // A `b` query that matches nothing leaves an empty set B; the engine would then run a
         // single-set test, so no clashes are reported instead.
         if set_a.is_empty() || (spec.b.is_some() && set_b.is_empty()) {
+            // (v0.5.0) Say why a set is empty: a wrong type name is not "all clear".
+            let mut hints = Vec::new();
+            if set_a.is_empty() {
+                hints.extend(hints::set_hints(
+                    &self.index,
+                    self.editor.file(),
+                    &spec.a,
+                    "A",
+                ));
+            }
+            if let (Some(query), true) = (&spec.b, set_b.is_empty()) {
+                hints.extend(hints::set_hints(
+                    &self.index,
+                    self.editor.file(),
+                    query,
+                    "B",
+                ));
+            }
             return ClashReport {
                 set_a: size_a,
                 set_b: size_b,
                 total: 0,
                 clashes: Vec::new(),
                 truncated: is_truncated(spec.limit, 0),
+                box_shapes: 0,
+                hints,
             };
         }
 
@@ -289,7 +340,12 @@ impl Session {
             engine.run(&test)
         };
 
+        // (v0.5.0) A clash with a box shape is a possible clash; the count covers every clash.
+        let is_box_clash = |clash: &plumb_clash::Clash| {
+            self.index.is_box_shape(clash.a) || self.index.is_box_shape(clash.b)
+        };
         let total = found.len();
+        let box_shapes = found.iter().filter(|clash| is_box_clash(clash)).count();
         let limit = spec.limit.unwrap_or(total);
         let clashes = found
             .iter()
@@ -301,6 +357,7 @@ impl Session {
                     kind: clash.kind,
                     distance: clash.distance,
                     point: clash.point,
+                    box_shape: is_box_clash(clash),
                 })
             })
             .collect();
@@ -310,6 +367,8 @@ impl Session {
             total,
             clashes,
             truncated: is_truncated(spec.limit, total),
+            box_shapes,
+            hints: Vec::new(),
         }
     }
 
@@ -354,31 +413,24 @@ impl Session {
     /// first (v0.4.1) and its error is returned unchanged, and then nothing is written. (v0.4.2)
     /// An unedited session (`undo_depth() == 0`) that has pristine bytes writes them unchanged;
     /// otherwise the current file is written as `StepFile::write` writes it. The count is what
-    /// was written, also for a target that is not a regular file (such as `/dev/null`).
+    /// was written, also for a target that is not a regular file (such as `/dev/null`). (v0.5.0)
+    /// The write goes through `write_file`, so a failure leaves the file that was there.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<u64, CoreError> {
-        let path = path.as_ref();
-        crate::check_write_target(path)?;
-        match &self.pristine {
+        crate::write_file(path, |out| match &self.pristine {
             Some(bytes) if self.undo_depth() == 0 => {
-                let mut out = RetryWriter {
-                    inner: open_save_target(path)?,
-                };
-                std::io::Write::write_all(&mut out, bytes)?;
-                std::io::Write::flush(&mut out)?;
+                out.write_all(bytes)?;
                 Ok(bytes.len() as u64)
             }
             _ => {
                 // As `StepFile::write` does, counting the bytes on their way to the file.
-                let file = open_save_target(path)?;
-                let mut out = Counted {
-                    inner: std::io::BufWriter::new(RetryWriter { inner: file }),
+                let mut counted = Counted {
+                    inner: out,
                     count: 0,
                 };
-                self.editor.file().write_to(&mut out)?;
-                std::io::Write::flush(&mut out)?;
-                Ok(out.count)
+                self.editor.file().write_to(&mut counted)?;
+                Ok(counted.count)
             }
-        }
+        })
     }
 
     /// True if `id` is an entry of `elements()` (an element, not a spatial entry).
@@ -566,82 +618,6 @@ fn check_side(name: &str, value: u32) -> Result<(), CoreError> {
         Err(CoreError::Invalid(format!(
             "{name} {value} is outside 1..={MAX_IMAGE_SIDE}"
         )))
-    }
-}
-
-/// Opens the target of `Session::save` for writing, creating and truncating it. On unix the file
-/// is opened with `O_NONBLOCK | O_NOCTTY`, so a FIFO with no reader fails at once with `ENXIO`
-/// instead of waiting; that error is reported as a `CoreError::Io` naming the FIFO. Any other
-/// open error is returned unchanged.
-fn open_save_target(path: &Path) -> Result<std::fs::File, CoreError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    match options.open(path) {
-        Ok(file) => Ok(file),
-        Err(err) if is_fifo_without_reader(&err, path) => {
-            Err(CoreError::Io(std::io::Error::other(format!(
-                "'{}' is a FIFO that no process is reading, so nothing was written",
-                path.display()
-            ))))
-        }
-        Err(err) => Err(err.into()),
-    }
-}
-
-/// True if opening `path` failed with `ENXIO` and `path` is a FIFO (unix only).
-#[cfg(unix)]
-fn is_fifo_without_reader(err: &std::io::Error, path: &Path) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    err.raw_os_error() == Some(libc::ENXIO)
-        && std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo())
-}
-
-/// Never true off unix: no open is made without `O_NONBLOCK`, so there is no `ENXIO` case.
-#[cfg(not(unix))]
-fn is_fifo_without_reader(_err: &std::io::Error, _path: &Path) -> bool {
-    false
-}
-
-/// How long `RetryWriter` sleeps before it retries a write or flush that would block.
-const RETRY_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
-
-/// A writer over a save target that retries a write or flush failing with `WouldBlock` (the
-/// target may be open `O_NONBLOCK`), sleeping 1 ms between tries, and retries `Interrupted`.
-/// Any other error is returned.
-struct RetryWriter<W> {
-    inner: W,
-}
-
-impl<W: std::io::Write> std::io::Write for RetryWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        loop {
-            match self.inner.write(buf) {
-                Ok(n) => return Ok(n),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(RETRY_SLEEP)
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err),
-            }
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        loop {
-            match self.inner.flush() {
-                Ok(()) => return Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(RETRY_SLEEP)
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err),
-            }
-        }
     }
 }
 

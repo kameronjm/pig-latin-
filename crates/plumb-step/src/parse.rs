@@ -1,6 +1,7 @@
 //! Single-pass, regex-free STEP Part 21 parser over bytes.
 
 use crate::codec::{decode_bytes, text_from_bytes};
+use crate::table::{TableBuilder, MIN_TABLE_ROWS};
 use crate::{Entity, EntityId, StepError, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashMap;
 
@@ -407,13 +408,75 @@ impl<'a> Parser<'a> {
                     return self.fail(start, "parameter nesting too deep");
                 }
                 self.pos += 1;
+                if depth + 1 < MAX_DEPTH {
+                    let body = self.pos;
+                    if let Some(value) = self.number_rows() {
+                        return Ok(value);
+                    }
+                    self.pos = body;
+                }
                 Ok(Value::List(self.list_body(depth + 1)?))
             }
-            b'.' if !self.peek_at(1).is_some_and(|d| d.is_ascii_digit()) => self.enumeration(),
-            b'+' | b'-' | b'.' | b'0'..=b'9' => self.number(),
+            _ if self.at_number() => self.number(),
+            b'.' => self.enumeration(),
             c if is_name_start(c) => self.typed(depth),
             other => self.fail(start, format!("unexpected character 0x{other:02X}")),
         }
+    }
+
+    /// True at the first character of a number. A `.` starts one only before a digit; otherwise it
+    /// starts an enumeration.
+    fn at_number(&self) -> bool {
+        match self.peek() {
+            Some(b'+' | b'-' | b'0'..=b'9') => true,
+            Some(b'.') => self.peek_at(1).is_some_and(|d| d.is_ascii_digit()),
+            _ => false,
+        }
+    }
+
+    /// Reads a list of equally long rows of numbers straight into one array (v0.5.0); its opening
+    /// `(` is already consumed. The result is a `Table`, or a `List` if there are only a few rows.
+    /// `None` if the list is anything else or malformed: the caller then goes back to its start and
+    /// reads it as an ordinary list, which also words the error.
+    fn number_rows(&mut self) -> Option<Value> {
+        let mut table = TableBuilder::default();
+        loop {
+            self.skip_space().ok()?;
+            if self.peek() != Some(b'(') {
+                return None;
+            }
+            self.pos += 1;
+            loop {
+                self.skip_space().ok()?;
+                if !self.at_number() {
+                    return None;
+                }
+                table.push(&self.number().ok()?)?;
+                self.skip_space().ok()?;
+                let end = self.peek();
+                self.pos += 1;
+                match end {
+                    Some(b',') => {}
+                    Some(b')') => break,
+                    _ => return None,
+                }
+            }
+            table.end_row()?;
+            self.skip_space().ok()?;
+            let end = self.peek();
+            self.pos += 1;
+            match end {
+                Some(b',') => {}
+                Some(b')') => break,
+                _ => return None,
+            }
+        }
+        let table = table.finish()?;
+        Some(if table.len() < MIN_TABLE_ROWS {
+            Value::List(table.to_rows())
+        } else {
+            Value::Table(Box::new(table))
+        })
     }
 
     /// `NAME(param)`; the name is uppercased.

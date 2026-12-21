@@ -12,8 +12,13 @@ use serde_json::Value;
 const DEFAULT_QUERY_LIMIT: usize = 100;
 /// Default maximum number of clashes returned by the `clash` tool.
 const DEFAULT_CLASH_LIMIT: usize = 100;
+/// Name reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
+pub(crate) const SERVER_NAME: &str = "plumb";
+/// Version reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
+pub(crate) const SERVER_VERSION: &str = "0.1.0";
 /// Instructions returned from `initialize`.
-const INSTRUCTIONS: &str = "This server holds one open IFC building model, read from a Revit \
+pub(crate) const INSTRUCTIONS: &str =
+    "This server holds one open IFC building model, read from a Revit \
 file (.rvt, .rfa) or an IFC file. Use query to summarise the model, look up one element by \
 reference, or search for elements by type, name, storey, GlobalId or property. An element can be \
 referenced by #id, a bare id, a GlobalId or, for Revit models, eid:<ElementId>. Use clash to find \
@@ -21,7 +26,10 @@ hard clashes and clearance violations between two sets of elements. Use render t
 as a PNG from a view, optionally highlighting and focusing elements. Use edit to apply edit \
 operations, undo or redo the last edit, or save the model to a file. Edits stay in memory until \
 saved, and are saved as IFC, never as a Revit file; edits return a preview image unless preview \
-is false.";
+is false. A large model may take minutes to open; while it is still loading, a tool says so, and \
+the tool should be called again. An element with box_shape true is drawn as its bounding box, \
+because rvt-rs could not decode its Revit shape, so a clash with it is possible, not certain. \
+Hints in a reply say why a question found nothing.";
 
 /// The MCP tool handler: four tools over one open Session.
 pub struct PlumbTools {
@@ -48,12 +56,12 @@ impl PlumbTools {
 impl ToolHandler for PlumbTools {
     /// Name reported in serverInfo.
     fn server_name(&self) -> String {
-        "plumb".to_string()
+        SERVER_NAME.to_string()
     }
 
     /// Version reported in serverInfo.
     fn server_version(&self) -> String {
-        "0.1.0".to_string()
+        SERVER_VERSION.to_string()
     }
 
     /// Instructions returned from `initialize`: one open IFC model and how the four tools relate.
@@ -63,187 +71,7 @@ impl ToolHandler for PlumbTools {
 
     /// The four tools: query, clash, render and edit.
     fn tools(&self) -> Vec<ToolDef> {
-        vec![
-            ToolDef {
-                name: "query".to_string(),
-                description: "Summarise the open model, look up one element in detail, or search for elements.".to_string(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "description": "Give nothing for the model summary, element for one element, or filter to search. Do not give both element and filter.",
-                    "properties": {
-                        "element": element_ref_schema(
-                            "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\". Returns the element's details."
-                        ),
-                        "filter": query_schema(),
-                        "properties": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "When true, each element in a filter result includes its property sets."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-            },
-            ToolDef {
-                name: "clash".to_string(),
-                description: "Find hard clashes and clearance violations between two sets of elements in the open model.".to_string(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",
-                    "properties": {
-                        "a": query_schema(),
-                        "b": {
-                            "type": "object",
-                            "description": "Query for the second set. Omit it to test set a against itself.",
-                            "properties": query_schema()["properties"].clone()
-                        },
-                        "tolerance": {
-                            "type": "number",
-                            "minimum": 0,
-                            "default": 0,
-                            "description": "Tolerance in metres."
-                        },
-                        "clearance": {
-                            "type": "number",
-                            "minimum": 0,
-                            "description": "Clearance distance in metres. Omit it to test hard clashes only."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "default": 100,
-                            "description": "Maximum number of clashes returned; the total is still reported, and truncated is true when some clashes were not returned."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-            },
-            ToolDef {
-                name: "render".to_string(),
-                description: "Render the open model to a PNG image from a chosen view, with optional highlighting and focus.".to_string(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "description": "Render options. All properties are optional.",
-                    "properties": {
-                        "view": {
-                            "type": "string",
-                            "default": "iso",
-                            "description": "Camera view: \"top\", \"front\", \"right\" or \"iso\". Case-insensitive."
-                        },
-                        "width": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 4096,
-                            "default": 800,
-                            "description": "Image width in pixels."
-                        },
-                        "height": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 4096,
-                            "default": 600,
-                            "description": "Image height in pixels."
-                        },
-                        "highlight": {
-                            "type": "array",
-                            "items": element_ref_schema(
-                                "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
-                            ),
-                            "description": "Elements to draw highlighted in red."
-                        },
-                        "focus": {
-                            "type": "array",
-                            "items": element_ref_schema(
-                                "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
-                            ),
-                            "description": "Elements to frame the camera on. Empty means the whole model."
-                        },
-                        "dim_others": {
-                            "type": "boolean",
-                            "description": "Whether elements other than the highlighted ones are dimmed. Defaults to true when highlight is non-empty."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-            },
-            ToolDef {
-                name: "edit".to_string(),
-                description: "Apply edit operations to the open model, undo or redo the last edit, or save the model to a file.".to_string(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "description": "Give exactly one of ops, undo, redo or save. Edits return a preview image unless preview is false.",
-                    "properties": {
-                        "ops": {
-                            "type": "array",
-                            "description": "Edit operations, applied atomically as one transaction.",
-                            "items": {
-                                "type": "object",
-                                "description": "One edit operation, tagged by op.",
-                                "properties": {
-                                    "op": {
-                                        "type": "string",
-                                        "enum": [
-                                            "set_name",
-                                            "set_description",
-                                            "set_object_type",
-                                            "set_tag",
-                                            "move",
-                                            "set_property",
-                                            "remove_property",
-                                            "delete"
-                                        ],
-                                        "description": "Kind of edit."
-                                    },
-                                    "id": {
-                                        "type": "integer",
-                                        "minimum": 0,
-                                        "description": "Instance id of the element to edit."
-                                    },
-                                    "value": {
-                                        "description": "New value for set_name, set_description, set_object_type, set_tag, or set_property. A string or null for the set_* text ops."
-                                    },
-                                    "delta": {
-                                        "type": "array",
-                                        "items": { "type": "number" },
-                                        "minItems": 3,
-                                        "maxItems": 3,
-                                        "description": "Translation [x, y, z] in model units, in the element's parent frame, for move."
-                                    },
-                                    "pset": {
-                                        "type": "string",
-                                        "description": "Property set name, for set_property and remove_property."
-                                    },
-                                    "name": {
-                                        "type": "string",
-                                        "description": "Property name, for set_property and remove_property."
-                                    }
-                                },
-                                "required": ["op", "id"],
-                                "additionalProperties": false
-                            }
-                        },
-                        "undo": {
-                            "type": "boolean",
-                            "description": "Set true to undo the last edit."
-                        },
-                        "redo": {
-                            "type": "boolean",
-                            "description": "Set true to redo the last undone edit."
-                        },
-                        "save": {
-                            "type": "string",
-                            "description": "File path to write the current model to, as IFC. A Revit file path (.rvt, .rfa, .rte, .rft) is refused."
-                        },
-                        "preview": {
-                            "type": "boolean",
-                            "default": true,
-                            "description": "When true, an edit, undo or redo also returns an iso preview image of the affected elements."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-            },
-        ]
+        tool_defs()
     }
 
     /// Runs a tool by name.
@@ -354,6 +182,7 @@ impl PlumbTools {
             count: page.count,
             truncated: page.truncated,
             elements,
+            hints: page.hints,
         })
     }
 
@@ -479,7 +308,8 @@ impl PlumbTools {
         // (v0.4.2) `bytes` is the number of bytes written, as `Session::save` counts them.
         match self.session.save(path) {
             Ok(bytes) => json_result(&SaveReply { saved: path, bytes }),
-            Err(e) => ToolResult::error(e.to_string()),
+            // (v0.5.0) The same words as plumb-cli's save error.
+            Err(e) => ToolResult::error(format!("cannot write '{path}': {e}")),
         }
     }
 
@@ -552,6 +382,9 @@ struct FilterReply {
     count: usize,
     truncated: bool,
     elements: Vec<Value>,
+    /// (v0.5.0) The hints of the page; not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hints: Vec<String>,
 }
 
 /// Reply of `edit` with ops, undo or redo.
@@ -667,4 +500,189 @@ fn element_ref_schema(description: &str) -> Value {
         "type": "string",
         "description": description
     })
+}
+
+/// The four tools (query, clash, render, edit), shared by `PlumbTools` and `LoadingTools`.
+pub(crate) fn tool_defs() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "query".to_string(),
+            description: "Summarise the open model, look up one element in detail, or search for elements.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "description": "Give nothing for the model summary, element for one element, or filter to search. Do not give both element and filter.",
+                "properties": {
+                    "element": element_ref_schema(
+                        "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\". Returns the element's details."
+                    ),
+                    "filter": query_schema(),
+                    "properties": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, each element in a filter result includes its property sets."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "clash".to_string(),
+            description: "Find hard clashes and clearance violations between two sets of elements in the open model. At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",
+                "properties": {
+                    "a": query_schema(),
+                    "b": {
+                        "type": "object",
+                        "description": "Query for the second set. Omit it to test set a against itself.",
+                        "properties": query_schema()["properties"].clone()
+                    },
+                    "tolerance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "Tolerance in metres."
+                    },
+                    "clearance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Clearance distance in metres. Omit it to test hard clashes only."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 100,
+                        "description": "Maximum number of clashes returned; the total is still reported, and truncated is true when some clashes were not returned."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "render".to_string(),
+            description: "Render the open model to a PNG image from a chosen view, with optional highlighting and focus.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "description": "Render options. All properties are optional.",
+                "properties": {
+                    "view": {
+                        "type": "string",
+                        "default": "iso",
+                        "description": "Camera view: \"top\", \"front\", \"right\" or \"iso\". Case-insensitive."
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4096,
+                        "default": 800,
+                        "description": "Image width in pixels."
+                    },
+                    "height": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4096,
+                        "default": 600,
+                        "description": "Image height in pixels."
+                    },
+                    "highlight": {
+                        "type": "array",
+                        "items": element_ref_schema(
+                            "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
+                        ),
+                        "description": "Elements to draw highlighted in red."
+                    },
+                    "focus": {
+                        "type": "array",
+                        "items": element_ref_schema(
+                            "Element reference: \"#<id>\", a bare id, an IFC GlobalId or, for a Revit model, \"eid:<ElementId>\"."
+                        ),
+                        "description": "Elements to frame the camera on. Empty means the whole model."
+                    },
+                    "dim_others": {
+                        "type": "boolean",
+                        "description": "Whether elements other than the highlighted ones are dimmed. Defaults to true when highlight is non-empty."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "edit".to_string(),
+            description: "Apply edit operations to the open model, undo or redo the last edit, or save the model to a file.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "description": "Give exactly one of ops, undo, redo or save. Edits return a preview image unless preview is false.",
+                "properties": {
+                    "ops": {
+                        "type": "array",
+                        "description": "Edit operations, applied atomically as one transaction.",
+                        "items": {
+                            "type": "object",
+                            "description": "One edit operation, tagged by op.",
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": [
+                                        "set_name",
+                                        "set_description",
+                                        "set_object_type",
+                                        "set_tag",
+                                        "move",
+                                        "set_property",
+                                        "remove_property",
+                                        "delete"
+                                    ],
+                                    "description": "Kind of edit."
+                                },
+                                "id": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "description": "Instance id of the element to edit."
+                                },
+                                "value": {
+                                    "description": "New value for set_name, set_description, set_object_type, set_tag, or set_property. A string or null for the set_* text ops."
+                                },
+                                "delta": {
+                                    "type": "array",
+                                    "items": { "type": "number" },
+                                    "minItems": 3,
+                                    "maxItems": 3,
+                                    "description": "Translation [x, y, z] in model units, in the element's parent frame, for move."
+                                },
+                                "pset": {
+                                    "type": "string",
+                                    "description": "Property set name, for set_property and remove_property."
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "description": "Property name, for set_property and remove_property."
+                                }
+                            },
+                            "required": ["op", "id"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "undo": {
+                        "type": "boolean",
+                        "description": "Set true to undo the last edit."
+                    },
+                    "redo": {
+                        "type": "boolean",
+                        "description": "Set true to redo the last undone edit."
+                    },
+                    "save": {
+                        "type": "string",
+                        "description": "File path to write the current model to, as IFC. A Revit file path (.rvt, .rfa, .rte, .rft) is refused."
+                    },
+                    "preview": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When true, an edit, undo or redo also returns an iso preview image of the affected elements."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+    ]
 }

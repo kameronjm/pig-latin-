@@ -4,9 +4,13 @@
 //! Contract: docs/ARCHITECTURE.md, section "plumb-core: the Session (v0.2)" with the MCP tools of
 //! "MCP tools". `Session` holds one open model; `PlumbTools` exposes four MCP tools over it.
 
+mod hints;
+mod loading;
 mod session;
 mod tools;
+mod write;
 
+pub use loading::{LoadingTools, LOAD_WAIT};
 pub use plumb_clash::ClashKind;
 pub use plumb_edit::{Changeset, EditOp, PropertyValue};
 pub use plumb_ifc::{
@@ -17,6 +21,7 @@ pub use plumb_render::{Image, View};
 pub use plumb_rvt::RevitSource;
 pub use session::Session;
 pub use tools::PlumbTools;
+pub use write::write_file;
 
 use plumb_step::EntityId;
 
@@ -54,11 +59,25 @@ const REVIT_EXTENSIONS: [&str; 4] = ["rvt", "rfa", "rte", "rft"];
 /// allowed, including a directory, a FIFO, a device and a path whose parent does not exist. At
 /// most the first 8 bytes of one existing file are read.
 pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreError> {
-    let path = path.as_ref();
+    write_target(path.as_ref()).map(|_| ())
+}
+
+/// The checks of `check_write_target` (v0.5.0), which also return the end of the chain of links
+/// that starts at `path`: the file that a write goes to.
+pub(crate) fn write_target(path: &std::path::Path) -> Result<std::path::PathBuf, CoreError> {
     if has_revit_name(path) {
         return Err(refusal(path, "is a Revit file name"));
     }
     // Rule 2: follow the chain of symbolic links, checking the name of each target.
+    let current = link_chain_end(path)?;
+    // Rule 3: the existing regular file at the end of the chain.
+    check_content(path, &current)?;
+    Ok(current)
+}
+
+/// Rule 2 (v0.4.1, rules as in v0.4.2): the end of the chain of symbolic links that starts at
+/// `path`, which is `path` itself when it is not a link. Refused as `check_write_target` says.
+pub(crate) fn link_chain_end(path: &std::path::Path) -> Result<std::path::PathBuf, CoreError> {
     let mut current = path.to_path_buf();
     let mut links = 0;
     while let Ok(meta) = std::fs::symlink_metadata(&current) {
@@ -89,8 +108,7 @@ pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreE
             ));
         }
     }
-    // Rule 3: the existing regular file at the end of the chain.
-    check_content(path, &current)
+    Ok(current)
 }
 
 /// The refusal for `path` with `reason`, in the v0.4.2 message form.
@@ -208,6 +226,8 @@ pub struct ElementDetails {
     /// The element's row, flattened into this object.
     #[serde(flatten)]
     pub row: ElementRow,
+    /// (v0.5.0) Description, if any: argument 3 of the entity, what `set_description` changes.
+    pub description: Option<String>,
     /// Object type name, if any.
     pub object_type: Option<String>,
     /// Element tag, if any.
@@ -218,6 +238,9 @@ pub struct ElementDetails {
     pub property_sets: Vec<PropertySet>,
     /// AABB of the element's mesh, metres.
     pub bounds: Option<Aabb>,
+    /// (v0.5.0) True for an element drawn as its bounding box; not serialized when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub box_shape: bool,
 }
 
 /// Model overview: the output of `Session::summary`.
@@ -233,6 +256,9 @@ pub struct ModelSummary {
     pub entities: usize,
     /// Number of elements in the index.
     pub elements: usize,
+    /// (v0.5.0) Number of elements drawn as bounding boxes; not serialized when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub box_shapes: usize,
     /// Number of spatial entries in the index.
     pub spatial: usize,
     /// Metres per model unit.
@@ -247,6 +273,9 @@ pub struct ModelSummary {
     pub undo_depth: usize,
     /// Number of edits that can be redone.
     pub redo_depth: usize,
+    /// (v0.5.0) Hints about the model, in order; not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 /// Clash query: the input of `Session::clash` and the `clash` MCP tool.
@@ -285,6 +314,9 @@ pub struct ClashRow {
     pub distance: f64,
     /// Representative point of the clash, metres.
     pub point: [f64; 3],
+    /// (v0.5.0) True when `a` or `b` is a box shape; not serialized when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub box_shape: bool,
 }
 
 /// Clash report: the output of `Session::clash`.
@@ -300,6 +332,13 @@ pub struct ClashReport {
     pub clashes: Vec<ClashRow>,
     /// (v0.4.2) True exactly when a limit is given and it is below `total`.
     pub truncated: bool,
+    /// (v0.5.0) How many of the `total` clashes, not only the listed ones, involve a box shape;
+    /// not serialized when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub box_shapes: usize,
+    /// (v0.5.0) Why a set is empty, in order (set A, then set B); not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 /// (v0.4.2) One page of search results: the output of `Session::search_page`.
@@ -311,6 +350,19 @@ pub struct SearchPage {
     pub truncated: bool,
     /// The first `limit` matches (all of them without a limit), in index order.
     pub elements: Vec<ElementRow>,
+    /// (v0.5.0) The query hints when `count` is 0; not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
+}
+
+/// (v0.5.0) `skip_serializing_if` for a count that is not serialized when it is zero.
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// (v0.5.0) `skip_serializing_if` for a flag that is not serialized when it is false.
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// Render request: the input of `Session::render` and the `render` MCP tool.
