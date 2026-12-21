@@ -9,7 +9,7 @@ use crate::util::{
     append_mesh, coords, ent, invalid, is_absent, list, nonneg_length, seg_count, target, State,
 };
 use crate::{GeomError, GeomOptions};
-use plumb_math::{add, length, scale, sub, Aabb, Mat4, Mesh, Vec3};
+use plumb_math::{add, cross, dot, length, scale, sub, Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{Entity, EntityId, StepFile, Value};
 
 /// Mesh of one representation item (nested items go through `st`).
@@ -94,9 +94,32 @@ pub(crate) fn collect_items(
     }
 }
 
-/// Reverses a triangle list if the mesh volume is negative, so the mesh is outward oriented.
+/// Reverses a triangle list if the mesh is inside-out, so the mesh is outward oriented.
+///
+/// The decision is the sign of the sum over triangles of `dot(a - p, cross(b - p, c - p))`,
+/// taken about `p`, the mesh's first vertex (v0.4.1). For a closed mesh this is six times
+/// `signed_volume()` in exact arithmetic, and positive for an outward mesh, but the
+/// origin-based sum cancels badly far from the origin, so the decision is made about a vertex
+/// of the mesh instead, and it does not depend on where the mesh lies. Triangles that name a
+/// missing vertex are skipped (`Mesh::triangle` would panic on them; the callers never build
+/// such meshes). An empty mesh (no positions or no triangles) is left unchanged, and so is a
+/// mesh whose sum is NaN, because `NaN < 0.0` is false.
 pub(crate) fn orient_outward(mesh: &mut Mesh) {
-    if mesh.signed_volume() < 0.0 {
+    let Some(&p) = mesh.positions.first() else {
+        return;
+    };
+    let positions = &mesh.positions;
+    let volume: f64 = mesh
+        .triangles
+        .iter()
+        .filter_map(|t| {
+            let a = sub(*positions.get(t[0] as usize)?, p);
+            let b = sub(*positions.get(t[1] as usize)?, p);
+            let c = sub(*positions.get(t[2] as usize)?, p);
+            Some(dot(a, cross(b, c)))
+        })
+        .sum();
+    if volume < 0.0 {
         for t in mesh.triangles.iter_mut() {
             t.swap(1, 2);
         }
