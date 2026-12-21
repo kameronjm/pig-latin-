@@ -36,8 +36,38 @@ pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
 }
 
 /// Euclidean length.
+///
+/// NaN if a component is NaN; else `+inf` if a component is infinite; else `sqrt(dot(a, a))` when
+/// `dot(a, a)` is finite and `>= 1e-290`; otherwise `m * sqrt(sum of (a_i / m)^2)` with
+/// `m = max |a_i|`, and `0` when `m == 0`.
 pub fn length(a: Vec3) -> f64 {
-    dot(a, a).sqrt()
+    // The v0.4.1 path first: a finite dot(a, a) means every component is finite.
+    let d = dot(a, a);
+    if d.is_finite() && d >= 1e-290 {
+        return d.sqrt();
+    }
+    if a.iter().any(|c| c.is_nan()) {
+        return f64::NAN;
+    }
+    if a.iter().any(|c| c.is_infinite()) {
+        return f64::INFINITY;
+    }
+    let m = max_abs(a);
+    if m == 0.0 {
+        return 0.0;
+    }
+    let u = divide(a, m);
+    m * dot(u, u).sqrt()
+}
+
+/// Largest absolute component of `a`.
+fn max_abs(a: Vec3) -> f64 {
+    a.iter().fold(0.0_f64, |m, c| m.max(c.abs()))
+}
+
+/// Each component of `a` divided by `s`.
+fn divide(a: Vec3, s: f64) -> Vec3 {
+    [a[0] / s, a[1] / s, a[2] / s]
 }
 
 /// Euclidean distance between two points.
@@ -46,13 +76,28 @@ pub fn distance(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// Unit vector in the direction of `a`; `[0,0,0]` if `length(a) < 1e-15`.
+///
+/// NaN in all three components if a component is not finite; else `a_i * (1 / length(a))` when
+/// `dot(a, a)` is finite and `>= 1e-290`; otherwise `(a_i / m) / length(a / m)` with
+/// `m = max |a_i|`.
 pub fn normalize(a: Vec3) -> Vec3 {
-    let l = length(a);
-    if l < 1e-15 {
-        [0.0; 3]
-    } else {
-        scale(a, 1.0 / l)
+    // The v0.4.1 path first, bit for bit: there `length(a)` is `d.sqrt()`.
+    let d = dot(a, a);
+    if d.is_finite() && d >= 1e-290 {
+        let l = d.sqrt();
+        if l < 1e-15 {
+            return [0.0; 3];
+        }
+        return scale(a, 1.0 / l);
     }
+    if a.iter().any(|c| !c.is_finite()) {
+        return [f64::NAN; 3];
+    }
+    if length(a) < 1e-15 {
+        return [0.0; 3];
+    }
+    let u = divide(a, max_abs(a));
+    divide(u, length(u))
 }
 
 /// Linear interpolation `a + (b - a) * t`.

@@ -137,6 +137,9 @@ impl Editor {
     }
 
     /// Applies ops atomically; on Ok the transaction is pushed onto undo and redo is cleared.
+    /// (v0.4.2) A transaction whose changeset is empty records nothing: the file is restored to its
+    /// state before the transaction, no undo step is pushed, the redo stack is kept, the GlobalId
+    /// counter is not advanced, and the result is `Ok` with the empty changeset.
     pub fn apply(&mut self, ops: &[EditOp]) -> Result<Changeset, EditError> {
         if ops.is_empty() {
             return Ok(Changeset::default());
@@ -149,6 +152,11 @@ impl Editor {
         let (tx, counter): (Tx, u64) = work.into_parts();
         let images = tx.seal(&self.file);
         let changes = journal::changeset(&images);
+        if changes == Changeset::default() {
+            // The sealed before-images restore the exact pre-transaction file, iter() order included.
+            journal::restore(&mut self.file, &images, false);
+            return Ok(changes);
+        }
         self.counter = counter;
         self.undo_stack.push(Transaction {
             images,

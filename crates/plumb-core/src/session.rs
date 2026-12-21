@@ -25,6 +25,9 @@ const DEFAULT_HEIGHT: u32 = 600;
 pub struct Session {
     path: Option<PathBuf>,
     source: Option<RevitSource>,
+    /// (v0.4.2) The bytes the session parsed: the STEP text of a Revit import, or the IFC input
+    /// exactly as read. `None` for a session made by `from_file`.
+    pristine: Option<Vec<u8>>,
     editor: Editor,
     index: IfcIndex,
     meshes: FxHashMap<EntityId, Option<Mesh>>,
@@ -43,11 +46,13 @@ pub(crate) struct Rendered {
 
 impl Session {
     /// Reads the file at `path` and remembers the path. A Revit file (detected by its content,
-    /// not its name) is imported through plumb-rvt; anything else is parsed as IFC.
+    /// not its name) is imported through plumb-rvt; anything else is parsed as IFC. (v0.4.2) When
+    /// the bytes are neither a compound file nor IFC text and the last component of `path` is a
+    /// Revit name, the error is `CoreError::Revit(RvtError::Read(..))`.
     pub fn open(path: impl AsRef<Path>) -> Result<Session, CoreError> {
         let path = path.as_ref();
         let bytes = std::fs::read(path)?;
-        let mut session = Session::from_owned_bytes(bytes)?;
+        let mut session = Session::parse_input(bytes, Some(path))?;
         session.path = Some(path.to_path_buf());
         Ok(session)
     }
@@ -55,27 +60,43 @@ impl Session {
     /// Opens bytes as a Revit file (detected by content, through plumb-rvt) or as IFC text.
     /// `path()` is `None`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Session, CoreError> {
-        Session::from_owned_bytes(bytes.to_vec())
+        Session::parse_input(bytes.to_vec(), None)
     }
 
-    /// The shared body of `open` and `from_bytes`.
-    fn from_owned_bytes(bytes: Vec<u8>) -> Result<Session, CoreError> {
+    /// The shared body of `open` and `from_bytes`. `name` is the path the bytes were read from,
+    /// when there is one; it only matters for the (v0.4.2) Revit-name error of IFC parsing.
+    fn parse_input(bytes: Vec<u8>, name: Option<&Path>) -> Result<Session, CoreError> {
         if plumb_rvt::is_revit(&bytes) {
-            let import = plumb_rvt::import_bytes(bytes)?;
-            let mut session = Session::from_file(StepFile::parse(&import.step)?);
-            session.source = Some(import.source);
+            let plumb_rvt::RevitImport { step, source } = plumb_rvt::import_bytes(bytes)?;
+            let mut session = Session::from_file(StepFile::parse(&step)?);
+            session.pristine = Some(step);
+            session.source = Some(source);
             return Ok(session);
         }
-        Ok(Session::from_file(StepFile::parse(&bytes)?))
+        let file = match StepFile::parse(&bytes) {
+            Ok(file) => file,
+            Err(err) => {
+                if name.is_some_and(crate::has_revit_name) {
+                    return Err(CoreError::Revit(plumb_rvt::RvtError::Read(format!(
+                        "it is not a compound file, and not IFC text either ({err})"
+                    ))));
+                }
+                return Err(err.into());
+            }
+        };
+        let mut session = Session::from_file(file);
+        session.pristine = Some(bytes);
+        Ok(session)
     }
 
-    /// Wraps an already parsed file. `path()` is `None`.
+    /// Wraps an already parsed file. `path()` is `None`, and the session keeps no pristine bytes.
     pub fn from_file(file: StepFile) -> Session {
         let editor = Editor::new(file);
         let index = IfcIndex::build(editor.file());
         Session {
             path: None,
             source: None,
+            pristine: None,
             editor,
             index,
             meshes: FxHashMap::default(),
@@ -147,10 +168,27 @@ impl Session {
             .collect()
     }
 
-    /// (v0.4.2) Every match of `query` counted, the first `query.limit` of them listed.
+    /// (v0.4.2) Every match of `query` counted, the first `query.limit` of them listed. The count
+    /// runs the search with the limit cleared, so it is the number of matches `search` returns with
+    /// no limit; `elements` takes the first `limit` of those, in the same order.
     pub fn search_page(&self, query: &Query) -> SearchPage {
-        let _ = query;
-        todo!("v0.4.2: Session::search_page")
+        let unlimited = Query {
+            limit: None,
+            ..query.clone()
+        };
+        let matches = self.index.search(self.editor.file(), &unlimited);
+        let count = matches.len();
+        let shown = query.limit.map_or(count, |limit| limit.min(count));
+        let elements = matches
+            .into_iter()
+            .take(shown)
+            .map(|info| make_row(&self.index, info))
+            .collect::<Vec<ElementRow>>();
+        SearchPage {
+            count,
+            truncated: count > elements.len(),
+            elements,
+        }
     }
 
     /// Full detail of an element; `None` if it has no row. Computes its mesh bounds.
@@ -227,8 +265,7 @@ impl Session {
                 set_b: size_b,
                 total: 0,
                 clashes: Vec::new(),
-                // v0.4.2 skeleton: not computed yet.
-                truncated: false,
+                truncated: is_truncated(spec.limit, 0),
             };
         }
 
@@ -272,8 +309,7 @@ impl Session {
             set_b: size_b,
             total,
             clashes,
-            // v0.4.2 skeleton: not computed yet.
-            truncated: false,
+            truncated: is_truncated(spec.limit, total),
         }
     }
 
@@ -313,14 +349,32 @@ impl Session {
         self.editor.redo_len()
     }
 
-    /// Writes the current file to `path` as IFC. Does not change `path()`. A Revit file is never
-    /// written (v0.4): `check_write_target(path)` runs first (v0.4.1) and its error is returned
-    /// unchanged, and then nothing is written.
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
+    /// Writes the session to `path` as IFC and returns the number of bytes written (v0.4.2). Does
+    /// not change `path()`. A Revit file is never written (v0.4): `check_write_target(path)` runs
+    /// first (v0.4.1) and its error is returned unchanged, and then nothing is written. (v0.4.2)
+    /// An unedited session (`undo_depth() == 0`) that has pristine bytes writes them unchanged;
+    /// otherwise the current file is written as `StepFile::write` writes it. The count is what
+    /// was written, also for a target that is not a regular file (such as `/dev/null`).
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<u64, CoreError> {
         let path = path.as_ref();
         crate::check_write_target(path)?;
-        self.editor.file().write(path)?;
-        Ok(())
+        match &self.pristine {
+            Some(bytes) if self.undo_depth() == 0 => {
+                std::fs::write(path, bytes)?;
+                Ok(bytes.len() as u64)
+            }
+            _ => {
+                // As `StepFile::write` does, counting the bytes on their way to the file.
+                let file = std::fs::File::create(path)?;
+                let mut out = Counted {
+                    inner: std::io::BufWriter::new(file),
+                    count: 0,
+                };
+                self.editor.file().write_to(&mut out)?;
+                std::io::Write::flush(&mut out)?;
+                Ok(out.count)
+            }
+        }
     }
 
     /// True if `id` is an entry of `elements()` (an element, not a spatial entry).
@@ -453,6 +507,12 @@ impl Session {
     }
 }
 
+/// (v0.4.2) True exactly when a limit is given and it is below `total`: the clash report's
+/// `truncated`, which is the rule of `search_page` (`count > elements.len()`).
+fn is_truncated(limit: Option<usize>, total: usize) -> bool {
+    matches!(limit, Some(limit) if limit < total)
+}
+
 /// The text after an ASCII case-insensitive `eid:` prefix, if `text` has one.
 fn strip_eid_prefix(text: &str) -> Option<&str> {
     let head = text.get(..4)?;
@@ -502,5 +562,23 @@ fn check_side(name: &str, value: u32) -> Result<(), CoreError> {
         Err(CoreError::Invalid(format!(
             "{name} {value} is outside 1..={MAX_IMAGE_SIDE}"
         )))
+    }
+}
+
+/// A writer that counts the bytes it passes on (for `Session::save`).
+struct Counted<W> {
+    inner: W,
+    count: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.count += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }

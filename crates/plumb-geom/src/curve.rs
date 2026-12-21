@@ -67,12 +67,8 @@ pub(crate) fn push_point(out: &mut Vec<Vec3>, p: Vec3) {
     }
 }
 
-/// True when two points are the same within `MERGE_TOL`.
-pub(crate) fn same_point(a: Vec3, b: Vec3) -> bool {
-    distance(a, b) < MERGE_TOL
-}
-
-/// IfcPolyline: the points, with a repeated closing point dropped.
+/// IfcPolyline: the points in order, consecutive duplicates merged. A closing point equal to
+/// the first is kept (v0.4.2); only a profile drops it, in `clean_outline`.
 fn polyline(file: &StepFile, owner: EntityId, e: &Entity, ls: f64) -> Result<Vec<Vec3>, GeomError> {
     let mut pts: Vec<Vec3> = Vec::new();
     for v in list(owner, e.arg(0), "polyline points")? {
@@ -80,9 +76,6 @@ fn polyline(file: &StepFile, owner: EntityId, e: &Entity, ls: f64) -> Result<Vec
             &mut pts,
             coords(file, owner, Some(v), ls, "polyline point")?,
         );
-    }
-    if pts.len() > 1 && same_point(pts[0], pts[pts.len() - 1]) {
-        pts.pop();
     }
     Ok(pts)
 }

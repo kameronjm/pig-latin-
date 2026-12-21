@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use plumb_core::PlumbTools;
-use plumb_core::{ClashSpec, EditOp, ElementRow, Query, RenderSpec, Session};
+use plumb_core::{ClashSpec, EditOp, Query, RenderSpec, Session};
 use plumb_gen::{GenOptions, GenSummary};
 use plumb_mcp::Server;
 use serde_json::json;
@@ -55,7 +55,7 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
             source.reader
         );
         if source.partial {
-            say!("partial read: some streams were not read whole");
+            say!("partial read: the model is incomplete; the notes below say why");
         }
         for note in &source.notes {
             say!("note: {note}");
@@ -116,13 +116,22 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
         property,
         limit: args.limit,
     };
-    let rows: Vec<ElementRow> = session.search(&query);
+    // (v0.4.2) `count` is every match; `elements` holds the first `limit` of them.
+    let page = session.search_page(&query);
     if json {
-        print_json(&json!({ "count": rows.len(), "elements": rows }))?;
+        print_json(&page)?;
         return Ok(OK);
     }
-    say!("{} element(s)", rows.len());
-    for row in &rows {
+    if page.truncated {
+        say!(
+            "{} element(s) (showing {})",
+            page.count,
+            page.elements.len()
+        );
+    } else {
+        say!("{} element(s)", page.count);
+    }
+    for row in &page.elements {
         say!("{}", describe_row(row));
     }
     Ok(OK)
@@ -269,15 +278,13 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
 /// through `Session::save`, so nothing is written then.
 pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
     let session = open(file)?;
-    session
+    // (v0.4.2) The number of bytes written, as `Session::save` counts them.
+    let bytes = session
         .save(output)
         .with_context(|| format!("cannot write '{}'", output.display()))?;
     let entities = session.file().len();
     let elements = session.index().elements().len();
     if json {
-        let bytes = fs::metadata(output)
-            .with_context(|| format!("cannot read '{}'", output.display()))?
-            .len();
         print_json(&json!({
             "source": session.source(),
             "entities": entities,

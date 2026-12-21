@@ -249,8 +249,11 @@ trailing text\r\n";
     /// Saves `session` to a fresh file in the scratch directory and returns the bytes written.
     fn saved(session: &Session, test: &str) -> Vec<u8> {
         let path = scratch(test).join("out.ifc");
-        session.save(&path).expect("save writes the file");
-        fs::read(&path).expect("read back the saved file")
+        let count = session.save(&path).expect("save writes the file");
+        let written = fs::read(&path).expect("read back the saved file");
+        // (v0.4.2) `save` returns the number of bytes it wrote.
+        assert_eq!(count, written.len() as u64, "the byte count save returns");
+        written
     }
 
     /// Asserts equal bytes. The message gives both lengths, the first differing offset and the
@@ -608,6 +611,41 @@ trailing text\r\n";
             body["bytes"],
             json!(written.len()),
             "the reply's bytes must be the number of bytes written"
+        );
+    }
+
+    /// Contract v0.4.2, Session semantics: `save` "returns the number of bytes it wrote (also for a
+    /// target that is not a regular file, such as `/dev/null`, whose length stays 0)", and the MCP
+    /// `edit` save reply's `bytes` is "the value `Session::save` returns". The v0.4.2 review found
+    /// the length of the target afterwards reported instead: 0 for `/dev/null`.
+    #[cfg(unix)]
+    #[test]
+    fn save_to_a_device_counts_the_bytes_written() {
+        let mut session =
+            Session::from_bytes(HAND_IFC.as_bytes()).expect("the hand-written model parses");
+        assert_eq!(
+            session.save("/dev/null").expect("save writes to /dev/null"),
+            HAND_IFC.len() as u64,
+            "unedited: the input bytes"
+        );
+        session.apply(&[rename("X")]).expect("rename");
+        let expected = session.file().to_step_string().len() as u64;
+        assert_eq!(
+            session.save("/dev/null").expect("save writes to /dev/null"),
+            expected,
+            "edited: the re-serialized text"
+        );
+        let mut tools = PlumbTools::new(session);
+        let body = json_of(&tools.call("edit", json!({ "save": "/dev/null" })));
+        assert_eq!(
+            body["saved"],
+            json!("/dev/null"),
+            "the reply names the path"
+        );
+        assert_eq!(
+            body["bytes"],
+            json!(expected),
+            "the reply counts the bytes written"
         );
     }
 }

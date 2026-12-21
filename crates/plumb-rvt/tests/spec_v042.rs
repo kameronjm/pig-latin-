@@ -223,7 +223,9 @@ mod panic_guard {
             out.status.code()
         );
         assert!(
-            stderr.contains("thread 'outside-guard' panicked"),
+            // The default hook prints "thread '<name>' panicked at", or with newer toolchains
+            // "thread '<name>' (<id>) panicked at": accept both.
+            stderr.contains("thread 'outside-guard'") && stderr.contains("panicked at"),
             "the previous hook must print the panic of a thread outside every guard; stderr: {stderr:?}"
         );
         assert!(
@@ -263,7 +265,9 @@ mod panic_guard {
             out.status.code()
         );
         assert!(
-            stderr.contains("thread 'inner-thread' panicked"),
+            // The default hook prints "thread '<name>' panicked at", or with newer toolchains
+            // "thread '<name>' (<id>) panicked at": accept both.
+            stderr.contains("thread 'inner-thread'") && stderr.contains("panicked at"),
             "a panic on a thread with no running guard must print; stderr: {stderr:?}"
         );
         assert!(
@@ -1011,6 +1015,52 @@ mod cfb_reach {
             ),
             other => panic!(
                 "a corrupt directory start must be a Read error or a partial import; got {:?}",
+                other.map(|import| import.source)
+            ),
+        }
+    }
+
+    /// Guard (cfb's reading, v0.4.2 review): "every word after the first 0xFFFFFFFF counts as
+    /// 0xFFFFFFFF (`cfb` stops reading the header there)" and "a FAT word that names a regular
+    /// sector (at most 0xFFFFFFFA) beyond the end of the file ends the chain, as `cfb` makes it
+    /// when it opens the file". Header DIFAT word 13 (bytes 128 to 131) set to 0x7FFFFFFF, and
+    /// separately the FAT word of the directory sector (bytes 4100 to 4103) set to 256: cfb reads
+    /// both files whole, so the import is complete, with no notes and the fixture's STEP text.
+    /// Differential fuzzing against cfb found the first v0.4.2 check calling both unreadable.
+    #[test]
+    fn guard_words_cfb_ignores_or_ends_a_chain_at_give_a_complete_import() {
+        let whole = import_bytes(fixture_bytes()).expect("the fixture imports");
+        let cases = [
+            (
+                "header DIFAT word 13",
+                patched(fixture_bytes(), 128, &0x7FFF_FFFFu32.to_le_bytes()),
+            ),
+            (
+                "FAT word of the directory sector",
+                patched(fixture_bytes(), 4100, &256u32.to_le_bytes()),
+            ),
+        ];
+        for (what, bytes) in cases {
+            let import = import_bytes(bytes).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(!import.source.partial, "{what}: {:?}", import.source);
+            assert!(
+                import.source.notes.is_empty(),
+                "{what}: {:?}",
+                import.source.notes
+            );
+            assert!(import.step == whole.step, "{what}: the STEP text differs");
+        }
+    }
+
+    /// Guard: "Bytes 4100 to 4103 set to `ff ff ff ff`: `Err(Read)` (a free sector inside the
+    /// directory chain; `cfb` refuses the file)".
+    #[test]
+    fn guard_a_free_sector_in_the_directory_chain_is_a_read_error() {
+        let bytes = patched(fixture_bytes(), 4100, &[0xFF; 4]);
+        match import_bytes(bytes) {
+            Err(RvtError::Read(_)) => {}
+            other => panic!(
+                "expected a Read error, got {:?}",
                 other.map(|import| import.source)
             ),
         }

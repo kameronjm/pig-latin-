@@ -147,6 +147,10 @@ impl<'a> Work<'a> {
                 "entity #{id} has a 2D placement; delta[2] must be 0"
             )));
         }
+        if delta == [0.0; 3] {
+            // (v0.4.2) A zero move changes nothing: no copy, no new entities, nothing journaled.
+            return Ok(());
+        }
         let shared = self.file.iter().any(|entity| {
             entity.id != id
                 && entity.args.get(5).and_then(Value::as_ref_id) == Some(chain.placement)
@@ -159,9 +163,13 @@ impl<'a> Work<'a> {
             placement = self.alloc(copy)?;
             self.set_arg(id, 5, Value::Ref(placement))?;
         }
+        // A 2D location gets a 2-coordinate point, even when the old point had 3 (malformed: an
+        // IFCAXIS2PLACEMENT2D needs a 2D location).
+        let dims = if chain.two_d { 2 } else { chain.coords.len() };
         let moved: Vec<Value> = chain
             .coords
             .iter()
+            .take(dims)
             .enumerate()
             .map(|(axis, coord)| Value::Real(coord + delta[axis]))
             .collect();
@@ -502,8 +510,12 @@ fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, Edit
 fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
     let entity = file.get(id).ok_or(EditError::NotFound(id))?;
     match entity.str_at(0) {
-        Some(global_id) if global_id.chars().count() == 22 => Ok(()),
-        _ => Err(EditError::NotRooted(id)),
+        // (v0.4.2) The length is counted in characters; an IFC GlobalId has 22.
+        Some(global_id) => match global_id.chars().count() {
+            22 => Ok(()),
+            len => Err(EditError::BadGlobalId(id, len)),
+        },
+        None => Err(EditError::NotRooted(id)),
     }
 }
 

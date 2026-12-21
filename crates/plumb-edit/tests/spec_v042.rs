@@ -725,4 +725,34 @@ mod edit_msgs {
             "the new property set must carry the same GlobalIds with or without the no-op"
         );
     }
+
+    // Contract (Move): "For a 2D location, `delta[2]` must be 0 (`Invalid` otherwise) and the new point
+    // has 2 coordinates." The rule is older than v0.4.2; the v0.4.2 review found that a 2D axis over a
+    // malformed 3-coordinate point kept all 3. A well-formed 2D point keeps its 2.
+    #[test]
+    fn a_moved_2d_location_gets_a_2_coordinate_point() {
+        for point in ["(1.0,2.0)", "(1.0,2.0,7.0)"] {
+            let data = format!(
+                "#14=IFCLOCALPLACEMENT($,#15);\n#15=IFCAXIS2PLACEMENT2D(#16,$);\n#16=IFCCARTESIANPOINT({point});\n#20=IFCWALL('{GID22}',$,'Wall A',$,$,#14,$,$,$);\n"
+            );
+            let mut ed = Editor::new(model(&data));
+            ed.apply(&[EditOp::Move {
+                id: 20,
+                delta: [1.5, -1.0, 0.0],
+            }])
+            .expect("move");
+            let file = ed.file();
+            let placement = file.get(20).and_then(|e| e.ref_at(5)).expect("placement");
+            let axis = file.get(placement).and_then(|e| e.ref_at(1)).expect("axis");
+            let moved = file.get(axis).and_then(|e| e.ref_at(0)).expect("point");
+            let coords: Vec<f64> = file
+                .get(moved)
+                .and_then(|e| e.list_at(0))
+                .expect("coordinates")
+                .iter()
+                .map(|v| v.as_f64().expect("a number"))
+                .collect();
+            assert_eq!(coords, vec![2.5, 1.0], "the point moved from {point}");
+        }
+    }
 }

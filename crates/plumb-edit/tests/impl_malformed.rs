@@ -83,9 +83,15 @@ fn malformed_files_never_panic_and_failures_change_nothing() {
             let mut ed = Editor::new(base.clone());
             let before = ed.file().clone();
             match ed.apply(std::slice::from_ref(&op)) {
-                Ok(_) => {
-                    assert!(ed.undo().is_some());
-                    assert_eq!(ed.file(), &before, "undo of {op:?}");
+                Ok(cs) => {
+                    if cs.added.is_empty() && cs.modified.is_empty() && cs.removed.is_empty() {
+                        // (v0.4.2) A transaction whose changeset is empty records nothing.
+                        assert_eq!(ed.undo_len(), 0, "no-op {op:?} recorded an undo step");
+                        assert_eq!(ed.file(), &before, "no-op {op:?} changed the file");
+                    } else {
+                        assert!(ed.undo().is_some());
+                        assert_eq!(ed.file(), &before, "undo of {op:?}");
+                    }
                 }
                 Err(_) => {
                     assert_eq!(ed.file(), &before, "failed {op:?} changed the file");

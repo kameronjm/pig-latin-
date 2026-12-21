@@ -43,87 +43,148 @@ pub enum CoreError {
 /// Symbolic links that `check_write_target` follows before it refuses a chain (v0.4.1).
 const MAX_WRITE_LINKS: usize = 8;
 
-/// Refuses a write target that is, or leads to, a Revit file (v0.4.1). Writes nothing and creates
-/// nothing. Refused: a last component (of the path or of a link on its chain) named `.rvt`,
-/// `.rfa`, `.rte` or `.rft` in any ASCII case; an existing regular file whose first bytes are
-/// `plumb_rvt::CFB_MAGIC`, or that cannot be opened or read; a chain of more than 8 symbolic links
-/// (a loop included). Anything else is allowed, including a directory, a FIFO, a device and a
-/// path whose parent does not exist. Only the first 8 bytes of one existing file are read.
+/// The extensions that make a name a Revit name (v0.4.1), compared ASCII case-insensitively.
+const REVIT_EXTENSIONS: [&str; 4] = ["rvt", "rfa", "rte", "rft"];
+
+/// Refuses a write target that is, or leads to, a Revit file (v0.4.1, rules as in v0.4.2). Writes
+/// nothing and creates nothing. Rules, in order: (1) the last component of `path` is a Revit name;
+/// (2) `path` is a symbolic link whose chain reaches a Revit name, or is longer than 8 links, or
+/// loops, or has an unreadable link; (3) the existing regular file at the end of the chain holds
+/// `plumb_rvt::CFB_MAGIC` or cannot be opened or read. The message names `path`. Anything else is
+/// allowed, including a directory, a FIFO, a device and a path whose parent does not exist. At
+/// most the first 8 bytes of one existing file are read.
 pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreError> {
     let path = path.as_ref();
-    let refuse = || {
-        CoreError::Invalid(format!(
-            "plumb never writes Revit files: '{}' is a Revit file name or an existing Revit file, \
-             so nothing was written; write IFC instead",
-            path.display()
-        ))
-    };
-    // Rules 1 and 4: the name of the path and of every link on its chain.
+    if has_revit_name(path) {
+        return Err(refusal(path, "is a Revit file name"));
+    }
+    // Rule 2: follow the chain of symbolic links, checking the name of each target.
     let mut current = path.to_path_buf();
     let mut links = 0;
-    loop {
-        if has_revit_name(&current) {
-            return Err(refuse());
-        }
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
-            break;
-        };
+    while let Ok(meta) = std::fs::symlink_metadata(&current) {
         if !meta.file_type().is_symlink() {
             break;
         }
         links += 1;
         if links > MAX_WRITE_LINKS {
-            return Err(refuse());
+            return Err(refusal(
+                path,
+                "is a chain of more than 8 symbolic links or a loop",
+            ));
         }
-        let Ok(target) = std::fs::read_link(&current) else {
-            return Err(refuse());
-        };
+        let target = std::fs::read_link(&current).map_err(|e| {
+            refusal(
+                path,
+                &format!("is a symbolic link that cannot be read ({e})"),
+            )
+        })?;
         current = match current.parent() {
             Some(parent) if target.is_relative() => parent.join(target),
             _ => target,
         };
+        if has_revit_name(&current) {
+            return Err(refusal(
+                path,
+                &format!("is a link to the Revit file name '{}'", current.display()),
+            ));
+        }
     }
-    // Rules 2 and 3: the existing regular file at the end of the chain.
-    if is_revit_content(&current) {
-        return Err(refuse());
+    // Rule 3: the existing regular file at the end of the chain.
+    check_content(path, &current)
+}
+
+/// The refusal for `path` with `reason`, in the v0.4.2 message form.
+fn refusal(path: &std::path::Path, reason: &str) -> CoreError {
+    CoreError::Invalid(format!(
+        "plumb never writes Revit files: '{}' {reason}, so nothing was written; write IFC instead",
+        path.display()
+    ))
+}
+
+/// Rule 1 (v0.4.2): true when the last component of `path` is a Revit name. The candidates are the
+/// name itself and, when it contains ':', the part before the first ':' (an NTFS stream suffix);
+/// each loses its trailing '.' and ' ' characters. A candidate is a Revit name when its extension
+/// is one of REVIT_EXTENSIONS, which also covers a candidate that is exactly `.rvt` and the like.
+fn has_revit_name(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    let name: &str = &name;
+    let before_stream = name.split_once(':').map(|(before, _)| before);
+    std::iter::once(name)
+        .chain(before_stream)
+        .any(|candidate| is_revit_candidate(candidate.trim_end_matches(['.', ' '])))
+}
+
+/// True when `candidate` (already trimmed) has one of REVIT_EXTENSIONS after its last '.'.
+fn is_revit_candidate(candidate: &str) -> bool {
+    candidate.rsplit_once('.').is_some_and(|(_, ext)| {
+        REVIT_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Rule 3 (v0.4.2): `file` is the end of the chain of `path`. Refused when it is an existing regular
+/// file whose first 8 bytes are `plumb_rvt::CFB_MAGIC`, or when it cannot be opened or read. A
+/// handle that is not a regular file is not read.
+fn check_content(path: &std::path::Path, file: &std::path::Path) -> Result<(), CoreError> {
+    if !std::fs::metadata(file).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    let mut handle = open_read_only(file).map_err(|e| unreadable(path, e))?;
+    if !handle
+        .metadata()
+        .map_err(|e| unreadable(path, e))?
+        .is_file()
+    {
+        return Ok(());
+    }
+    let (head, len) = read_head(&mut handle).map_err(|e| unreadable(path, e))?;
+    if len == 8 && head == plumb_rvt::CFB_MAGIC {
+        return Err(refusal(path, "is an existing Revit file"));
     }
     Ok(())
 }
 
-/// True if the last component of `path` has the extension rvt, rfa, rte or rft (ASCII
-/// case-insensitively), or is exactly one of those names with a leading dot (`.rvt`).
-fn has_revit_name(path: &std::path::Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| {
-                ["rvt", "rfa", "rte", "rft"]
-                    .iter()
-                    .any(|known| ext.eq_ignore_ascii_case(known))
-            })
-    })
+/// The refusal for a `path` whose first bytes cannot be read, with the io error `e`.
+fn unreadable(path: &std::path::Path, e: std::io::Error) -> CoreError {
+    refusal(
+        path,
+        &format!("exists but its first bytes cannot be read ({e})"),
+    )
 }
 
-/// True if `path` names a regular file (links followed) that is a Revit file by its first 8
-/// bytes, or that cannot be opened or read. Other paths, and missing ones, are not refused here.
-fn is_revit_content(path: &std::path::Path) -> bool {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => match read_head(path) {
-            Ok(head) => plumb_rvt::is_revit(&head),
-            Err(_) => true,
-        },
-        _ => false,
+/// Opens `file` read-only. On Unix the open neither blocks on a FIFO, nor follows a link that
+/// appeared after the chain was resolved, nor makes a terminal the controlling terminal (the
+/// flags are libc constants; the call is safe code).
+fn open_read_only(file: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY);
     }
+    options.open(file)
 }
 
-/// The first 8 bytes of the file at `path`, fewer if it is shorter.
-fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+/// Reads up to 8 bytes from `file`, looping over short reads. Returns the buffer and the number of
+/// bytes read, which is fewer than 8 only at end of file.
+fn read_head(file: &mut std::fs::File) -> std::io::Result<([u8; 8], usize)> {
     use std::io::Read;
-    let mut head = Vec::with_capacity(plumb_rvt::CFB_MAGIC.len());
-    std::fs::File::open(path)?
-        .take(plumb_rvt::CFB_MAGIC.len() as u64)
-        .read_to_end(&mut head)?;
-    Ok(head)
+    let mut head = [0u8; 8];
+    let mut len = 0;
+    while len < head.len() {
+        match file.read(&mut head[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((head, len))
 }
 
 /// One element as a flat row: the output of `Session::row`, `Session::search` and the clash report.

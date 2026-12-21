@@ -194,6 +194,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // (v0.4.2) A panic caught by the plumb-rvt guard prints only the `error:` line below.
+    plumb_rvt::quiet_guarded_panics();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {

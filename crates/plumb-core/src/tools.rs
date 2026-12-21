@@ -112,7 +112,7 @@ impl ToolHandler for PlumbTools {
                             "type": "integer",
                             "minimum": 0,
                             "default": 100,
-                            "description": "Maximum number of clashes returned; the total is still reported."
+                            "description": "Maximum number of clashes returned; the total is still reported, and truncated is true when some clashes were not returned."
                         }
                     },
                     "additionalProperties": false
@@ -297,13 +297,13 @@ impl PlumbTools {
             Some(Value::Bool(flag)) => *flag,
             Some(_) => return ToolResult::error("properties must be a boolean"),
         };
-        let limit = query.limit.unwrap_or(DEFAULT_QUERY_LIMIT);
-        query.limit = None;
-        let matches = self.session.search(&query);
-        let count = matches.len();
+        // (v0.4.2) The page of Session::search_page: `count` and `truncated` are of every match,
+        // `elements` is the first `limit` of them (default DEFAULT_QUERY_LIMIT).
+        query.limit = Some(query.limit.unwrap_or(DEFAULT_QUERY_LIMIT));
+        let page = self.session.search_page(&query);
 
-        let mut elements = Vec::with_capacity(limit.min(count));
-        for row in matches.iter().take(limit) {
+        let mut elements = Vec::with_capacity(page.elements.len());
+        for row in &page.elements {
             let mut value = match serde_json::to_value(row) {
                 Ok(value) => value,
                 Err(e) => return ToolResult::error(format!("cannot encode row: {e}")),
@@ -321,8 +321,8 @@ impl PlumbTools {
             elements.push(value);
         }
         json_result(&FilterReply {
-            count,
-            truncated: count > limit,
+            count: page.count,
+            truncated: page.truncated,
             elements,
         })
     }
@@ -427,11 +427,15 @@ impl PlumbTools {
             Ok(changeset) => changeset,
             Err(e) => return ToolResult::error(e.to_string()),
         };
-        let mut ids: Vec<EntityId> = ops
-            .iter()
-            .map(op_id)
-            .filter(|&id| self.session.is_element(id))
-            .collect();
+        // (v0.4.2) An empty changeset (a no-op transaction) previews nothing.
+        let mut ids: Vec<EntityId> = if changeset_is_empty(&changeset) {
+            Vec::new()
+        } else {
+            ops.iter()
+                .map(op_id)
+                .filter(|&id| self.session.is_element(id))
+                .collect()
+        };
         ids.sort_unstable();
         ids.dedup();
         self.edit_result(&changeset, ids, preview)
@@ -442,15 +446,10 @@ impl PlumbTools {
         let Some(path) = path_value.as_str() else {
             return ToolResult::error("save must be a file path string");
         };
-        if let Err(e) = self.session.save(path) {
-            return ToolResult::error(e.to_string());
-        }
-        match std::fs::metadata(path) {
-            Ok(metadata) => json_result(&SaveReply {
-                saved: path,
-                bytes: metadata.len(),
-            }),
-            Err(e) => ToolResult::error(format!("cannot read back '{path}': {e}")),
+        // (v0.4.2) `bytes` is the number of bytes written, as `Session::save` counts them.
+        match self.session.save(path) {
+            Ok(bytes) => json_result(&SaveReply { saved: path, bytes }),
+            Err(e) => ToolResult::error(e.to_string()),
         }
     }
 
@@ -543,6 +542,11 @@ struct SaveReply<'a> {
 /// An argument that is present and not null.
 fn present<'a>(arguments: &'a Value, key: &str) -> Option<&'a Value> {
     arguments.get(key).filter(|value| !value.is_null())
+}
+
+/// (v0.4.2) True when a transaction changed nothing: no added, modified or removed ids.
+fn changeset_is_empty(changeset: &Changeset) -> bool {
+    changeset.added.is_empty() && changeset.modified.is_empty() && changeset.removed.is_empty()
 }
 
 /// The target of an edit operation.

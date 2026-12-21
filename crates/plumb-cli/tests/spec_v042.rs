@@ -202,6 +202,23 @@ trailing text\r\n";
         assert_eq!(v["source"], Value::Null, "an IFC file has no Revit source");
     }
 
+    /// Contract v0.4.2, plumb-cli convert: "`b` the number of bytes written (v0.4.2: the value
+    /// `Session::save` returns, not the length of the target afterwards)". For `/dev/null` the
+    /// length afterwards is 0; the v0.4.2 review found that reported.
+    #[cfg(unix)]
+    #[test]
+    fn convert_json_bytes_count_what_was_written_to_a_device() {
+        let dir = TempDir::new("convert_bytes_dev_null");
+        let input = hand_input(&dir);
+        let run = plumb(["convert", &arg(&input), "-o", "/dev/null", "--json"]);
+        assert_eq!(status_of(&run), 0, "stderr: {}", stderr_of(&run));
+        assert_eq!(
+            json_line(&run)["bytes"],
+            json!(HAND_IFC.len()),
+            "--json bytes must be the number of bytes written"
+        );
+    }
+
     /// Contract v0.4.2, plumb-cli edit (`edit` with `[]` writes the input bytes): an empty ops list
     /// records nothing, so the saved model is unedited and is written as its input bytes. FAILS on
     /// the skeleton: the file is re-serialized (commands.rs:241-256 calls Session::save).
