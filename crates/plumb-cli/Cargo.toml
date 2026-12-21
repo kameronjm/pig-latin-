@@ -12,6 +12,7 @@ plumb-step = { path = "../plumb-step" }
 plumb-geom = { path = "../plumb-geom" }
 plumb-clash = { path = "../plumb-clash" }
 plumb-render = { path = "../plumb-render" }
+plumb-rvt = { path = "../plumb-rvt" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

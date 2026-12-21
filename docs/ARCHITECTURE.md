@@ -1,8 +1,8 @@
-# plumb: architecture and API contract (v0.3.4)
+# plumb: architecture and API contract (v0.4.0)
 
-plumb is an open-source Rust toolkit for BIM models stored as IFC, the open format that Revit and other BIM tools export. It parses IFC (STEP Part 21) files, builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC back out, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
+plumb is an open-source Rust toolkit for Revit building models. It opens Revit files (`.rvt` projects, `.rfa` families, `.rte` and `.rft` templates) directly, without Revit, through the clean-room Apache-2.0 reader rvt-rs, and it opens IFC (STEP Part 21) files too. It builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
 
-Revit's native `.rvt` format is proprietary. plumb does **not** read or write it; users export IFC from Revit.
+A Revit file is read into an IFC4 model in memory (see plumb-rvt), and every other crate works on that model. plumb never writes Revit files: edits are saved as IFC. How much of a Revit file is read (elements, geometry, properties) is up to rvt-rs and depends on the file's Revit release.
 
 This document is the contract every crate is built against. Public items must match it exactly: names, signatures, derives and semantics. Anything not specified is an implementation detail.
 
@@ -15,6 +15,7 @@ This document is the contract every crate is built against. Public items must ma
 - Deterministic: the same input gives the same output (ordering, ids, GUIDs, pixels), whatever the thread count.
 - `crates/<name>/tests/spec.rs` is reserved for the independent acceptance suite. Implementers put their own tests in `src/` (`#[cfg(test)]`) or in `tests/impl_*.rs`.
 - `cargo build` must produce no warnings for the crate. Stub crates carry `#![allow(unused_variables, dead_code)]`; remove it when the crate is implemented.
+- plumb-rvt is the only crate that uses the `rvt` crate (v0.4). `rvt` is pinned to exactly 0.29.0: the STEP text plumb-rvt produces is part of this contract.
 
 ## Workspace
 
@@ -29,9 +30,10 @@ crates/plumb-render     software rasterizer -> RGB image -> PNG
 crates/plumb-edit       edit operations, atomic transactions, undo/redo
 crates/plumb-mcp        MCP (Model Context Protocol) stdio JSON-RPC server and tool-handler trait
 crates/plumb-gen        synthetic IFC4 building generator for tests and benchmarks
+crates/plumb-rvt        Revit files -> IFC4 STEP text in memory, through rvt-rs (v0.4)
 crates/plumb-core       Session tying everything together, and the MCP tool handler
 crates/plumb-cli        the `plumb` binary
-fixtures/               small hand-written IFC files with documented expected facts
+fixtures/               small test files with documented expected facts (fixtures/rvt: a synthetic Revit file and its IFC)
 docs/                   this document
 ```
 
@@ -46,10 +48,11 @@ docs/                   this document
 | plumb-edit | plumb-step, plumb-ifc, rustc-hash, serde (derive), thiserror; dev: serde_json |
 | plumb-mcp | serde (derive), serde_json |
 | plumb-gen | plumb-ifc |
+| plumb-rvt | rvt, serde (derive), thiserror |
 | plumb-core | every plumb crate above, serde (derive), serde_json, rustc-hash, thiserror, anyhow, base64 |
-| plumb-cli | plumb-core, plumb-gen, plumb-mcp, plumb-ifc, clap (derive), serde_json, anyhow |
+| plumb-cli | plumb-core, plumb-gen, plumb-mcp, plumb-ifc, plumb-rvt, clap (derive), serde_json, anyhow |
 
-Versions, declared once in `[workspace.dependencies]`: serde 1 (features derive), serde_json 1, thiserror 2, rustc-hash 2, memchr 2, rayon 1, png 0.17, base64 0.22, anyhow 1, clap 4 (features derive). `[workspace.package]`: version 0.1.0, edition 2021.
+Versions, declared once in `[workspace.dependencies]`: serde 1 (features derive), serde_json 1, thiserror 2, rustc-hash 2, memchr 2, rayon 1, png 0.17, base64 0.22, anyhow 1, clap 4 (features derive), rvt =0.29.0 (exact, default features). `[workspace.package]`: version 0.1.0, edition 2021.
 
 `plumb-edit` and `plumb-gen` may use only `plumb_ifc::new_global_id` (and the two GUID helpers) from plumb-ifc. The skeleton implements those three functions, so they work before the rest of plumb-ifc exists.
 
@@ -861,6 +864,68 @@ Header and schema; `GenSummary` counts for several option sets; the number of `=
 
 ---
 
+## plumb-rvt: Revit files through rvt-rs (v0.4)
+
+plumb reads Revit files with the `rvt` crate (rvt-rs, Apache-2.0, exactly 0.29.0). rvt-rs reads a Revit file into an IFC4 model; plumb-rvt writes that model as IFC4 STEP text in memory, and plumb-core parses the text like any IFC file. Revit gives each element's ElementId as its IFC `Tag`, and rvt-rs does the same, with Revit's own GlobalIds.
+
+```rust
+#![forbid(unsafe_code)]
+
+/// The signature of an OLE compound file, the container of every Revit file.
+pub const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+/// The reader plumb-rvt is built on.
+pub const READER: &str = "rvt-rs 0.29.0";
+
+#[derive(Debug, thiserror::Error)]
+pub enum RvtError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("not a Revit file")]
+    NotRevit,
+    #[error("cannot read the Revit file: {0}")]
+    Read(String),
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RevitSource {
+    pub version: Option<u32>,              // Revit release from BasicFileInfo, e.g. 2024
+    pub build: Option<String>,             // BasicFileInfo build, e.g. "20230308_1635(x64)"
+    pub reader: String,                    // READER
+    pub partial: bool,                     // rvt-rs could not read every stream whole
+    pub notes: Vec<String>,                // what rvt-rs reported while reading, in its order
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RevitImport {
+    pub step: Vec<u8>,                     // IFC4 STEP text
+    pub source: RevitSource,
+}
+
+pub fn is_revit(bytes: &[u8]) -> bool;
+pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError>;
+pub fn import_path(path: impl AsRef<std::path::Path>) -> Result<RevitImport, RvtError>;
+```
+
+### Semantics
+
+- `is_revit(bytes)`: `bytes` starts with `CFB_MAGIC`. Other compound files (old Office documents) pass too; importing one fails with `Read`.
+- `import_bytes(bytes)`: `NotRevit` when `!is_revit(&bytes)`. Otherwise, in this order:
+  1. `rvt::RevitFile::open_bytes(bytes)`;
+  2. `basic_file_info()` on that file: when it succeeds, `version` is its `version` when non-zero (else `None`) and `build` is its `build`; when it fails, both are `None` and the import goes on;
+  3. `rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default())`;
+  4. the Revit file is dropped, then `rvt::ifc::step_writer::write_step_to(&run.model, &StepOptions { timestamp: Some(0) }, &mut step)` writes the STEP text into a `Vec<u8>`.
+
+  `reader` is `READER`; `partial` is `run.diagnostics.is_partial()`; `notes` is `run.notes`, each formatted with `Display`, in order. An error in step 1, 3 or 4 is `Read` with the error's `Display` text. A partial read is not an error.
+- The STEP text is byte for byte what `SOURCE_DATE_EPOCH=0 rvt-ifc <file> -o <out>` (rvt-rs 0.29.0, no other options) writes, with `--allow-partial` added for a partial read. The fixed timestamp makes it deterministic.
+- `import_path(path)` reads the whole file (`Io` on failure) and calls `import_bytes`.
+- plumb-rvt itself never panics on malformed input. It does not catch panics inside rvt-rs.
+
+### Acceptance checklist (plumb-rvt)
+
+`is_revit` on `CFB_MAGIC` alone, on IFC text, on an empty slice and on the first 7 bytes of `CFB_MAGIC`; `NotRevit` for IFC bytes; `Read` for `CFB_MAGIC` followed by garbage; `fixtures/rvt/synthetic-2024.rvt` imports to exactly the bytes of `fixtures/rvt/synthetic-2024.ifc` with `version == Some(2024)`, `build == Some("20230101_0000(x64)")`, `reader == READER`, `partial == false` and no notes, through both `import_path` and `import_bytes`; `import_path` of a missing file is `Io`.
+
+---
+
 ## plumb-core: the Session (v0.2)
 
 ```rust
@@ -870,6 +935,7 @@ pub use plumb_edit::{Changeset, EditOp, PropertyValue};
 pub use plumb_ifc::{ElementInfo, IfcIndex, PropValue, PropertyFilter, PropertySet, Query, StoreyInfo};
 pub use plumb_math::{Aabb, Mesh};
 pub use plumb_render::{Image, View};
+pub use plumb_rvt::RevitSource;           // v0.4
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -881,6 +947,8 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error(transparent)]
+    Revit(#[from] plumb_rvt::RvtError),    // v0.4
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -906,6 +974,7 @@ pub struct ElementDetails {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ModelSummary {
     pub path: Option<String>,
+    pub source: Option<RevitSource>,       // v0.4: Session::source(), cloned; None for IFC
     pub schema: String,
     pub entities: usize,                   // file().len()
     pub elements: usize,                   // index().elements().len()
@@ -960,6 +1029,7 @@ impl Session {
     pub fn from_bytes(bytes: &[u8]) -> Result<Session, CoreError>;
     pub fn from_file(file: StepFile) -> Session;
     pub fn path(&self) -> Option<&std::path::Path>;
+    pub fn source(&self) -> Option<&RevitSource>;   // v0.4
     pub fn file(&self) -> &StepFile;
     pub fn index(&self) -> &IfcIndex;
     pub fn resolve(&self, reference: &str) -> Option<EntityId>;
@@ -991,13 +1061,14 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
 
 ### Session semantics
 
-- `open(path)` reads and parses the file (`StepFile::read`) and remembers `path`. `from_bytes` parses bytes; `from_file` wraps a parsed file. Both leave `path()` as `None`. The session owns a `plumb_edit::Editor` over the file and an `IfcIndex` built from it. After every successful `apply`, `undo` and `redo` the index is rebuilt and every cached mesh is dropped.
+- `open(path)` reads the file's bytes and remembers `path`. When `plumb_rvt::is_revit(&bytes)` (v0.4), the bytes go to `plumb_rvt::import_bytes`, the import's `step` is parsed with `StepFile::parse`, and `source()` is the import's `source`; import errors are `CoreError::Revit`. Otherwise the bytes are parsed as IFC with `StepFile::parse` and `source()` is `None`. The file name and extension are not looked at. `from_bytes` does the same with bytes; `from_file` wraps a parsed file, with `source()` `None`. Both leave `path()` as `None`. The session owns a `plumb_edit::Editor` over the file and an `IfcIndex` built from it. After every successful `apply`, `undo` and `redo` the index is rebuilt and every cached mesh is dropped.
 - `resolve(reference)`: the reference is trimmed. If it is `#<digits>` or `<digits>` and the digits name an entry of `elements()` or `spatial()` (`index().element(id)`), that id. Otherwise the trimmed reference is looked up with `index().by_global_id` (a GlobalId may be all digits) (v0.3.3). Anything else is `None`.
+- `resolve` with a Revit ElementId (v0.4): a trimmed reference that starts with `eid:` (prefix ASCII case-insensitive) is an ElementId reference. When the rest is one or more ASCII digits and nothing else, it resolves to the first entry of `elements()` whose `tag` is exactly those digits; otherwise, and when no tag matches, it is `None` and is not looked up as a GlobalId. Example: `eid:198694`.
 - `row(id)`: the `ElementRow` of an entry of `elements()` or `spatial()`, else `None`. `search(query)` is `index().search(file(), query)` mapped to rows, same order.
 - `details(id)`: `None` unless `row(id)` exists; `property_sets` from `index().property_sets`; `bounds` = `mesh(id)`'s AABB.
 - `mesh(id)`: `plumb_geom::product_mesh` with `GeomOptions { length_scale: index().length_scale(), angle_scale: index().angle_scale(), ..Default::default() }`, cached per id until the next edit. Errors and `Ok(None)` both give `None`.
 - `bounds()`: the union of the AABBs of the meshes of every entry of `elements()` (not `spatial()`); `None` if there are none. Meshes for many elements are computed with `product_meshes` (parallel) and cached.
-- `summary()`: the fields as commented; `path` is `path()` as a lossy string.
+- `summary()`: the fields as commented; `path` is `path()` as a lossy string; `source` is `source()` cloned (`null` in JSON for an IFC file).
 - `clash(spec)`:
   - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh. `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test). When `spec.b` is `Some` but its set is empty (nothing to test against), or `set_a` is empty, no test runs: `total` is 0 and `clashes` is empty. A `b` that matches nothing never turns into a single-set test of `a`.
   - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
@@ -1008,11 +1079,11 @@ impl plumb_mcp::ToolHandler for PlumbTools { /* see "MCP tools" */ }
   - `focus`: when non-empty, `RenderOptions::focus` = the union of the focused elements' mesh AABBs, inflated by 0.5 m. `Invalid` if none of them has a mesh.
   - `dim_others` defaults to `!highlight.is_empty()`. Every other render option keeps its default.
 - `apply(ops)` = `Editor::apply`, errors as `CoreError::Edit`. `undo`/`redo` = the editor's. `undo_depth`/`redo_depth` = `undo_len`/`redo_len`.
-- `save(path)` writes `file()` with `StepFile::write`; it does not change `path()`.
+- `save(path)` writes `file()` with `StepFile::write`; it does not change `path()`. It never writes over a Revit file (v0.4): a `path` whose extension is `rvt`, `rfa`, `rte` or `rft` (ASCII case-insensitive), or that names an existing file whose first 8 bytes are `plumb_rvt::CFB_MAGIC`, is `CoreError::Invalid` with a message saying that plumb writes IFC only, and nothing is written.
 
 ### MCP tools
 
-`server_name()` is `"plumb"`, `server_version()` is `"0.1.0"`, and `instructions()` says in a few sentences that the server holds one open IFC model and how the four tools relate. Every tool returns its JSON as one `Text` item (compact `serde_json::to_string`). Invalid arguments, unresolved references and edit errors return `ToolResult::error(message)`; they never panic.
+`server_name()` is `"plumb"`, `server_version()` is `"0.1.0"`, and `instructions()` says in a few sentences that the server holds one open building model, read from a Revit file or an IFC file, and how the four tools relate; that an element can be referenced by `#id`, GlobalId or, for Revit models, `eid:<ElementId>`; and that edits stay in memory until saved, and are saved as IFC, never as a Revit file (v0.4). Tool and property descriptions say "model", not "IFC model", except where IFC is meant. Every tool returns its JSON as one `Text` item (compact `serde_json::to_string`). Invalid arguments, unresolved references and edit errors return `ToolResult::error(message)`; they never panic.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -1027,11 +1098,13 @@ Input schemas (`inputSchema`) are JSON Schema objects (`"type": "object"`) descr
 
 Open, from_bytes and from_file; resolve by `#id`, bare id and GlobalId; rows and search; details with property sets and bounds; mesh caching dropped after an edit; bounds of a generated model equal to its extents; summary fields; clash on a `plumb-gen` model finds exactly `expected_duct_beam_clashes` duct/beam hard clashes (ducts in `a`, beams in `b`) and none between doors and their host walls; render size, highlight and invalid arguments; apply/undo/redo/save round trip (saved file re-opens with the edit applied); each MCP tool's success and error results; preview images.
 
+v0.4: `open` and `from_bytes` of `fixtures/rvt/synthetic-2024.rvt` (`source()` and `summary().source` equal to the import's `source`, schema `IFC4`, no elements); an IFC file has no source and its summary JSON holds `"source":null`; `eid:` resolution (tag match, first match in `elements()` order, case-insensitive prefix, spaces trimmed, `eid:`, `eid:12a`, `eid:-1` and an unknown ElementId are `None`, an `eid:` reference is never taken as a GlobalId); `save` refuses `.rvt`, `.RFA`, `.rte` and `.rft` paths and an existing compound file under an `.ifc` name, leaving that file unchanged; a Revit file that does not import is `CoreError::Revit`; the MCP `query` tool resolves an `eid:` element.
+
 ---
 
 ## plumb-cli: the `plumb` binary (v0.2)
 
-clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::open`. Errors print `error: <message>` on stderr and exit with status 1. With `--json`, stdout holds exactly one compact JSON document followed by `\n`; without it the output is human-readable text (format free, but stable and informative). A closed stdout (for example `plumb search ... | head`) ends the command quietly: no message, status 0 (v0.3.3).
+clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::open`, so `<FILE>` may be a Revit file or an IFC file (v0.4). Errors print `error: <message>` on stderr and exit with status 1. With `--json`, stdout holds exactly one compact JSON document followed by `\n`; without it the output is human-readable text (format free, but stable and informative). A closed stdout (for example `plumb search ... | head`) ends the command quietly: no message, status 0 (v0.3.3).
 
 ```
 plumb --version                       prints "plumb 0.1.0"
@@ -1041,11 +1114,14 @@ plumb clash <FILE> [--a TYPES] [--b TYPES] [--tolerance M] [--clearance M] [--li
 plumb render <FILE> -o <PNG> [--view top|front|right|iso] [--width W] [--height H] [--highlight REF]... [--focus REF]...
 plumb edit <FILE> --ops <JSON_FILE> -o <OUT_IFC> [--json]
 plumb gen -o <OUT_IFC> [--storeys N] [--bays-x N] [--bays-y N] [--bay-size M] [--storey-height M] [--ducts N] [--no-clash-ducts] [--metres] [--seed N] [--json]
+plumb convert <FILE> -o <OUT_IFC> [--json]          (v0.4)
 plumb mcp <FILE>
 plumb bench <FILE> [--runs N] [--json]
 ```
 
-- `info --json`: the `ModelSummary`.
+- `info --json`: the `ModelSummary`. Without `--json`, a Revit file adds a line `source: Revit <version>, build <build>, read with <reader>` (`unknown` for a missing version or build), then `partial read: some streams were not read whole` when `partial`, then one line `note: <note>` per note (v0.4).
+- `convert` (v0.4): opens `<FILE>` and writes it with `Session::save(-o)`, so a Revit path for `-o` is an error. `--json`: `{"source": RevitSource or null, "entities": n, "elements": m, "bytes": b}`, with `n` = `file().len()`, `m` = `index().elements().len()` and `b` the size of the written file. Without `--json`: `wrote '<OUT_IFC>' (<n> entities, <m> elements)`.
+- Help texts call `<FILE>` a Revit (.rvt, .rfa) or IFC file, and element references `#id, id, GlobalId or eid:ElementId` (v0.4). `about`: "Inspect, search, clash-check, render, edit and convert Revit and IFC building models".
 - `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: `{"count": n, "elements": [ElementRow, ...]}` with `limit` applied by the query.
 - `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none). `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
 - `render`: writes the PNG of `Session::render`; prints the output path.
@@ -1053,7 +1129,10 @@ plumb bench <FILE> [--runs N] [--json]
 - `gen`: writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
 - `mcp`: `plumb_mcp::Server::new(PlumbTools::new(session)).serve(stdin.lock(), stdout)`.
 - `bench`: times each stage `--runs` times (default 5) in-process and reports medians in milliseconds: `parse` (`StepFile::parse` from bytes already in memory), `index` (`IfcIndex::build`), `geometry` (`product_meshes` over all elements), `clash` (single-set test over all elements with meshes, tolerance 0.0, `fills_pairs` ignored), `render` (Iso, 800x600, all elements), `write` (`to_step_string`). `--json`: `{"file": path, "bytes": n, "runs": r, "entities": e, "elements": m, "meshes": k, "clashes": c, "parse_ms": ..., "index_ms": ..., "geometry_ms": ..., "clash_ms": ..., "render_ms": ..., "write_ms": ..., "parse_mb_per_s": ...}`. `file` is the path exactly as given on the command line; `bytes` the file size; `entities` the parsed file's `len()`; `elements` the index's `elements().len()`; `meshes` the number of elements whose `product_meshes` result is `Ok(Some(_))`; `clashes` the number of clashes the clash stage finds; `parse_mb_per_s` = `bytes / 1e6 / (parse_ms / 1000)`. Geometry uses `GeomOptions` with the index's length and angle scales, as `Session::mesh` does; render items are coloured with `color_for_type`, none highlighted. The CLI may depend on plumb-step, plumb-geom, plumb-clash and plumb-render directly for `bench`. Without `--json`, `bench` prints one line per stage with its median.
+- `bench` on a Revit file (v0.4): an `import` stage runs first, `plumb_rvt::import_bytes` on the file's bytes already in memory, timed `--runs` times like the other stages; `parse` then parses the last import's STEP text, and the session the later stages use is built from that text (`StepFile::parse` and `Session::from_file`), so the file is imported exactly `runs` times. An IFC file has no import stage. `--json` gains `"source_format"` (`"revit"` or `"ifc"`), `"import_ms"` (the median, or `null` for IFC) and `"step_bytes"` (the length of the STEP text parsed; `bytes` for IFC); `bytes` stays the input file's size, and `parse_mb_per_s` becomes `step_bytes / 1e6 / (parse_ms / 1000)`. Without `--json`, an `import` line comes before `parse` for a Revit file.
 
 ### Acceptance checklist (plumb-cli)
 
 `--version`; each subcommand's `--json` output on a generated model (counts, clash totals equal to `expected_duct_beam_clashes`, edit round trip, gen summary); `--fail-on-clash` exit status; errors (missing file, bad ops JSON) exit 1 with `error:` on stderr; `render` writes a decodable PNG of the requested size; `mcp` answers `initialize`, `tools/list` (four tools) and a `query` call over stdin/stdout.
+
+v0.4, on `fixtures/rvt/synthetic-2024.rvt`: `info --json` has `source.version` 2024 and `source.reader` "rvt-rs 0.29.0"; `info` text has the `source:` line; `convert -o x.ifc --json` (the written file re-opens as IFC with the same entity count) and `convert -o x.rvt` (exit 1, `error:`, nothing written); `bench --runs 1 --json` has `source_format` "revit", a numeric `import_ms` and `step_bytes` equal to the size of `fixtures/rvt/synthetic-2024.ifc`; on an IFC file `source_format` "ifc", `import_ms` null and `step_bytes` equal to `bytes`; `mcp` on the synthetic file answers a `query` summary with its `source`.

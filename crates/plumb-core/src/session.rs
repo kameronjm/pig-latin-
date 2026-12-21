@@ -2,7 +2,7 @@
 
 use crate::{
     Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
-    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, View,
+    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, View,
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
@@ -24,6 +24,7 @@ const DEFAULT_HEIGHT: u32 = 600;
 /// An open IFC model with its index, geometry cache, edit history and file path.
 pub struct Session {
     path: Option<PathBuf>,
+    source: Option<RevitSource>,
     editor: Editor,
     index: IfcIndex,
     meshes: FxHashMap<EntityId, Option<Mesh>>,
@@ -61,6 +62,7 @@ impl Session {
         let index = IfcIndex::build(editor.file());
         Session {
             path: None,
+            source: None,
             editor,
             index,
             meshes: FxHashMap::default(),
@@ -70,6 +72,11 @@ impl Session {
     /// The path the session was opened from, if any.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// The Revit file the model was read from; `None` for an IFC file (v0.4).
+    pub fn source(&self) -> Option<&RevitSource> {
+        self.source.as_ref()
     }
 
     /// The current (edited) STEP file.
@@ -158,6 +165,7 @@ impl Session {
                 .path
                 .as_deref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            source: self.source.clone(),
             schema: self.index.schema().to_string(),
             entities: self.editor.file().len(),
             elements: self.index.elements().len(),

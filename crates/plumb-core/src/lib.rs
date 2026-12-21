@@ -14,6 +14,7 @@ pub use plumb_ifc::{
 };
 pub use plumb_math::{Aabb, Mesh};
 pub use plumb_render::{Image, View};
+pub use plumb_rvt::RevitSource;
 pub use session::Session;
 pub use tools::PlumbTools;
 
@@ -34,6 +35,9 @@ pub enum CoreError {
     /// An invalid argument, such as an unknown view or an unresolved reference.
     #[error("{0}")]
     Invalid(String),
+    /// A Revit file that plumb-rvt could not import (v0.4).
+    #[error(transparent)]
+    Revit(#[from] plumb_rvt::RvtError),
 }
 
 /// One element as a flat row: the output of `Session::row`, `Session::search` and the clash report.
@@ -74,6 +78,8 @@ pub struct ElementDetails {
 pub struct ModelSummary {
     /// Path the session was opened from, as a lossy string.
     pub path: Option<String>,
+    /// The Revit file the model was read from; `None` for an IFC file (v0.4).
+    pub source: Option<RevitSource>,
     /// IFC schema name of the file.
     pub schema: String,
     /// Number of entities in the file.

@@ -1,0 +1,9 @@
+[package]
+name = "plumb-rvt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rvt = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

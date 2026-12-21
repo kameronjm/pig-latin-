@@ -17,3 +17,4 @@ png = "0.17"
 base64 = "0.22"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+rvt = "=0.29.0"

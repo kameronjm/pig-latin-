@@ -13,6 +13,7 @@ plumb-render = { path = "../plumb-render" }
 plumb-edit = { path = "../plumb-edit" }
 plumb-mcp = { path = "../plumb-mcp" }
 plumb-gen = { path = "../plumb-gen" }
+plumb-rvt = { path = "../plumb-rvt" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rustc-hash = { workspace = true }
