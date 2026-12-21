@@ -24,7 +24,11 @@ pub enum PropertyValue {
 }
 
 /// One edit operation; JSON form uses an `op` tag in snake_case.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// `Serialize` writes the tagged object. `Deserialize` is implemented by hand (since v0.4.3)
+/// so that the JSON form is strict: the value must be an object, an unknown key is an error
+/// that names it, and the `value` of the four text ops is required but may be `null`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditOp {
     SetName {
@@ -63,6 +67,109 @@ pub enum EditOp {
     Delete {
         id: EntityId,
     },
+}
+
+/// Private mirror of [`EditOp`] that carries the strict JSON rules (since v0.4.3): unknown keys
+/// are rejected by name, and the `value` of the four text ops must be present (it may be `null`).
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum EditOpJson {
+    SetName {
+        id: EntityId,
+        #[serde(deserialize_with = "nullable")]
+        value: Option<String>,
+    },
+    SetDescription {
+        id: EntityId,
+        #[serde(deserialize_with = "nullable")]
+        value: Option<String>,
+    },
+    SetObjectType {
+        id: EntityId,
+        #[serde(deserialize_with = "nullable")]
+        value: Option<String>,
+    },
+    SetTag {
+        id: EntityId,
+        #[serde(deserialize_with = "nullable")]
+        value: Option<String>,
+    },
+    Move {
+        id: EntityId,
+        delta: [f64; 3],
+    },
+    SetProperty {
+        id: EntityId,
+        pset: String,
+        name: String,
+        value: PropertyValue,
+    },
+    RemoveProperty {
+        id: EntityId,
+        pset: String,
+        name: String,
+    },
+    Delete {
+        id: EntityId,
+    },
+}
+
+/// Reads a required value that may be `null`: `null` gives `None`, a string gives `Some`.
+/// Used with `deserialize_with`, so a missing key is still an error.
+fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <Option<String> as serde::Deserialize>::deserialize(d)
+}
+
+impl From<EditOpJson> for EditOp {
+    fn from(op: EditOpJson) -> Self {
+        match op {
+            EditOpJson::SetName { id, value } => EditOp::SetName { id, value },
+            EditOpJson::SetDescription { id, value } => EditOp::SetDescription { id, value },
+            EditOpJson::SetObjectType { id, value } => EditOp::SetObjectType { id, value },
+            EditOpJson::SetTag { id, value } => EditOp::SetTag { id, value },
+            EditOpJson::Move { id, delta } => EditOp::Move { id, delta },
+            EditOpJson::SetProperty {
+                id,
+                pset,
+                name,
+                value,
+            } => EditOp::SetProperty {
+                id,
+                pset,
+                name,
+                value,
+            },
+            EditOpJson::RemoveProperty { id, pset, name } => {
+                EditOp::RemoveProperty { id, pset, name }
+            }
+            EditOpJson::Delete { id } => EditOp::Delete { id },
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for EditOp {
+    /// Reads only a JSON object (since v0.4.3); a JSON array is refused with the expectation
+    /// "an edit operation object", then converts the mirror into `EditOp`.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct OpVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for OpVisitor {
+            type Value = EditOp;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an edit operation object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<EditOp, A::Error> {
+                let mirror = <EditOpJson as serde::Deserialize>::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(EditOp::from(mirror))
+            }
+        }
+
+        d.deserialize_map(OpVisitor)
+    }
 }
 
 /// Ids added, modified and removed by a transaction. Each list is sorted ascending and they are disjoint.

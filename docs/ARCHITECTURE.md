@@ -336,7 +336,7 @@ pub enum PropValue { Bool(bool), Int(i64), Real(f64), Text(String), Null }
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PropertySet { pub id: EntityId, pub name: String, pub properties: Vec<(String, PropValue)>, pub from_type: bool }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form
 pub struct Query {
     #[serde(default)] pub types: Vec<String>,
     #[serde(default)] pub name: Option<String>,
@@ -346,7 +346,7 @@ pub struct Query {
     #[serde(default)] pub limit: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form
 pub struct PropertyFilter {
     #[serde(default)] pub pset: Option<String>,
     pub name: String,
@@ -441,8 +441,11 @@ IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRS
   - `storey`: case-insensitive substring of the name of the element's `storey`;
   - `property`: some property set (with a case-insensitively equal name, if `pset` is given) has a property with a case-insensitively equal name and, if `value` is given, a matching value. Bool matches "true"/"false"; Int matches its decimal form; Real matches numerically when `value` parses as f64 (`|a - b| <= 1e-9 * max(1, |a|)`); Text matches case-insensitively; Null matches no value.
   - `limit`: keep at most this many results, applied last.
+- (v0.4.3) Strict JSON form. `Query` and `PropertyFilter` implement `Deserialize` by hand, with the same field names, defaults and Rust types as the derive gave, plus two rules: the value must be a JSON object, and a key that is not one of the fields is an error whose message names it (as serde's `unknown field` message does). Before v0.4.3 a misspelled key (`typez`, `type`) was ignored, which widened a search to every element, and a JSON array was read field by field in declaration order (serde's derive accepts both). `null` is still accepted for the optional fields. A suggested shape: a private `#[derive(Deserialize)] #[serde(deny_unknown_fields)]` mirror of the fields, read through `Deserializer::deserialize_map` and `serde::de::value::MapAccessDeserializer`, so that only a map reaches it.
 
 ### Acceptance checklist (plumb-ifc)
+
+v0.4.3: the JSON form of `Query` and `PropertyFilter` rejects a JSON array and an unknown key, the latter with a message naming it (`typez`, `type`, `limt`, `globalIds`, `Storey`, `psett`, `valeu`); it parses every field and `{}`, accepts `null` for the optional fields, and round-trips.
 
 Canonical names (table and fallback); product, spatial and opening tables; `type_matches` including every group; unit scale for metres, millimetres, centimetres, feet (conversion-based) and the default; plane-angle scale for radians, degrees (conversion-based) and the default (v0.3); elements and spatial lists; container and storey resolution including aggregated sub-elements, spaces and doors that fill openings; storey sorting; occurrence and type property sets, quantities, enumerated values; each search filter alone and combined, limit, ordering; `fills_pairs`; `counts_by_type` ordering; `by_global_id`; IFC2X3 and IFC4 input.
 
@@ -677,7 +680,7 @@ use plumb_step::{Entity, EntityId, StepFile};
 #[serde(untagged)]
 pub enum PropertyValue { Bool(bool), Int(i64), Real(f64), Text(String) }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditOp {
     SetName { id: EntityId, value: Option<String> },
@@ -722,7 +725,7 @@ impl Editor {
 }
 ```
 
-JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property","id":12,"pset":"Pset_WallCommon","name":"FireRating","value":"90"}`, `{"op":"set_name","id":12,"value":null}`. `PropertyValue` is untagged: JSON `true` -> Bool, `3` -> Int, `3.5` -> Real, `"x"` -> Text.
+JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property","id":12,"pset":"Pset_WallCommon","name":"FireRating","value":"90"}`, `{"op":"set_name","id":12,"value":null}`. `PropertyValue` is untagged: JSON `true` -> Bool, `3` -> Int, `3.5` -> Real, `"x"` -> Text. (v0.4.3) Strict JSON form: `EditOp` implements `Deserialize` by hand, reading the same tagged object as before, with three rules. The value must be a JSON object (serde's derive also read an array such as `["move",12,[1.0,0.0,0.0]]`, tag first, then the fields in order). A key that is not a field of its op is an error whose message names it. The `value` of `set_name`, `set_description`, `set_object_type` and `set_tag` is required: `null` clears the attribute, and an op without `value` is an error (`missing field \`value\``). Before v0.4.3 a missing `value` cleared the attribute, so a misspelled `valeu` erased it. The Rust type and `Serialize` are unchanged (`None` is written as `"value":null`). A suggested shape: a private mirror enum with `#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]` whose text-op `value` fields use `#[serde(deserialize_with = ...)]` (required yet nullable), read through `deserialize_map` and `MapAccessDeserializer`.
 
 ### Semantics
 
@@ -743,6 +746,8 @@ JSON forms: `{"op":"move","id":12,"delta":[1.0,0.0,0.0]}`, `{"op":"set_property"
 - `Delete { id }`: remove the entity. Then for every entity that referenced it: remove the reference from any list argument that contains it; if that entity's type starts with `IFCREL` and one of those lists became empty, or if it referenced `id` directly (not inside a list), delete that relationship too (applying the same rule recursively); in a non-relationship entity, a direct reference becomes `$`. Placement and representation entities used only by the deleted element are left in place. A reference wrapped in a typed parameter (for example `IFCLABEL(#12)`) counts as a reference: the typed value is removed from a list that contains it, and as a direct argument it becomes `$` (or deletes the relationship, by the rule above) (v0.3.3).
 
 ### Acceptance checklist (plumb-edit)
+
+v0.4.3: an op given as a JSON array is an error; the JSON form of each set_* text op without `value` is an error naming `value`; with `null` it is `None` and with text `Some`; an unknown key on any op is an error naming it (`valeu`, `junk`, `force`, `unit`, `value` on `remove_property`, `Id`, `preview`); every op round-trips, `None` written as `"value":null`; an unknown op and a missing required field are still errors.
 
 Each op; atomic rollback (a failing second op leaves the first unapplied); undo/redo exactness (entity equality) and redo cleared by a new apply; `Move` with a shared placement (copy-on-write), with child placements following, and with shared points never mutated; `SetProperty` creating a set, updating, adding a property, copy-on-write of a shared set, keeping an existing value type; `RemoveProperty`; `Delete` cleaning lists and relationships; `Changeset` contents; JSON forms of `EditOp` and `PropertyValue`; errors (`NotFound`, `NotRooted`, `BadGlobalId`, `NoPlacement`, `Invalid`); a no-op transaction (empty changeset) records nothing and keeps redo, for each op kind that can be a no-op, and `Move` by `[0.0, 0.0, 0.0]` (v0.4.2); a moved 2D location gets a 2-coordinate point, also when the old point (malformed) had 3 (v0.4.2 review). The v0.4.1 tests that pinned the old rules (an undo step for every `Ok`, `NotRooted` for a GlobalId of the wrong length) are updated to the v0.4.2 rules: `spec.rs`, `spec_b.rs`, `impl_undo.rs`, `impl_random.rs` and `impl_malformed.rs` in `crates/plumb-edit/tests`.
 
@@ -794,7 +799,7 @@ impl<H: ToolHandler> Server<H> {
 ### Protocol
 
 - Transport: newline-delimited JSON-RPC 2.0 messages. Responses are compact single-line JSON (`serde_json::to_string`).
-- `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response. Integer ids in the i64 or u64 range are echoed digit for digit; a larger or fractional number is echoed as serde_json reads it (its nearest f64) (v0.3.3).
+- `handle_message(line)`: parse the line. Invalid JSON -> error -32700 with `id: null`. A JSON value that is not an object, lacks `"jsonrpc": "2.0"`, or has a non-string `method` -> -32600 (with the request id if present, else null). A message without an `id` member is a notification: it never gets a response (return `None`), whatever its method. A request (has `id`: number or string, echoed exactly) gets exactly one response. Integer ids in the i64 or u64 range are echoed digit for digit; a larger or fractional number is echoed as serde_json reads it (its nearest f64) (v0.3.3). (v0.4.3) `-0` is an integer in that range, so it is echoed as `-0`. serde_json reads it as the float -0.0, which it writes as `-0.0`, so the server takes the id's text from the message itself (serde_json's `raw_value` feature) when the id is that float; `-0.0`, `-0e0` and other numbers written with a fraction or an exponent are still echoed as serde_json reads them. A number beyond the f64 range, such as `1e309`, anywhere in a line makes the line invalid JSON for serde_json (RFC 8259 section 6 lets a parser limit the range of numbers), so the reply is -32700 with `id: null` even when the line has an id.
 - Response shapes: `{"jsonrpc":"2.0","id":<id>,"result":<value>}` and `{"jsonrpc":"2.0","id":<id>,"error":{"code":<int>,"message":<string>}}`.
 - Methods:
   - `initialize`: result `{"protocolVersion": v, "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": server_name(), "version": server_version()}}`, plus `"instructions"` when `instructions()` is `Some`. `v` = the client's `params.protocolVersion` if it is in `SUPPORTED_PROTOCOL_VERSIONS`, else `LATEST_PROTOCOL_VERSION`.
@@ -807,6 +812,8 @@ impl<H: ToolHandler> Server<H> {
 - `serve`: read lines until EOF, skip blank lines, write each response followed by `\n`, and flush after each response.
 
 ### Acceptance checklist (plumb-mcp)
+
+v0.4.3: the id `-0` is echoed as `-0` in a result, a -32601, a -32600 and a -32602 response; integer ids at the i64 and u64 limits are echoed digit for digit; `-0.0`, `1.5`, `1e3`, `-0e0` and integers beyond the i64 and u64 ranges are echoed as serde_json reads them; the string id `"-0"` is unchanged; a line holding `1e309` (as an argument or as the id) is answered -32700 with `id: null`.
 
 `initialize` fields and version negotiation (supported and unsupported versions); notifications give no output (including unknown methods); `ping`; `tools/list`; `tools/call` success, tool error result, unknown tool (-32602), missing name (-32602), default arguments; invalid JSON (-32700, id null); invalid request (-32600); unknown method (-32601); string and number ids echoed; `serve` over several lines including blank lines; content JSON shapes.
 
@@ -1006,7 +1013,7 @@ pub struct ModelSummary {
     pub redo_depth: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form, as Query
 pub struct ClashSpec {
     #[serde(default)]
     pub a: Query,
@@ -1029,7 +1036,7 @@ pub struct ClashReport { pub set_a: usize, pub set_b: usize, pub total: usize, p
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SearchPage { pub count: usize, pub truncated: bool, pub elements: Vec<ElementRow> } // v0.4.2
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form, as Query
 pub struct RenderSpec {
     #[serde(default)]
     pub view: Option<String>,              // "top" | "front" | "right" | "iso" (case-insensitive); None = "iso"
@@ -1106,7 +1113,7 @@ pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreE
   - `focus`: when non-empty, `RenderOptions::focus` = the union of the focused elements' mesh AABBs, inflated by 0.5 m. `Invalid` if none of them has a mesh.
   - `dim_others` defaults to `!highlight.is_empty()`. Every other render option keeps its default.
 - `apply(ops)` = `Editor::apply`, errors as `CoreError::Edit`. `undo`/`redo` = the editor's. `undo_depth`/`redo_depth` = `undo_len`/`redo_len`.
-- `save(path)` never writes a Revit file: it calls `check_write_target(path)` first (v0.4.1; this refuses every case v0.4 refused and more) and returns its error unchanged, and then nothing is written. Then (v0.4.2) it writes the session's pristine bytes when it has them and it is unedited, and otherwise `file()` as `StepFile::write` writes it, as before, and it returns the number of bytes it wrote (also for a target that is not a regular file, such as `/dev/null`, whose length stays 0). It does not change `path()`.
+- `save(path)` never writes a Revit file: it calls `check_write_target(path)` first (v0.4.1; this refuses every case v0.4 refused and more) and returns its error unchanged, and then nothing is written. Then (v0.4.2) it writes the session's pristine bytes when it has them and it is unedited, and otherwise `file()` as `StepFile::write` writes it, as before, and it returns the number of bytes it wrote (also for a target that is not a regular file, such as `/dev/null`, whose length stays 0). It does not change `path()`. (v0.4.3, unix) Both branches open the target the same way: for writing, created and truncated, with `O_NONBLOCK` and `O_NOCTTY`. plumb-core forbids unsafe code, so `O_NONBLOCK` is not cleared with `fcntl`; instead every write goes through a writer that retries a write failing with `WouldBlock` (a FIFO whose reader is slower than plumb, or a full terminal) after sleeping 1 ms, so the bytes and the count are as before. A FIFO that no process has open for reading is therefore an error at once instead of a wait that never ends: the open fails with `ENXIO`, and when the target is a FIFO `save` returns `CoreError::Io` whose message is `'<path>' is a FIFO that no process is reading, so nothing was written` (any other open error is returned unchanged). A FIFO with a reader, a device and a regular file are written as before.
 - (v0.4.2) Pristine bytes. `open` and `from_bytes` keep the bytes they parsed, for the life of the session, edits included: for a Revit file the STEP text of the import (`RevitImport::step`, byte for byte what `SOURCE_DATE_EPOCH=0 rvt-ifc <file>` writes); for an IFC file the input bytes exactly as read. `from_file` keeps none. A session is *unedited* when its undo stack is empty (`undo_depth() == 0`): a new session, a session whose edits were all undone (whatever `redo_depth()` is), and a session whose transactions all changed nothing (plumb-edit records no transaction for them, v0.4.2). A redo makes it edited again. A session whose edits restore the original text by other edits is edited, and is re-serialized.
 - `check_write_target(path)` (v0.4.1; rules marked v0.4.2 are new) writes nothing and reads at most the first 8 bytes of one existing file. It is `Err(CoreError::Invalid(message))` when one of the rules below holds, taken in this order. The message (v0.4.2) is `plumb never writes Revit files: '<path>' <reason>, so nothing was written; write IFC instead`, where `<path>` is `path.display()` of the argument and `<reason>` is given with each rule; `<error>` is an `io::Error`'s `Display`.
   1. The last component of `path` is a *Revit name*. Reason: `is a Revit file name`. A name is a Revit name when one of its candidates has the extension `rvt`, `rfa`, `rte` or `rft`, or is exactly `.rvt`, `.rfa`, `.rte` or `.rft` (ASCII case-insensitive; `Path::extension` gives none for these names). The candidates (v0.4.2) are the name itself and, when it contains `:`, the part before the first `:` (an NTFS stream name), each with its trailing `.` and ` ` characters removed (Windows drops them). The rule is the same on every platform: `out.rvt.`, `out.rvt `, `out.RVT. .`, `out.rvt:x`, `out.rvt::$DATA` and `.rvt.` are Revit names; `out.rvt.ifc`, `a:b.ifc` and `out.ifc.` are not.
@@ -1116,7 +1123,7 @@ pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreE
 
 ### MCP tools
 
-`server_name()` is `"plumb"`, `server_version()` is `"0.1.0"`, and `instructions()` says in a few sentences that the server holds one open building model, read from a Revit file or an IFC file, and how the four tools relate; that an element can be referenced by `#id`, GlobalId or, for Revit models, `eid:<ElementId>`; and that edits stay in memory until saved, and are saved as IFC, never as a Revit file (v0.4). Tool and property descriptions say "model", not "IFC model", except where IFC is meant. Every tool returns its JSON as one `Text` item (compact `serde_json::to_string`). Invalid arguments, unresolved references and edit errors return `ToolResult::error(message)`; they never panic.
+`server_name()` is `"plumb"`, `server_version()` is `"0.1.0"`, and `instructions()` says in a few sentences that the server holds one open building model, read from a Revit file or an IFC file, and how the four tools relate; that an element can be referenced by `#id`, GlobalId or, for Revit models, `eid:<ElementId>`; and that edits stay in memory until saved, and are saved as IFC, never as a Revit file (v0.4). Tool and property descriptions say "model", not "IFC model", except where IFC is meant. Every tool returns its JSON as one `Text` item (compact `serde_json::to_string`). Invalid arguments, unresolved references and edit errors return `ToolResult::error(message)`; they never panic. (v0.4.3) A key a tool does not take is an invalid argument, at any depth: `query` takes `element`, `filter` and `properties`; `edit` takes `ops`, `undo`, `redo`, `save` and `preview`; `clash` and `render` take the fields of `ClashSpec` and `RenderSpec`; a filter (`filter`, `a`, `b`) takes the fields of `Query`, `property` those of `PropertyFilter`, and each op those of its variant. A filter, a clash set, a `property` and an op must each be a JSON object; an array is an invalid argument. The error message names the key, and nothing is applied, undone, redone or saved. Before v0.4.3 such keys were ignored, and arrays were read field by field, although the input schemas say `additionalProperties: false`: a misspelled `b` turned a clash test into a self-test of `a`, and a misspelled filter key matched every element.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -1130,6 +1137,8 @@ pub fn check_write_target(path: impl AsRef<std::path::Path>) -> Result<(), CoreE
 Input schemas (`inputSchema`) are JSON Schema objects (`"type": "object"`) describing the arguments above, with a `description` on every property.
 
 ### Acceptance checklist (plumb-core)
+
+v0.4.3: a filter, a `property` filter, clash sets and an op given as arrays are error results that change nothing; `ClashSpec` and `RenderSpec` reject arrays; each tool names an unknown key in its error result (`query`: a top-level key, a filter key, a `property` key; `clash`: `bb`, a key of `a` or `b`, `tolerence`; `render`: `widht`, `zoom`; `edit`: `previw` beside `undo`, a key beside `redo` and beside `save`) and changes nothing (no undo or redo, no file saved, no transaction recorded); an op with `valeu`, an op without `value` and an op with an unknown key in a longer list change nothing; an explicit `null` still clears; `ClashSpec` and `RenderSpec` reject unknown keys and parse every field. (unix) `save` to a FIFO with no reader returns an error within 10 s, unedited and edited, and leaves the FIFO in place; `save` to a FIFO with a reader writes every byte; the MCP `edit` save to a FIFO with no reader is an error result and the tools keep working.
 
 v0.4.2: `search_page` count, truncation and order; the clash report's `total` (every clash before the limit) and `truncated`; `save` returns the number of bytes written, for a file and (unix) for `/dev/null`, unedited and edited, and the MCP `edit` save reply carries that number.
 
@@ -1164,13 +1173,15 @@ plumb bench <FILE> [--runs N] [--json]
 - `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: the `SearchPage` of `Session::search_page`, with `Query::limit` set from `--limit` (none: every match is listed), as `{"count": n, "truncated": bool, "elements": [ElementRow, ...]}` (v0.4.2). `count` is every match, not the number listed; `truncated` is as in `search_page`; the keys and their meaning are the same as the MCP `query` filter reply. Text output (v0.4.2): the first line is `<count> element(s)` when `truncated` is false, and `<count> element(s) (showing <listed>)` when it is true, where `<listed>` is the number of elements printed, as the clash line `clashes: <total> (showing <listed>)` does; then one line per listed element, as before.
 - `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none), including `truncated` (v0.4.2). The text line `clashes: <total> (showing <listed>)` is unchanged. `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
 - `render`: calls `plumb_core::check_write_target(-o)` first (v0.4.1: on `Err`, exit 1 with `error: <message>` and nothing written), then writes the PNG of `Session::render`; prints the output path.
-- `edit`: reads a JSON array of `EditOp`, applies it as one transaction, writes `-o` with `Session::save` (v0.4.2: when the ops list is empty or changes nothing, no transaction is recorded, so the input is written as its pristine bytes). `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
+- `edit`: reads a JSON array of `EditOp`, applies it as one transaction, writes `-o` with `Session::save` (v0.4.2: when the ops list is empty or changes nothing, no transaction is recorded, so the input is written as its pristine bytes). (v0.4.3) The array is read through the strict JSON form of `EditOp`: an op given as an array, a key an op does not take, or a set_* op without `value`, is an error (exit 1, one `error:` line, which names the key when there is one, nothing written). `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.
 - `gen`: calls `plumb_core::check_write_target(-o)` first (v0.4.1, like `render`), then writes `plumb_gen::generate` output (defaults from `GenOptions::default()`; `--metres` sets `millimetres: false`; `--no-clash-ducts` sets `clash_ducts: false`). `--json`: the `GenSummary` as an object with its field names.
 - `mcp`: `plumb_mcp::Server::new(PlumbTools::new(session)).serve(stdin.lock(), stdout)`.
 - `bench`: times each stage `--runs` times (default 5) in-process and reports medians in milliseconds: `parse` (`StepFile::parse` from bytes already in memory), `index` (`IfcIndex::build`), `geometry` (`product_meshes` over all elements), `clash` (single-set test over all elements with meshes, tolerance 0.0, `fills_pairs` ignored), `render` (Iso, 800x600, all elements), `write` (`to_step_string`). `--json`: `{"file": path, "bytes": n, "runs": r, "entities": e, "elements": m, "meshes": k, "clashes": c, "parse_ms": ..., "index_ms": ..., "geometry_ms": ..., "clash_ms": ..., "render_ms": ..., "write_ms": ..., "parse_mb_per_s": ...}`. `file` is the path exactly as given on the command line; `bytes` the file size; `entities` the parsed file's `len()`; `elements` the index's `elements().len()`; `meshes` the number of elements whose `product_meshes` result is `Ok(Some(_))`; `clashes` the number of clashes the clash stage finds; `parse_mb_per_s` = `bytes / 1e6 / (parse_ms / 1000)`. Geometry uses `GeomOptions` with the index's length and angle scales, as `Session::mesh` does; render items are coloured with `color_for_type`, none highlighted. The CLI may depend on plumb-step, plumb-geom, plumb-clash and plumb-render directly for `bench`. Without `--json`, `bench` prints one line per stage with its median.
 - `bench` on a Revit file (v0.4): an `import` stage runs first, `plumb_rvt::import_bytes` on the file's bytes already in memory, timed `--runs` times like the other stages; `parse` then parses the last import's STEP text, and the session the later stages use is built from that text (`StepFile::parse` and `Session::from_file`), so the file is imported exactly `runs` times. An IFC file has no import stage. `--json` gains `"source_format"` (`"revit"` or `"ifc"`), `"import_ms"` (the median, or `null` for IFC) and `"step_bytes"` (the length of the STEP text parsed; `bytes` for IFC); `bytes` stays the input file's size, and `parse_mb_per_s` becomes `step_bytes / 1e6 / (parse_ms / 1000)`. Without `--json`, an `import` line comes before `parse` for a Revit file.
 
 ### Acceptance checklist (plumb-cli)
+
+v0.4.3: `edit --ops` with an op given as an array, an op key such as `valeu`, `junk` or `force` (also after a valid op), or a `set_tag` without `value`, exits 1 with one `error:` line naming the key and writes nothing; `null` still clears and known keys still apply.
 
 v0.4.2: `convert --json` to `/dev/null` (unix) reports the bytes written; the `search` count, `truncated` and text line; the `clash` `truncated` flag; CLI `search` and MCP `query` agree; MCP `clash` agrees with the CLI. The v0.4.1 test `search_limit_zero_returns_nothing` (`crates/plumb-cli/tests/impl_search.rs`) pinned the old meaning of `count` under a limit and is updated to the v0.4.2 rule: every match counted, `truncated` true, no elements listed.
 

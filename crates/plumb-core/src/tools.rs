@@ -251,6 +251,18 @@ impl ToolHandler for PlumbTools {
         if !arguments.is_object() {
             return ToolResult::error("tool arguments must be a JSON object");
         }
+        // (v0.4.3) The top-level keys of `query` and `edit` are checked before anything else.
+        if let Some(allowed) = takes_keys(name) {
+            let unknown = arguments
+                .as_object()
+                .and_then(|object| object.keys().find(|key| !allowed.contains(&key.as_str())));
+            if let Some(key) = unknown {
+                return ToolResult::error(format!(
+                    "unknown argument '{key}' for {name}; it takes {}.",
+                    phrase_list(allowed)
+                ));
+            }
+        }
         match name {
             "query" => self.tool_query(&arguments),
             "clash" => self.tool_clash(&arguments),
@@ -258,6 +270,24 @@ impl ToolHandler for PlumbTools {
             "edit" => self.tool_edit(&arguments),
             other => ToolResult::error(format!("unknown tool '{other}'")),
         }
+    }
+}
+
+/// (v0.4.3) The top-level keys that `query` and `edit` take; `None` for any other tool.
+fn takes_keys(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "query" => Some(&["element", "filter", "properties"]),
+        "edit" => Some(&["ops", "undo", "redo", "save", "preview"]),
+        _ => None,
+    }
+}
+
+/// (v0.4.3) Joins words as an English list: `a`, `a and b`, `a, b and c`.
+fn phrase_list(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
     }
 }
 

@@ -510,6 +510,7 @@ dependencies = [
  "plumb-step",
  "rustc-hash",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

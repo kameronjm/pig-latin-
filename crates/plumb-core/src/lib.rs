@@ -250,7 +250,10 @@ pub struct ModelSummary {
 }
 
 /// Clash query: the input of `Session::clash` and the `clash` MCP tool.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// `Deserialize` is implemented by hand (strict JSON form, v0.4.3): the input must be a JSON
+/// object, and a key that is not a field is an error naming it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ClashSpec {
     /// Query for set A.
     #[serde(default)]
@@ -311,7 +314,10 @@ pub struct SearchPage {
 }
 
 /// Render request: the input of `Session::render` and the `render` MCP tool.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// `Deserialize` is implemented by hand (strict JSON form, v0.4.3): the input must be a JSON
+/// object, and a key that is not a field is an error naming it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct RenderSpec {
     /// View name: "top", "front", "right" or "iso" (case-insensitive); `None` means "iso".
     #[serde(default)]
@@ -331,4 +337,121 @@ pub struct RenderSpec {
     /// Whether other elements are dimmed; `None` means dim when `highlight` is non-empty.
     #[serde(default)]
     pub dim_others: Option<bool>,
+}
+
+/// Private mirror of [`ClashSpec`] that does the field-level work for its `Deserialize` impl.
+/// Unknown keys are rejected; the fields and defaults are those of `ClashSpec`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClashSpecMirror {
+    #[serde(default)]
+    a: Query,
+    #[serde(default)]
+    b: Option<Query>,
+    #[serde(default)]
+    tolerance: f64,
+    #[serde(default)]
+    clearance: Option<f64>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Private mirror of [`RenderSpec`] that does the field-level work for its `Deserialize` impl.
+/// Unknown keys are rejected; the fields and defaults are those of `RenderSpec`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenderSpecMirror {
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
+    highlight: Vec<String>,
+    #[serde(default)]
+    focus: Vec<String>,
+    #[serde(default)]
+    dim_others: Option<bool>,
+}
+
+/// Visitor that accepts only a JSON object (a map) and hands it to the mirror type `M`.
+/// A JSON array, string, number or boolean is an invalid-type error, as `expecting` says.
+struct MapOnly<M> {
+    expecting: &'static str,
+    marker: std::marker::PhantomData<M>,
+}
+
+impl<'de, M: serde::Deserialize<'de>> serde::de::Visitor<'de> for MapOnly<M> {
+    type Value = M;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.expecting)
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<M, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        M::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    }
+}
+
+/// Reads an `M` through `deserialize_map`, so that only a JSON object reaches its derived impl.
+fn deserialize_object<'de, D, M>(deserializer: D, expecting: &'static str) -> Result<M, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    M: serde::Deserialize<'de>,
+{
+    deserializer.deserialize_map(MapOnly {
+        expecting,
+        marker: std::marker::PhantomData,
+    })
+}
+
+impl From<ClashSpecMirror> for ClashSpec {
+    fn from(mirror: ClashSpecMirror) -> Self {
+        Self {
+            a: mirror.a,
+            b: mirror.b,
+            tolerance: mirror.tolerance,
+            clearance: mirror.clearance,
+            limit: mirror.limit,
+        }
+    }
+}
+
+impl From<RenderSpecMirror> for RenderSpec {
+    fn from(mirror: RenderSpecMirror) -> Self {
+        Self {
+            view: mirror.view,
+            width: mirror.width,
+            height: mirror.height,
+            highlight: mirror.highlight,
+            focus: mirror.focus,
+            dim_others: mirror.dim_others,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ClashSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mirror: ClashSpecMirror =
+            deserialize_object(deserializer, "clash arguments as a JSON object")?;
+        Ok(mirror.into())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RenderSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mirror: RenderSpecMirror =
+            deserialize_object(deserializer, "render arguments as a JSON object")?;
+        Ok(mirror.into())
+    }
 }

@@ -291,30 +291,138 @@ pub struct PropertySet {
 }
 
 /// Search filter. Absent or empty fields match everything.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// `Deserialize` is implemented by hand (strict JSON form, v0.4.3): the input must be a JSON
+/// object, and a key that is not a field is an error naming it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Query {
-    #[serde(default)]
     pub types: Vec<String>,
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub global_ids: Vec<String>,
-    #[serde(default)]
     pub storey: Option<String>,
-    #[serde(default)]
     pub property: Option<PropertyFilter>,
-    #[serde(default)]
     pub limit: Option<usize>,
 }
 
 /// Property match: name required, pset and value optional.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// `Deserialize` is implemented by hand (strict JSON form, v0.4.3): the input must be a JSON
+/// object, and a key that is not a field is an error naming it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PropertyFilter {
-    #[serde(default)]
     pub pset: Option<String>,
     pub name: String,
-    #[serde(default)]
     pub value: Option<String>,
+}
+
+/// Private mirror of [`Query`] that does the field-level work for its `Deserialize` impl.
+/// Unknown keys are rejected; the fields and defaults are those of `Query`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryMirror {
+    #[serde(default)]
+    types: Vec<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    global_ids: Vec<String>,
+    #[serde(default)]
+    storey: Option<String>,
+    #[serde(default)]
+    property: Option<PropertyFilter>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Private mirror of [`PropertyFilter`] that does the field-level work for its `Deserialize`
+/// impl. Unknown keys are rejected; the fields and defaults are those of `PropertyFilter`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PropertyFilterMirror {
+    #[serde(default)]
+    pset: Option<String>,
+    name: String,
+    #[serde(default)]
+    value: Option<String>,
+}
+
+/// Visitor that accepts only a JSON object (a map) and hands it to the mirror type `M`.
+/// A JSON array, string, number or boolean is an invalid-type error, as `expecting` says.
+struct MapOnly<M> {
+    expecting: &'static str,
+    marker: std::marker::PhantomData<M>,
+}
+
+impl<'de, M: serde::Deserialize<'de>> serde::de::Visitor<'de> for MapOnly<M> {
+    type Value = M;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.expecting)
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<M, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        M::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    }
+}
+
+/// Reads an `M` through `deserialize_map`, so that only a JSON object reaches its derived impl.
+fn deserialize_object<'de, D, M>(deserializer: D, expecting: &'static str) -> Result<M, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    M: serde::Deserialize<'de>,
+{
+    deserializer.deserialize_map(MapOnly {
+        expecting,
+        marker: std::marker::PhantomData,
+    })
+}
+
+impl From<PropertyFilterMirror> for PropertyFilter {
+    fn from(mirror: PropertyFilterMirror) -> Self {
+        Self {
+            pset: mirror.pset,
+            name: mirror.name,
+            value: mirror.value,
+        }
+    }
+}
+
+impl From<QueryMirror> for Query {
+    fn from(mirror: QueryMirror) -> Self {
+        Self {
+            types: mirror.types,
+            name: mirror.name,
+            global_ids: mirror.global_ids,
+            storey: mirror.storey,
+            property: mirror.property,
+            limit: mirror.limit,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Query {
+    /// Reads a JSON object with the fields of `Query`; a JSON array or an unknown key is an error.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserialize_object::<D, QueryMirror>(deserializer, "a Query object").map(Query::from)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PropertyFilter {
+    /// Reads a JSON object with the fields of `PropertyFilter`; a JSON array or an unknown key
+    /// is an error.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserialize_object::<D, PropertyFilterMirror>(deserializer, "a PropertyFilter object")
+            .map(PropertyFilter::from)
+    }
 }
 
 /// Relationship lookup tables, built once per file.

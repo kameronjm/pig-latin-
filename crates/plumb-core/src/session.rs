@@ -360,14 +360,18 @@ impl Session {
         crate::check_write_target(path)?;
         match &self.pristine {
             Some(bytes) if self.undo_depth() == 0 => {
-                std::fs::write(path, bytes)?;
+                let mut out = RetryWriter {
+                    inner: open_save_target(path)?,
+                };
+                std::io::Write::write_all(&mut out, bytes)?;
+                std::io::Write::flush(&mut out)?;
                 Ok(bytes.len() as u64)
             }
             _ => {
                 // As `StepFile::write` does, counting the bytes on their way to the file.
-                let file = std::fs::File::create(path)?;
+                let file = open_save_target(path)?;
                 let mut out = Counted {
-                    inner: std::io::BufWriter::new(file),
+                    inner: std::io::BufWriter::new(RetryWriter { inner: file }),
                     count: 0,
                 };
                 self.editor.file().write_to(&mut out)?;
@@ -562,6 +566,82 @@ fn check_side(name: &str, value: u32) -> Result<(), CoreError> {
         Err(CoreError::Invalid(format!(
             "{name} {value} is outside 1..={MAX_IMAGE_SIDE}"
         )))
+    }
+}
+
+/// Opens the target of `Session::save` for writing, creating and truncating it. On unix the file
+/// is opened with `O_NONBLOCK | O_NOCTTY`, so a FIFO with no reader fails at once with `ENXIO`
+/// instead of waiting; that error is reported as a `CoreError::Io` naming the FIFO. Any other
+/// open error is returned unchanged.
+fn open_save_target(path: &Path) -> Result<std::fs::File, CoreError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(file),
+        Err(err) if is_fifo_without_reader(&err, path) => {
+            Err(CoreError::Io(std::io::Error::other(format!(
+                "'{}' is a FIFO that no process is reading, so nothing was written",
+                path.display()
+            ))))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// True if opening `path` failed with `ENXIO` and `path` is a FIFO (unix only).
+#[cfg(unix)]
+fn is_fifo_without_reader(err: &std::io::Error, path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    err.raw_os_error() == Some(libc::ENXIO)
+        && std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo())
+}
+
+/// Never true off unix: no open is made without `O_NONBLOCK`, so there is no `ENXIO` case.
+#[cfg(not(unix))]
+fn is_fifo_without_reader(_err: &std::io::Error, _path: &Path) -> bool {
+    false
+}
+
+/// How long `RetryWriter` sleeps before it retries a write or flush that would block.
+const RETRY_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// A writer over a save target that retries a write or flush failing with `WouldBlock` (the
+/// target may be open `O_NONBLOCK`), sleeping 1 ms between tries, and retries `Interrupted`.
+/// Any other error is returned.
+struct RetryWriter<W> {
+    inner: W,
+}
+
+impl<W: std::io::Write> std::io::Write for RetryWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.inner.write(buf) {
+                Ok(n) => return Ok(n),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(RETRY_SLEEP)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        loop {
+            match self.inner.flush() {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(RETRY_SLEEP)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
+        }
     }
 }
 

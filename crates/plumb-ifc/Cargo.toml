@@ -7,3 +7,6 @@ edition.workspace = true
 plumb-step = { path = "../plumb-step" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

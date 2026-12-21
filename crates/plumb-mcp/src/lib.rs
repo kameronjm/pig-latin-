@@ -137,7 +137,7 @@ impl<H: ToolHandler> Server<H> {
             Ok(value) => value,
             Err(_) => {
                 return Some(error_response(
-                    Value::Null,
+                    NULL_ID,
                     PARSE_ERROR,
                     "Parse error: invalid JSON",
                 ))
@@ -145,7 +145,7 @@ impl<H: ToolHandler> Server<H> {
         };
         let Some(object) = message.as_object() else {
             return Some(error_response(
-                Value::Null,
+                NULL_ID,
                 INVALID_REQUEST,
                 "Invalid Request: message must be a JSON object",
             ));
@@ -154,10 +154,6 @@ impl<H: ToolHandler> Server<H> {
         // The id is echoed only when it is a string or a number; otherwise null.
         let id = object.get("id");
         let id_is_valid = id.is_none_or(|v| v.is_string() || v.is_number());
-        let echo_id = match id {
-            Some(v) if v.is_string() || v.is_number() => v.clone(),
-            _ => Value::Null,
-        };
         let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
         let method = object.get("method").and_then(Value::as_str);
 
@@ -165,7 +161,7 @@ impl<H: ToolHandler> Server<H> {
             (true, Some(method), true) => method,
             _ => {
                 return Some(error_response(
-                    echo_id,
+                    &echo_text(line, id),
                     INVALID_REQUEST,
                     "Invalid Request: expected jsonrpc \"2.0\", a string method and a string or number id",
                 ))
@@ -175,10 +171,11 @@ impl<H: ToolHandler> Server<H> {
         // A message without an id is a notification: it never gets a response.
         // Notifications are not dispatched at all, so they cannot run tools.
         let id = id?;
+        let id_text = encoded_id(line, id);
 
         Some(match self.dispatch(method, object.get("params")) {
-            Ok(result) => success_response(id.clone(), result),
-            Err(err) => error_response(id.clone(), err.code, &err.message),
+            Ok(result) => success_response(&id_text, result),
+            Err(err) => error_response(&id_text, err.code, &err.message),
         })
     }
 
@@ -205,7 +202,7 @@ impl<H: ToolHandler> Server<H> {
                     self.handle_message(line)
                 }
                 Err(_) => Some(error_response(
-                    Value::Null,
+                    NULL_ID,
                     PARSE_ERROR,
                     "Parse error: invalid UTF-8",
                 )),
@@ -311,21 +308,62 @@ fn encode(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| INTERNAL_ERROR_LINE.to_string())
 }
 
+/// The JSON text written for an id that is not echoed (absent, or neither a string nor a number).
+const NULL_ID: &str = "null";
+
+/// The `id` member of a message, kept as its raw JSON text.
+#[derive(serde::Deserialize)]
+struct RawId<'a> {
+    #[serde(borrow)]
+    id: &'a serde_json::value::RawValue,
+}
+
+/// The JSON text to echo for a request's id, read from the message `line` it came from.
+///
+/// serde_json reads the integer `-0` as the float -0.0, which it would write back as `-0.0`.
+/// For that float, the id's text is taken from the line itself, and `-0` is echoed as written.
+/// Every other id, including `-0.0` and `-0e0`, is encoded from its parsed value. If the line
+/// cannot be parsed again, the parsed value is used.
+fn encoded_id(line: &str, id: &Value) -> String {
+    if id
+        .as_f64()
+        .is_some_and(|f| f == 0.0 && f.is_sign_negative())
+    {
+        if let Ok(raw) = serde_json::from_str::<RawId>(line) {
+            if raw.id.get().trim() == "-0" {
+                return "-0".to_string();
+            }
+        }
+    }
+    encode(id)
+}
+
+/// The JSON text to echo for the `id` member of a message `line`: [`encoded_id`] for a string or
+/// a number, and `null` when the member is absent or of any other type.
+fn echo_text(line: &str, id: Option<&Value>) -> String {
+    match id {
+        Some(v) if v.is_string() || v.is_number() => encoded_id(line, v),
+        _ => NULL_ID.to_string(),
+    }
+}
+
 // The envelopes are written member by member so the key order matches the contract
 // (`jsonrpc`, `id`, `result` or `error`) regardless of the JSON map type in use.
 
-fn success_response(id: Value, result: Value) -> String {
+/// A `result` response. `id` is the JSON text of the id to echo (see [`encoded_id`]).
+fn success_response(id: &str, result: Value) -> String {
     format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
-        encode(&id),
+        id,
         encode(&result)
     )
 }
 
-fn error_response(id: Value, code: i64, message: &str) -> String {
+/// An `error` response. `id` is the JSON text of the id to echo (see [`encoded_id`]).
+fn error_response(id: &str, code: i64, message: &str) -> String {
     format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":{},\"message\":{}}}}}",
-        encode(&id),
+        id,
         code,
         encode(&Value::String(message.to_string()))
     )
