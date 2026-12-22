@@ -1,12 +1,21 @@
 //! Acceptance tests for what a file does not say (v0.5.0, docs/ARCHITECTURE.md, plumb-core
-//! "Session semantics"): a stair and its flights, a skylight and its roof, and the boxes of trees,
-//! which are neither certain clashes nor the thing to frame.
+//! "Session semantics"): a stair and its flights, a door and the wall around it, and the boxes of
+//! trees, which are neither certain clashes nor the thing to frame.
 
-use plumb_core::{ClashSpec, RenderSpec, Session};
+use plumb_core::{ClashSpec, EditOp, RenderSpec, Session};
 
 /// Elements as (id, type, lowest corner, size) in metres, each a box of its own, and extra lines.
 fn model(boxes: &[(u64, &str, [f64; 3], [f64; 3])], extra: &str) -> Session {
-    let mut s = String::from("ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n");
+    model_by("", boxes, extra)
+}
+
+/// The same in a file that names the program `by` as the one that wrote it.
+fn model_by(by: &str, boxes: &[(u64, &str, [f64; 3], [f64; 3])], extra: &str) -> Session {
+    let mut s = format!(
+        "ISO-10303-21;\nHEADER;\n\
+         FILE_NAME('m.ifc','1970-01-01T00:00:00',(''),(''),'{by}','{by} STEP writer','');\n\
+         FILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n"
+    );
     for &(id, ty, at, size) in boxes {
         s += &format!(
             "#{a}=IFCCARTESIANPOINT(({:?},{:?},{:?}));\n#{b}=IFCAXIS2PLACEMENT3D(#{a},$,$);\n\
@@ -96,7 +105,7 @@ fn a_stair_is_not_checked_against_the_flight_and_the_landing_inside_of_it() {
 }
 
 #[test]
-fn a_window_without_a_host_is_not_checked_against_what_is_built_around_it() {
+fn a_door_that_rvt_rs_knows_no_host_of_is_not_checked_against_what_is_built_around_it() {
     let roof = (100, "IFCROOF", [0.0, 0.0, 3.0], [10.0, 10.0, 0.4]);
     let skylight = (200, "IFCWINDOW", [4.0, 4.0, 2.9], [1.0, 1.0, 0.6]);
     let wall = (
@@ -109,22 +118,46 @@ fn a_window_without_a_host_is_not_checked_against_what_is_built_around_it() {
     // A cross wall that only reaches the edge of the door, and a column in the door.
     let cross = (500, "IFCWALL", [2.9, 0.3, 0.0], [0.3, 5.0, 3.0]);
     let column = (600, "IFCCOLUMN", [2.4, 0.0, 0.0], [0.2, 0.2, 3.0]);
-    let mut session = model(&[roof, skylight, wall, door, cross, column], "");
-    let found = pairs(&mut session);
-    assert!(!found.contains(&(100, 200)), "a skylight in its roof");
-    assert!(!found.contains(&(300, 400)), "a door in its wall");
-    assert!(found.contains(&(400, 500)), "a door and a cross wall");
-    assert!(found.contains(&(400, 600)), "a door and a column");
+    let all = [roof, skylight, wall, door, cross, column];
+    let own = [(100, 200), (300, 400)];
+    let found = pairs(&mut model_by("rvt-rs 0.29.0", &all, ""));
+    assert!(own.iter().all(|pair| !found.contains(pair)), "{found:?}");
+    // Another program names the opening of a door, so one that has none is in a solid wall.
+    let others = pairs(&mut model_by("Another program 1.0", &all, ""));
+    assert!(own.iter().all(|pair| others.contains(pair)), "{others:?}");
+    for pair in [(400, 500), (400, 600)] {
+        assert!(found.contains(&pair) && others.contains(&pair), "{pair:?}");
+    }
 
-    // When the file names the wall of the door, any other wall around it is a clash.
-    let twin = (700, "IFCWALL", [0.0, 0.1, 0.0], [10.0, 0.3, 3.0]);
-    let mut session = model(
-        &[wall, door, twin],
-        "#800=IFCOPENINGELEMENT('0000000000000000000800',$,'O',$,$,$,$,$,$);\n\
+    // A skylight beside the roof, and one whose roof the file names, against another roof.
+    let beside = (200, "IFCWINDOW", [9.8, 4.0, 2.9], [1.0, 1.0, 0.6]);
+    let mut session = model_by("rvt-rs 0.29.0", &[roof, beside], "");
+    assert_eq!(pairs(&mut session), [(100, 200)], "its centre is outside");
+    let twin = (700, "IFCROOF", [0.0, 0.0, 3.2], [10.0, 10.0, 0.4]);
+    let named = "#800=IFCOPENINGELEMENT('0000000000000000000800',$,'O',$,$,$,$,$,$);\n\
+         #801=IFCRELVOIDSELEMENT('0000000000000000000801',$,$,$,#100,#800);\n\
+         #802=IFCRELFILLSELEMENT('0000000000000000000802',$,$,$,#800,#200);\n";
+    let mut session = model_by("rvt-rs 0.29.0", &[roof, skylight, twin], named);
+    assert_eq!(pairs(&mut session), [(100, 700), (200, 700)]);
+}
+
+#[test]
+fn a_door_whose_opening_is_deleted_clashes_with_its_wall() {
+    let wall = (300, "IFCWALL", [0.0, 0.0, 0.0], [10.0, 0.3, 3.0]);
+    let door = (400, "IFCDOOR", [2.0, -0.1, 0.0], [1.0, 0.5, 2.0]);
+    let named = "#800=IFCOPENINGELEMENT('0000000000000000000800',$,'O',$,$,$,$,$,$);\n\
          #801=IFCRELVOIDSELEMENT('0000000000000000000801',$,$,$,#300,#800);\n\
-         #802=IFCRELFILLSELEMENT('0000000000000000000802',$,$,$,#800,#400);\n",
-    );
-    assert_eq!(pairs(&mut session), [(300, 700), (400, 700)]);
+         #802=IFCRELFILLSELEMENT('0000000000000000000802',$,$,$,#800,#400);\n";
+    for by in ["rvt-rs 0.29.0", "Another program 1.0"] {
+        let mut session = model_by(by, &[wall, door], named);
+        assert!(pairs(&mut session).is_empty(), "{by}");
+        session
+            .apply(&[EditOp::Delete { id: 800 }])
+            .expect("the opening is deleted");
+        assert_eq!(pairs(&mut session), [(300, 400)], "{by}");
+        session.undo().expect("there is an edit to undo");
+        assert!(pairs(&mut session).is_empty(), "{by}, after the undo");
+    }
 }
 
 #[test]

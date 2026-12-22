@@ -227,7 +227,7 @@ clashes: 6 (showing 0)
 
 A move is in metres, along the axes of the model. The duct went up by half a metre, clear of its three beams. What belongs to an element goes along: the openings of a wall with the doors in them, the parts of an assembly, everything on a storey. A door takes its opening along. Nothing else moves.
 
-`delete` takes along what only the deleted element used: its shape, its openings, its property sets. The doors of a deleted wall stay, and so does the opening of a deleted door. plumb names what stays.
+`delete` takes along what only the deleted element used: its shape, its openings, its property sets. The doors of a deleted wall stay, and so does the opening of a deleted door, and everything on a deleted storey. plumb names what stays.
 
 A misspelled operation, key or id stops the edit before anything is written:
 

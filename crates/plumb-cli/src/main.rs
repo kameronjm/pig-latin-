@@ -63,7 +63,8 @@ the element goes along: its openings with their doors and windows, its parts, po
 with a storey what is on it. A door or window takes its opening along. Nothing else moves.
 
 A delete takes the openings of the element along. The doors and windows in them stay, and so do its
-parts, and the opening of a door or window that is deleted; the output names what stays."#;
+parts, what is on a storey that is deleted, and the opening of a door or window that is deleted; the
+output names what stays."#;
 
 /// The end of `plumb search --help` (v0.5.0).
 const SEARCH_HELP: &str = r#"Examples:
@@ -158,7 +159,7 @@ enum Command {
         )]
         description: Option<String>,
         /// List at most N elements (default: all); the count is still of all of them.
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
         limit: Option<usize>,
         /// Print everything about each element, as show does.
         #[arg(long)]
@@ -199,7 +200,7 @@ enum Command {
         #[arg(long, value_name = "M", value_parser = metres, allow_negative_numbers = true)]
         clearance: Option<f64>,
         /// List at most N clashes (default: all); the total is still of all of them.
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
         limit: Option<usize>,
         /// Exit with status 2 when clashes are found, and with status 3 when none is found and
         /// nothing was checked: set A is empty, or --b is given and set B is empty. The report is
@@ -221,10 +222,10 @@ enum Command {
         #[arg(long, value_name = "VIEW")]
         view: Option<String>,
         /// Image width in pixels, 1..=4096 (default 800).
-        #[arg(long, value_name = "W")]
+        #[arg(long, value_name = "W", allow_negative_numbers = true)]
         width: Option<u32>,
         /// Image height in pixels, 1..=4096 (default 600).
-        #[arg(long, value_name = "H")]
+        #[arg(long, value_name = "H", allow_negative_numbers = true)]
         height: Option<u32>,
         /// Element to draw in red, paler where others hide it (#id, id, GlobalId or eid:ElementId);
         /// repeatable.
@@ -270,22 +271,22 @@ enum Command {
         #[arg(short = 'o', long, value_name = "OUT_IFC")]
         output: PathBuf,
         /// Number of storeys.
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
         storeys: Option<u32>,
         /// Bays along X.
-        #[arg(long = "bays-x", value_name = "N")]
+        #[arg(long = "bays-x", value_name = "N", allow_negative_numbers = true)]
         bays_x: Option<u32>,
         /// Bays along Y.
-        #[arg(long = "bays-y", value_name = "N")]
+        #[arg(long = "bays-y", value_name = "N", allow_negative_numbers = true)]
         bays_y: Option<u32>,
         /// Grid spacing in metres.
-        #[arg(long = "bay-size", value_name = "M", value_parser = metres)]
+        #[arg(long = "bay-size", value_name = "M", value_parser = metres, allow_negative_numbers = true)]
         bay_size: Option<f64>,
         /// Storey height in metres.
-        #[arg(long = "storey-height", value_name = "M", value_parser = metres)]
+        #[arg(long = "storey-height", value_name = "M", value_parser = metres, allow_negative_numbers = true)]
         storey_height: Option<f64>,
         /// Duct segments per storey.
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
         ducts: Option<u32>,
         /// Do not route any duct through a beam.
         #[arg(long = "no-clash-ducts")]
@@ -310,7 +311,7 @@ enum Command {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
         /// Repetitions per stage (default 5).
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
         runs: Option<usize>,
         /// Print the timings as one JSON document.
         #[arg(long)]

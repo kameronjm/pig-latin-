@@ -3,7 +3,7 @@
 use crate::hints;
 use crate::stamp::FileStamp;
 use crate::{
-    Aabb, Belonging, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp,
+    Aabb, Belonging, Bond, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp,
     ElementDetails, ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource,
     SearchPage, Size, View,
 };
@@ -26,6 +26,8 @@ const MAX_IMAGE_SIDE: u32 = 4096;
 /// Default image width and height, pixels.
 const DEFAULT_WIDTH: u32 = 800;
 const DEFAULT_HEIGHT: u32 = 600;
+/// (v0.5.0) What sits in a wall or a roof.
+const DOORS: [&str; 2] = ["IfcDoor", "IfcWindow"];
 
 /// An open IFC model with its index, geometry cache, edit history and file path.
 pub struct Session {
@@ -38,6 +40,9 @@ pub struct Session {
     pristine: Option<Vec<u8>>,
     editor: Editor,
     index: IfcIndex,
+    /// (v0.5.0) The doors and windows that rvt-rs did not know the host of. None in a file that
+    /// another program wrote.
+    without_host: FxHashSet<EntityId>,
     meshes: FxHashMap<EntityId, Option<Mesh>>,
 }
 
@@ -104,6 +109,12 @@ impl Session {
     pub fn from_file(file: StepFile) -> Session {
         let editor = Editor::new(file);
         let index = IfcIndex::build(editor.file());
+        let mut without_host = FxHashSet::default();
+        if is_from_rvt_rs(editor.file()) {
+            let doors = index.elements().iter().filter(|info| is_door(info));
+            let alone = doors.filter(|info| index.host(info.id).is_none());
+            without_host.extend(alone.map(|info| info.id));
+        }
         Session {
             path: None,
             source: None,
@@ -111,6 +122,7 @@ impl Session {
             pristine: None,
             editor,
             index,
+            without_host,
             meshes: FxHashMap::default(),
         }
     }
@@ -336,7 +348,7 @@ impl Session {
             bounds,
             undo_depth: self.undo_depth(),
             redo_depth: self.redo_depth(),
-            hints: hints::summary_hints(self.source.is_some(), &self.index),
+            hints: hints::summary_hints(self.source.as_ref(), &self.index),
         }
     }
 
@@ -486,8 +498,8 @@ impl Session {
         })
     }
 
-    /// (v0.5.0) What sits in the openings and what is a part of another element now, to be given to
-    /// `left_behind` after an edit.
+    /// (v0.5.0) What sits in the openings, what is a part of another element and what is on a storey
+    /// now, to be given to `left_behind` after an edit.
     pub fn belongings(&self) -> Vec<Belonging> {
         let index = &self.index;
         let openings = index.filled_openings().iter();
@@ -495,23 +507,31 @@ impl Session {
         let fillers = fillers.map(|(&(id, to), &opening)| Belonging {
             id,
             to,
-            opening: Some(opening),
+            by: Bond::Opening(opening),
         });
         let parts = index.elements().iter().filter_map(|part| {
-            let to = index.whole(part.id)?;
+            let (id, to) = (part.id, index.whole(part.id)?);
             index.element(to)?;
             Some(Belonging {
-                id: part.id,
+                id,
                 to,
-                opening: None,
+                by: Bond::Part,
             })
         });
-        fillers.chain(parts).collect()
+        let on_storeys = index.elements().iter().filter_map(|info| {
+            Some(Belonging {
+                id: info.id,
+                to: info.storey?,
+                by: Bond::Storey,
+            })
+        });
+        fillers.chain(parts).chain(on_storeys).collect()
     }
 
     /// (v0.5.0) What an edit has left behind, in a sentence each: the doors and windows whose wall
-    /// is gone, the parts whose whole is, and the openings whose doors and windows are. `before` is
-    /// `belongings()` from before the edit. IFC lets all of them stay, and so does plumb.
+    /// or whose opening is gone, the parts whose whole is, the elements whose storey is, and the
+    /// openings whose doors and windows are. `before` is `belongings()` from before the edit. IFC
+    /// lets all of them stay, and so does plumb.
     pub fn left_behind(&self, before: &[Belonging]) -> Vec<String> {
         hints::left_behind(&self.index, self.file(), before)
     }
@@ -852,11 +872,11 @@ impl Session {
 
     /// (v0.5.0) Two kinds of pairs that belong together although the file does not say so, as in
     /// much of what rvt-rs writes: a stair and the flights and landings inside of its bounding
-    /// box, and a door or a window without a host and what is built around its centre.
+    /// box, and a door or a window that came without a host, such as a skylight, and the wall, roof
+    /// or slab that it sits in. One that lost its host since the model was opened is in no hole.
     fn pairs_the_file_does_not_name(&self, members: &[EntityId]) -> Vec<(EntityId, EntityId)> {
         const STAIRS: [&str; 2] = ["IfcStair", "IfcRamp"];
         const FLIGHTS: [&str; 3] = ["IfcStairFlight", "IfcRampFlight", "IfcSlab"];
-        const DOORS: [&str; 2] = ["IfcDoor", "IfcWindow"];
         const HOSTS: [&str; 4] = ["IfcWall", "IfcRoof", "IfcSlab", "IfcCurtainWall"];
         /// Boxes that are equal in the drawing can differ by rounding.
         const SLACK: f64 = 1e-3;
@@ -889,9 +909,10 @@ impl Session {
         if !stairs.is_empty() {
             pair(stairs, of_type(&FLIGHTS));
         }
-        let mut doors = of_type(&DOORS);
-        doors.retain(|(id, _)| self.index.host(*id).is_none());
-        if !doors.is_empty() {
+        if !self.without_host.is_empty() {
+            let mut doors = of_type(&DOORS);
+            let is_alone = |id| self.without_host.contains(&id) && self.index.host(id).is_none();
+            doors.retain(|&(id, _)| is_alone(id));
             let centres = doors.into_iter().map(|(id, bounds)| {
                 let c: [f64; 3] = std::array::from_fn(|k| 0.5 * (bounds.min[k] + bounds.max[k]));
                 (id, Aabb { min: c, max: c })
@@ -943,6 +964,19 @@ impl Session {
             })
             .collect()
     }
+}
+
+/// (v0.5.0) Whether it is a door or a window.
+fn is_door(info: &ElementInfo) -> bool {
+    let mut types = DOORS.iter();
+    types.any(|door| plumb_ifc::type_matches(door, &info.ifc_type))
+}
+
+/// (v0.5.0) Whether rvt-rs wrote the model, be it just now or in an earlier `convert`: the header
+/// names it as the program that made the file.
+fn is_from_rvt_rs(file: &StepFile) -> bool {
+    let mut names = file.header().iter().filter(|line| line.is("FILE_NAME"));
+    names.any(|name| name.str_at(4).is_some_and(|by| by.starts_with("rvt-rs")))
 }
 
 /// (v0.4.2) True exactly when a limit is given and it is below `total`: the clash report's

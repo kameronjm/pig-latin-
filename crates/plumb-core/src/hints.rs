@@ -9,7 +9,7 @@ use plumb_step::{EntityId, StepFile};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
-use crate::Belonging;
+use crate::{Belonging, Bond, RevitSource};
 
 /// Most names one hint lists; the rest are counted.
 const MAX_NAMES: usize = 20;
@@ -20,21 +20,24 @@ const NO_STOREYS: &str = "This model has no storeys, so a storey filter matches 
 /// Says that a Revit file gave no elements, which is usually a family file.
 const REVIT_NO_ELEMENTS: &str = "No building elements were read from this Revit file. rvt-rs does not read most family files (.rfa) yet, so they look empty.";
 
+/// Says that a Revit file gave no elements because it could not be read whole.
+const PARTIAL_NO_ELEMENTS: &str = "No building elements were read from this Revit file, because only a part of it could be read. The notes of its source say why.";
+
 /// Says that a file has no building elements.
 const NO_ELEMENTS: &str = "This file has no building elements.";
 
 /// The words of hint 8 for the property condition (see `alone`).
 const PROPERTY_LABEL: &str = "the property";
 
-/// The hints of a model summary, in the contract's order.
-pub(crate) fn summary_hints(revit: bool, index: &IfcIndex) -> Vec<String> {
+/// The hints of a model summary, in the contract's order. `source` is None for an IFC file.
+pub(crate) fn summary_hints(source: Option<&RevitSource>, index: &IfcIndex) -> Vec<String> {
     let elements = index.elements().len();
     let mut out = Vec::new();
     if elements == 0 {
-        let text = if revit {
-            REVIT_NO_ELEMENTS
-        } else {
-            NO_ELEMENTS
+        let text = match source {
+            Some(source) if source.partial => PARTIAL_NO_ELEMENTS,
+            Some(_) => REVIT_NO_ELEMENTS,
+            None => NO_ELEMENTS,
         };
         out.push(text.to_string());
     } else if index.storeys().is_empty() {
@@ -67,23 +70,32 @@ pub(crate) fn box_shapes(index: &IfcIndex) -> Option<String> {
 }
 
 /// The hints of an edit that left something behind: doors and windows without the element that they
-/// sat in, parts without their whole, and openings without the doors and windows that were in them.
-/// `before` is what belonged to what before the edit.
+/// sat in or without their opening, parts without their whole, elements without their storey, and
+/// openings without the doors and windows that were in them. `before` is what belonged to what
+/// before the edit.
 pub(crate) fn left_behind(index: &IfcIndex, file: &StepFile, before: &[Belonging]) -> Vec<String> {
     let there = |id: EntityId| index.element(id).is_some();
     let filled: FxHashSet<EntityId> = index.filled_openings().iter().copied().collect();
     let mut sat = BTreeSet::new();
     let mut parts = BTreeSet::new();
+    let mut homeless = BTreeSet::new();
+    let mut closed = BTreeSet::new();
     let mut empty = BTreeSet::new();
-    for &Belonging { id, to, opening } in before {
-        match (there(id), there(to), opening) {
-            (true, false, Some(_)) => {
+    for &Belonging { id, to, by } in before {
+        match (there(id), there(to), by) {
+            (true, false, Bond::Opening(_)) => {
                 sat.insert(id);
             }
-            (true, false, None) => {
+            (true, false, Bond::Part) => {
                 parts.insert(id);
             }
-            (false, true, Some(opening))
+            (true, _, Bond::Storey) if index.element(id).is_some_and(|x| x.storey.is_none()) => {
+                homeless.insert(id);
+            }
+            (true, true, Bond::Opening(opening)) if file.get(opening).is_none() => {
+                closed.insert((id, to));
+            }
+            (false, true, Bond::Opening(opening))
                 if !filled.contains(&opening) && file.get(opening).is_some() =>
             {
                 empty.insert((opening, to));
@@ -91,18 +103,37 @@ pub(crate) fn left_behind(index: &IfcIndex, file: &StepFile, before: &[Belonging
             _ => {}
         }
     }
+    // A part can be on the storey of its whole. It is named once.
+    homeless.retain(|id| !parts.contains(id));
     let mut out = Vec::new();
     for (alone, one, several) in [
-        (sat, "it sat in", "they sat in"),
-        (parts, "it is a part of", "they are parts of"),
+        (sat, "element that it sat in", "element that they sat in"),
+        (
+            parts,
+            "element that it is a part of",
+            "element that they are parts of",
+        ),
+        (
+            homeless,
+            "storey that it was on",
+            "storey that they were on",
+        ),
     ] {
         if !alone.is_empty() {
             let what = if alone.len() == 1 { one } else { several };
             let names = some(alone.iter().map(|&id| named(index, id)));
-            out.push(format!(
-                "Still there, without the element that {what}: {names}."
-            ));
+            out.push(format!("Still there, without the {what}: {names}."));
         }
+    }
+    if !closed.is_empty() {
+        let what = match closed.len() {
+            1 => "its opening",
+            _ => "their openings",
+        };
+        let names = closed.iter();
+        let names =
+            some(names.map(|&(id, to)| format!("{} in {}", named(index, id), named(index, to))));
+        out.push(format!("Still there, without {what}: {names}."));
     }
     if !empty.is_empty() {
         let (openings, them) = match empty.len() {
