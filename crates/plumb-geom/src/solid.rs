@@ -23,6 +23,11 @@ const MAX_ALIKE: usize = 2000;
 /// for each.
 const MAX_TRIED: usize = 8;
 const MAX_COUNTED: usize = 400;
+/// How far (m) in front of its faces it is looked whether a cavity lies in a solid: a face of the
+/// one may lie in a face of the other, as at the ends of a tube.
+const BEFORE: f64 = 10.0 * SNAP;
+/// Most faces of a cavity that are looked at for that.
+const MAX_LOOKS: usize = 16;
 
 /// A closed solid.
 pub(crate) struct Solid {
@@ -106,15 +111,26 @@ fn with_cavities(groups: Vec<Vec<[u32; 3]>>, points: &[Vec3]) -> Vec<Vec<[u32; 3
         .map(|group| shapes(group))
         .map(|shapes| (around(&shapes), shapes))
         .collect();
+    // Points in a cavity, which the faces around it are turned to.
+    let within = |group: &[[u32; 3]]| -> Vec<Vec3> {
+        let some = group.iter().step_by(group.len().div_ceil(MAX_LOOKS));
+        let before = some.filter_map(|t| {
+            let [a, b, c] = t.map(|i| points[i as usize]);
+            let normal = cross(sub(b, a), sub(c, a));
+            let far = BEFORE / length(normal);
+            far.is_finite()
+                .then(|| add(centroid(&[a, b, c]), scale(normal, far)))
+        });
+        before.collect()
+    };
     for group in inwards {
-        let own = shapes(&group);
-        let bounds = around(&own);
+        let places = within(&group);
         // The smallest solid around it, when it lies in one that lies in the cavity of another.
         let host = outwards
             .iter()
             .enumerate()
-            .filter(|(_, (outer, _))| outer.union(&bounds) == *outer)
-            .filter(|(_, (_, shapes))| inside(centroid(&own[0].shape), shapes))
+            .filter(|(_, (outer, _))| places.iter().all(|&p| outer.contains_point(p)))
+            .filter(|(_, (_, shapes))| places.iter().all(|&p| inside(p, shapes)))
             .min_by(|(_, a), (_, b)| length(a.0.size()).total_cmp(&length(b.0.size())));
         match host {
             Some((host, _)) => solids[host].extend(group),

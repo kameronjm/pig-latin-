@@ -480,6 +480,30 @@ fn face_sharing_hard_point_lies_on_the_shared_face() {
 }
 
 #[test]
+fn the_point_of_boxes_that_touch_but_for_a_rounding_error_lies_between_their_faces() {
+    // A long ceiling on a wall, in each direction. Written to 1e-10 m, their faces miss each other or
+    // overlap by that much.
+    for off in [-1e-10, 0.0, 1e-10] {
+        for axis in 0..3 {
+            let turned = |[x, y, z]: Vec3| -> Vec3 {
+                let mut p = [0.0; 3];
+                p[axis] = z;
+                p[(axis + 1) % 3] = x;
+                p[(axis + 2) % 3] = y;
+                p
+            };
+            let wall = boxed(turned([0.0, 0.0, 0.0]), turned([4.0, 0.2, 3.0]));
+            let ceiling = boxed(turned([-20.0, -5.0, 3.0 + off]), turned([4.0, 5.0, 3.1]));
+            let list = [(1, wall), (2, ceiling)];
+            let engine = engine_meshes(&list);
+            let out = engine.run(&single(&[1, 2]));
+            assert_eq!(pairs(&out), vec![(1, 2)]);
+            close_v(out[0].point, turned([2.0, 0.1, 3.0]));
+        }
+    }
+}
+
+#[test]
 fn face_sharing_boxes_not_reported_with_tolerance_0_01() {
     // Intersection extent in x is 0 < 0.01.
     let list = vec![

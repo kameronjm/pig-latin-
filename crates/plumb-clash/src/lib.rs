@@ -225,11 +225,8 @@ impl<'a> ClashEngine<'a> {
             if falls_short(overlap, test.tolerance) {
                 return None;
             }
-            let point = if inter.is_empty() {
-                plumb_math::lerp(ea.aabb.center(), eb.aabb.center(), 0.5)
-            } else {
-                inter.center()
-            };
+            // Also between the sides of two boxes that touch but for a rounding error.
+            let point = inter.center();
             return Some(Clash {
                 a,
                 b,

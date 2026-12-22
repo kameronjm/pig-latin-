@@ -385,6 +385,36 @@ fn frames_with_corners_1e_5_to_2e_5_off_their_plane_leave_closed_bodies() {
 }
 
 #[test]
+fn a_frame_given_as_two_shells_leaves_its_core_unless_the_inner_one_reaches_out_of_the_outer_one() {
+    // A frame 0.6 x 0.6 m around a core of 0.4 x 0.4 m, through a wall that is 0.2 m thick: a box, and
+    // another one inside of it that is turned inwards. The wall is 1 m x 1 m.
+    let (frame, core) = (0.6 * 0.6 * 0.2, 0.4 * 0.4 * 0.2);
+    for (from, to, taken) in [
+        (-0.05, 0.25, frame - core), // both end in the same planes
+        (-0.03, 0.23, frame - core),
+        (-0.05, 0.23, frame - core),
+        (-0.10, 0.30, frame), // the inner one reaches out, so it is another box to cut out
+    ] {
+        for degrees in [0.0, 17.0, 90.0, 131.0] {
+            for first in 0..12 {
+                let mut inner = boxed([0.3, from, 0.3], [0.7, to, 0.7]);
+                inner.triangles.iter_mut().for_each(|t| t.swap(1, 2));
+                inner.triangles.rotate_left(first);
+                let mut opening = boxed([0.2, -0.05, 0.2], [0.8, 0.25, 0.8]);
+                opening.append(&inner);
+                let wall = turned(boxed([0.0; 3], [1.0, 0.2, 1.0]), degrees);
+                let out = cut_openings(&wall, &[turned(opening, degrees)]);
+                let volume = out.signed_volume();
+                assert!(
+                    is_closed(&out) && (volume - (0.2 - taken)).abs() < 1e-9,
+                    "from {from} to {to}, turned by {degrees}, triangle {first} first: {volume}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn ifc_differences_in_a_chain_and_with_a_union_take_what_their_operands_take() {
     // Wall 12 m3. Five slots 3 m high and 1 m deep, 1.6 m wide in all: 4.8 m3 goes, 7.2 m3 is left.
     let mut ifc = Ifc::default();
