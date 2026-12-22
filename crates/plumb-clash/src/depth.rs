@@ -10,7 +10,8 @@
 use crate::bvh::{Node, LEAF_SIZE};
 use crate::prep::{overlaps_eps, point_in, used_vertices, Prep};
 use crate::prim::{tri_finite, EPS};
-use crate::skin::{skin_depth, to_surface};
+use crate::rims::to_surface;
+use crate::skin::skin_depth;
 use plumb_math::{cross, dot, length, normalize, sub, Aabb, Mesh, Vec3};
 use std::collections::BTreeMap;
 

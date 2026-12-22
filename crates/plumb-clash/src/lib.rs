@@ -9,6 +9,7 @@ mod bvh;
 mod depth;
 mod prep;
 mod prim;
+mod rims;
 mod skin;
 
 use rayon::prelude::*;

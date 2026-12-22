@@ -203,6 +203,65 @@ fn a_hollow_pipe_in_a_narrow_sleeve() {
     assert_depth("a pipe in the material", &sleeve(0.2), &pipe, 0.2);
 }
 
+/// A wall across x with a square hole of 0.1 m around the x axis, made of boxes. Each is given by
+/// the ends of its sides along y and z in `at`, the first and the second one along each.
+fn wall_of(boxes: &[[usize; 4]], at: [f64; 6], x: [f64; 2]) -> Mesh {
+    let parts: Vec<Mesh> = boxes
+        .iter()
+        .map(|&[y0, y1, z0, z1]| cuboid([x[0], at[y0], at[z0]], [x[1], at[y1], at[z1]]))
+        .collect();
+    together(&parts)
+}
+
+#[test]
+fn a_hole_between_the_parts_of_a_wall_is_as_narrow_as_one_in_a_single_solid() {
+    // The hole goes from -0.05 to 0.05. The other two places are where parts end inside of others.
+    let at = [-0.5, -0.0504, -0.05, 0.05, 0.0504, 0.5];
+    let (four, eight) = (
+        [[0, 2, 0, 5], [3, 5, 0, 5], [2, 3, 0, 2], [2, 3, 3, 5]],
+        [
+            [0, 2, 0, 2],
+            [0, 2, 2, 3],
+            [0, 2, 3, 5],
+            [3, 5, 0, 2],
+            [3, 5, 2, 3],
+            [3, 5, 3, 5],
+            [2, 3, 0, 2],
+            [2, 3, 3, 5],
+        ],
+    );
+    // Two that go all the way, and two more that reach into these.
+    let overlapping = [[0, 2, 0, 5], [3, 5, 0, 5], [1, 4, 0, 2], [0, 5, 3, 5]];
+    let x = [0.0, 0.2];
+    let one = {
+        let wall = hollow(&square(0.5), &square(0.05), x);
+        placed(&wall, [0.0, PI / 2.0], [0.0; 3])
+    };
+    let layers = |boxes: &[[usize; 4]]| {
+        let layers = [[0.0, 0.05], [0.05, 0.12], [0.1, 0.2]];
+        together(&layers.map(|x| wall_of(boxes, at, x)))
+    };
+    let walls = [
+        ("one solid", one),
+        ("four boxes", wall_of(&four, at, x)),
+        ("eight boxes", wall_of(&eight, at, x)),
+        ("boxes that overlap", wall_of(&overlapping, at, x)),
+        ("three layers of four boxes", layers(&four)),
+        ("three layers of eight boxes", layers(&eight)),
+    ];
+    for (what, wall) in &walls {
+        for more in [0.0002, 0.001, 0.005] {
+            let half = 0.05 + more;
+            for x in [[-1.0, 1.0], [0.03, 0.06], [-1.0, 0.11]] {
+                let column = cuboid([x[0], -half, -half], [x[1], half, half]);
+                // At its corners it reaches the farthest into the wall, unless it ends before that.
+                let what = format!("{what}, {more} m too large, x from {} to {}", x[0], x[1]);
+                assert_depth(&what, wall, &column, more * 2.0_f64.sqrt());
+            }
+        }
+    }
+}
+
 #[test]
 fn a_sink_that_is_too_deep_for_its_worktop() {
     // The bowl fits, but its rim is 3 mm in the top all around.
