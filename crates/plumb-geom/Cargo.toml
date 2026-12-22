@@ -1,0 +1,11 @@
+[package]
+name = "plumb-geom"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-step = { path = "../plumb-step" }
+plumb-math = { path = "../plumb-math" }
+thiserror = { workspace = true }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }

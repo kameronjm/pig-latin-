@@ -1,70 +1,66 @@
-Vibe BIM is real: I built [TOOL_NAME], and Claude now runs checks [X]x faster, edits the live model in [X s] instead of [X min], and uses [X]% fewer tokens. [CONFIRM: name the baseline and [REVIT_VERSION] behind the speed figure] [CONFIRM: confirm live editing works in the open model] [CONFIRM: name the task behind the token figure]
+Vibe BIM is real: I built a tool that lets Claude open Revit files without Revit, find the clashes and show them. On three sample models it checks clashes 6 to 17x faster than IfcOpenShell.
 
-Real building models with Claude in Revit hit a wall fast. Every round means exporting, waiting on slow checks, and repeating the same clicks by hand. That costs [X min] before any real design work happens.
+Full disclosure: this is my project. I asked for it and bossed Claude around for two days. Claude wrote the Rust.
 
-The worst part is Claude burning tokens editing raw model files blind. Each blind edit can cost [X tokens], about [$X].
+If you work with building models, you know the routine. Someone sends a `.rvt`, you don't have the right Revit release or a seat for it, and Claude can't open the file either. The usual way out is an IFC export and a pile of Python scripts.
 
-[TOOL_NAME] lets Claude work on Revit models directly. [CONFIRM: check the license name and what Claude can change in the model]
+So there's **plumb** now. It's one program with a command line and an MCP server. It opens Revit projects saved by Revit 2015 to 2027 (and IFC files), runs clash checks, draws pictures, answers questions about the model and edits it. Edits are saved as IFC, your `.rvt` stays as it is. There's no link to a running Revit, it only works on files. plumb itself doesn't go online, but what it tells Claude goes to Claude like the rest of your chat.
 
-[TOOL_NAME] is free and open source. It is a tool for working with building information models (BIM), licensed under [LICENSE]. It opens [FORMAT_LIST], including IFC files and Revit project files from [REVIT_VERSION] [CONFIRM: confirm which Revit versions open and whether they open read-only]. Open a project from disk and save normal files back out, with no lock-in [CONFIRM: confirm which formats open and save back].
+Reading the Revit format is not my work. That's rvt-rs by someone else (Apache-2.0), and without it there would be no plumb: https://github.com/DrunkOnJava/rvt-rs
 
-[TOOL_NAME] has [N_IMPORTERS] importers for [IMPORT_SOURCES] [CONFIRM: list each importer and the versions it supports]. Output to fabrication or document services runs through [EXPORT_COMMAND] for [OUTPUT_TARGETS] [CONFIRM: confirm this is the only export command].
+[IMAGE: docs/images/one-clash.png]
 
-# Speed & memory vs Revit [REVIT_VERSION]
+# With Claude
 
-Each job ran on [HARDWARE] using [SAMPLE_MODEL_1] and [SAMPLE_MODEL_2], timed as the median of [X] runs. [CONFIRM: same models, settings, machine and task per row for both tools, with peak RAM measured the same way]
+    claude mcp add --scope user plumb -- /path/to/plumb mcp
 
-[TOOL_NAME] won [X] of [X] timed jobs. [CONFIRM: "won" means lower median time; Peak RAM is not counted]
+Then: "Open C:\models\tower.rvt with plumb. Which ducts run through beams? Show me the worst one."
 
-| Job | Revit [REVIT_VERSION] | [TOOL_NAME] | Gain |
-|---|---|---|---|
-| [JOB_1] (DRC-style check) | [X s] | [X s] | [X]x |
-| [JOB_2] (clash or export) | [X s] | [X s] | [X]x |
-| [JOB_3] (open model) | [X s] | [X s] | [X]x |
-| [JOB_4] (export to sheets) | [X s] | [X s] | [X]x |
-| Peak RAM | [X MB] | [X MB] | [X]% less |
+Claude gets five tools: open, query, clash, render and edit. For a clash it can ask for a picture with one element in red, the other in blue and the rest pale. An edit comes back with a picture of what changed, and it can be undone.
 
-Timings depend on model and hardware; these results cover [SAMPLE_MODEL_1] and [SAMPLE_MODEL_2] only.
+Is that any better than Claude just writing Python? I had a small Claude model do 16 tasks on Autodesk's sample house, saved as IFC so that both sides can open it: count the external walls, rename a door type, find the slabs that a column runs into, that kind of thing. Three runs per task and side, a fresh agent each time, plumb as a command line. A script checked the answers. All 96 were right.
 
-# Live model editing with Claude
+|16 tasks, 3 runs each|Python + IfcOpenShell|plumb|
+|:-|:-|:-|
+|2 clash tasks: time per run|41 s to 5 min 22 s|**10 to 21 s**|
+|2 clash tasks: tokens Claude wrote per run|7,691|**2,254**|
+|14 other tasks: time per run|**12 s**|16 s|
+|14 other tasks: steps per run|**4.0**|6.6|
 
-Press [SHORTCUT] in [TOOL_NAME] or run [MCP_COMMAND] to attach it to Claude.
+So plumb wins on clash checks and loses on simple questions. My guess is that Claude already knows IfcOpenShell. For plumb it had to read the help page first, in every run. (The plumb numbers are from its second try. The first one took 7.6 steps on those 14, and after that the help page got better.) IfcOpenShell can't open the `.rvt` at all, though.
 
-Every edit previews on the model with a [CHECK_DIFF]. You accept or reject it, and a single undo reverts it. [CONFIRM: check-diff preview, accept/reject and undo behavior]
+# Speed
 
-The default MCP server exposes [N_TOOLS] tools instead of [N_API] API functions. Claude also gets zoomed image crops, so it can see what it placed. [CONFIRM: tool and API counts for the default server, and when crops are returned]
+Against IfcOpenShell, the usual open source library for IFC, on three Autodesk sample projects saved as IFC. Median of 5 runs on 4 cores of a 2.1 GHz Xeon.
 
-**Blind-task comparison**
+|Clash check of everything|IfcOpenShell|plumb|
+|:-|:-|:-|
+|House, 33 MB|6.7 s|**0.90 s**|
+|Structure, 41 MB|5.0 s|**0.86 s**|
+|Ventilation, 74 MB|11.3 s|**0.67 s**|
 
-| Metric | [REVIT_VERSION] workflow | [TOOL_NAME] | Gain |
-|---|---|---|---|
-| Total tokens | [X tokens] | [X tokens] | [X]x |
-| Billed API cost | [$X] | [$X] | [X]x |
-| Total wall time | [X s] | [X s] | [X]x |
-| Hardest task (turns and errors) | [X] turns, [X] err | [X] turns, [X] err | [X]x |
+Both cut the openings out of the walls first. The answers aren't quite the same, though. IfcOpenShell reports 7,068 clashes in the three models, and plumb leaves out 2,233 of them on purpose, because the two parts belong together, like a door in its own wall. Nearly all of those are joints in the ductwork, like a duct and its fitting: in the ventilation model it's 6 clashes with plumb and 2,203 with IfcOpenShell. (For all but 8 the file says that they're joined. Those 8 are plumb's own call, from where they sit.) plumb also reports 646 that IfcOpenShell doesn't. Claude measured the distance for each of those: 644 touch, cross or sit inside each other, and the other two are round ducts 0.2 mm apart.
 
-Results come from [N_TASKS] blind paired tasks with [CLAUDE_MODEL], with [X]/[X] passed on both. [CONFIRM: blinding and pairing method]
+Nothing here was timed against Revit itself, so I can't tell you how it compares with that.
 
-# Built-in native [NATIVE_FEATURE]
+# What it can't do yet
 
-[TOOL_NAME] runs [NATIVE_FEATURE] natively on the open model, with no plugin or external tool [CONFIRM: confirm a clean install needs nothing else]. It checks [CHECK_LIST] with thresholds set per project, in about [X s] on [SAMPLE_MODEL_1] [CONFIRM: time it on the named model]. Results appear as a diff that Claude and you can act on: keep the changes you want, drop the rest [CONFIRM: confirm per-change keep and drop works]. It can also run in the background on [SCOPE] [CONFIRM: confirm which scopes support background runs].
+* Files from Revit 2022 and older mostly come out as bounding boxes (83% of the elements in 43 sample projects). From 2023 on it's under 1%. plumb says how many there are and marks every clash with one of them.
+* Family files (`.rfa`) open, but most look empty. No views, sheets or schedules.
+* Big projects take a while to read. One of 95 MB needs 41 seconds and 0.9 GB of memory to open, those of 15 to 20 MB take 1 to 9 seconds.
+* It was tested on 85 public sample files. No real project from a firm yet.
+* There's no download yet, you build it with cargo. The tests run on Windows, macOS and Linux.
 
-## Known limits
+# How Claude built it
 
-- **[LIMIT_1]:** [LIMIT_1_DETAIL]
-- **[LIMIT_2]:** [LIMIT_2_DETAIL]
-- **[LIMIT_3]:** [LIMIT_3_DETAIL]
-- Tested on Revit [REVIT_VERSIONS] only. Other versions are unverified. [CONFIRM: list only the versions you actually ran]
-- It should not be run on live project files yet. Use a copy of the model.
+One Claude agent planned the work, checked the results itself, fixed what was broken and merged it all. Swarms of a small Claude model did the research, wrote first versions and tests, and attacked the finished code: 1,326 agents in two days. A piece usually went to two or three rivals, and a judge ran everything again. The judges threw out 102 of 161 results in the first rounds. In the review rounds after that, 31 of 200 agents got fired, mostly because their claims didn't hold up. They reported plenty of bugs that weren't there. They also found real ones. One of the last: when two elements clashed in one spot and touched in another, plumb called the clash too deep. That was 48 of the 4,213 in the structure model.
 
-# How Claude helped build it
+It came to about 25,000 lines of Rust, plus 79,000 lines for the 4,298 tests.
 
-Over [TIMEFRAME], I ran [N_AGENTS] Claude agents in isolated worktrees, producing [N_LOC] lines of [LANGUAGE] across [N_COMMITS] commits, with an orchestrator merging branches.
+Source: https://github.com/kameronjm/pig-latin- (the name is left over from an older project)
 
-Free and open source under [LICENSE] ([STAGE]). Website: [WEBSITE_URL] | Source: [GITHUB_URL] | Team: [TEAM_SIZE].
+Licence: [LICENSE]
 
-Revit is a trademark of Autodesk, Inc. [TOOL_NAME] is an independent project and is not affiliated with or endorsed by Autodesk.
+Revit is a trademark of Autodesk. They didn't make or endorse this.
 
-BIM users: if a tool like this ran checks on your model, which would you trust first?
-
-Developers: which Revit task would you hand an agent first?
+If you have a Revit file that comes out wrong, I'd like to hear what's missing.

@@ -1,0 +1,194 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.97.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check-tag:
+    name: Check the tag and the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with the workspace version
+        run: |
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "$TAG" != "v$version" ]; then
+            echo "error: the tag $TAG does not match the workspace version $version in Cargo.toml; push the tag v$version" >&2
+            exit 1
+          fi
+          echo "The tag $TAG matches the workspace version $version."
+
+      - name: Refuse a tag whose release is already published
+        run: |
+          if state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>"$RUNNER_TEMP/gh-error.txt")"; then
+            if [ "$state" = "false" ]; then
+              echo "error: the release $TAG is already published, so nothing is built or changed. A published release is never replaced; publish a fix under a new version." >&2
+              exit 1
+            fi
+          elif ! grep -Fxq 'release not found' "$RUNNER_TEMP/gh-error.txt"; then
+            # Only gh's "release not found" means there is no release yet. Any other
+            # failure (HTTP 404, a network error, ...) stops the run.
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: [check-tag, ci]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: plumb.exe
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: plumb
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary: plumb
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            binary: plumb
+            archive: tar.gz
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain and target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET" --no-self-update
+          rustup default "$RUST_VERSION"
+          rustc --version
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-${{ matrix.target }}-rust-${{ env.RUST_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            release-${{ matrix.target }}-rust-${{ env.RUST_VERSION }}-
+
+      - name: Build the release binary
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p plumb-cli --target "$TARGET"
+
+      - name: Package the binary with the README and third-party notices
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+          ARCHIVE: ${{ matrix.archive }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          name="plumb-${TAG}-${TARGET}"
+          stage="dist/${name}"
+          mkdir -p "$stage"
+          test -f THIRD-PARTY-NOTICES.md || { echo "THIRD-PARTY-NOTICES.md is missing from the repository" >&2; exit 1; }
+          cp "target/${TARGET}/release/${BINARY}" "$stage/"
+          cp README.md THIRD-PARTY-NOTICES.md "$stage/"
+          if [ "$ARCHIVE" != "zip" ]; then
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          fi
+          echo "NAME=${name}" >> "$GITHUB_ENV"
+
+      - name: Package the Windows zip
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          NAME: ${{ env.NAME }}
+        run: Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 7
+
+  draft-release:
+    name: Draft release with checksums
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download every archive
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: plumb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA-256 sums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the draft release, or add to an existing draft
+        run: |
+          if state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>"$RUNNER_TEMP/gh-error.txt")"; then
+            if [ "$state" != "true" ]; then
+              echo "error: the release $TAG is already published, so no file is uploaded. A published release is never replaced; publish a fix under a new version." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+          elif grep -Fxq 'release not found' "$RUNNER_TEMP/gh-error.txt"; then
+            gh release create "$TAG" dist/* --draft --verify-tag --title "plumb $TAG" --generate-notes
+          else
+            cat "$RUNNER_TEMP/gh-error.txt" >&2
+            exit 1
+          fi

@@ -1,0 +1,9 @@
+[package]
+name = "plumb-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-math = { path = "../plumb-math" }
+png = { workspace = true }
+rayon = { workspace = true }

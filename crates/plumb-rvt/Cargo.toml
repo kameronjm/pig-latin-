@@ -1,0 +1,10 @@
+[package]
+name = "plumb-rvt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crc32fast = { workspace = true }
+rvt = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

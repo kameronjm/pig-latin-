@@ -1,0 +1,12 @@
+[package]
+name = "plumb-ifc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-step = { path = "../plumb-step" }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "plumb-clash"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-math = { path = "../plumb-math" }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }

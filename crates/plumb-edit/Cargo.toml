@@ -1,0 +1,15 @@
+[package]
+name = "plumb-edit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plumb-step = { path = "../plumb-step" }
+plumb-ifc = { path = "../plumb-ifc" }
+plumb-geom = { path = "../plumb-geom" }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
