@@ -56,18 +56,18 @@ Then ask, with the full path of the file the first time:
 - "Which ducts on level 2 run through beams? Show me the worst one."
 - "Set the fire rating of the stair walls to 1 HR and save the model as C:\models\checked.ifc."
 
-A large project takes a minute or more to read. If Claude says that it is still loading, ask again a little later.
+A large project can take a minute to read. If Claude says that it is still loading, ask again a little later.
 
 ## How much to trust it
 
 plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs), which works out the file format without Autodesk's software. It does not get everything, and plumb tells you when it knows that something is missing.
 
-**Shapes.** Where rvt-rs cannot read the shape of an element, the element is drawn as its bounding box, the smallest upright box around it. Then a clash with it is possible, not certain. `info` counts these elements, and every clash with one is marked. How many there are depends mostly on the Revit release. In 72 public sample projects:
+**Shapes.** Where rvt-rs cannot read the shape of an element, the element is drawn as its bounding box, the smallest upright box around it. Then a clash with it is possible, not certain. `info` counts these elements, and every clash with one is marked. How many there are depends mostly on the Revit release. In 74 public sample projects:
 
 | Revit release | Projects | Elements | Drawn as boxes |
 |---|---|---|---|
-| 2015 to 2022 | 42 | 88,416 | 84% |
-| 2023 to 2027 | 30 | 106,063 | under 1% |
+| 2015 to 2022 | 43 | 90,116 | 83% |
+| 2023 to 2027 | 31 | 112,088 | under 1% |
 
 **Damaged files.** A Revit file that was cut off, for example by a download that broke off, normally does not open, and plumb says that it is not complete. One that is damaged somewhere in the middle often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
 
@@ -280,26 +280,26 @@ The two clash tasks took 10 to 21 seconds with plumb, and from 41 seconds to ove
 
 ## Speed
 
-Against [IfcOpenShell](https://ifcopenshell.org), the usual open-source library for IFC, on three Autodesk sample projects saved as IFC. Both programs answer the same question about the same file, each time in a new process. Times are the median of 5 runs on 4 cores of an Intel Xeon at 2.3 GHz.
+Against [IfcOpenShell](https://ifcopenshell.org), the usual open-source library for IFC, on three Autodesk sample projects saved as IFC. Both programs answer the same question about the same file, each time in a new process. Times are the median of 5 runs on 4 cores of an Intel Xeon at 2.1 GHz.
 
 | Model (IFC size) | Job | plumb | IfcOpenShell | Memory, in this order |
 |---|---|---|---|---|
-| House (33 MB) | Open, count elements by type | 0.22 s | 0.84 s | 96 and 181 MB |
-| | Find elements by a property | 0.20 s | 0.92 s | 69 and 181 MB |
-| | Make all triangles | 0.21 s | 5.90 s | 96 and 1,487 MB |
-| | Clash check, everything | 0.72 s | 5.79 s | 156 and 1,556 MB |
-| Structure (41 MB) | Open, count elements by type | 0.32 s | 0.92 s | 139 and 218 MB |
-| | Find elements by a property | 0.28 s | 1.16 s | 110 and 219 MB |
-| | Make all triangles | 0.31 s | 4.23 s | 139 and 973 MB |
-| | Clash check, everything | 0.39 s | 4.50 s | 178 and 1,038 MB |
-| Ventilation (74 MB) | Open, count elements by type | 0.57 s | 1.58 s | 250 and 355 MB |
-| | Find elements by a property | 0.60 s | 2.02 s | 199 and 355 MB |
-| | Make all triangles | 0.53 s | 9.73 s | 250 and 2,102 MB |
-| | Clash check, everything | 0.71 s | 10.45 s | 328 and 2,281 MB |
+| House (33 MB) | Open, count elements by type | 0.25 s | 0.88 s | 97 and 168 MB |
+| | Find elements by a property | 0.21 s | 0.99 s | 70 and 168 MB |
+| | Make all triangles | 0.25 s | 6.31 s | 98 and 1,469 MB |
+| | Clash check, everything | 0.90 s | 6.68 s | 175 and 1,521 MB |
+| Structure (41 MB) | Open, count elements by type | 0.38 s | 1.08 s | 140 and 206 MB |
+| | Find elements by a property | 0.34 s | 1.42 s | 110 and 206 MB |
+| | Make all triangles | 0.35 s | 4.66 s | 140 and 949 MB |
+| | Clash check, everything | 0.86 s | 4.97 s | 180 and 1,019 MB |
+| Ventilation (74 MB) | Open, count elements by type | 0.65 s | 1.79 s | 251 and 342 MB |
+| | Find elements by a property | 0.66 s | 2.36 s | 199 and 343 MB |
+| | Make all triangles | 0.67 s | 11.10 s | 251 and 2,087 MB |
+| | Clash check, everything | 0.67 s | 11.30 s | 262 and 2,266 MB |
 
-IfcOpenShell does more in the last two jobs: it cuts openings out of walls. The ventilation model has none, so there the work is the same. [bench/compare_ifcopenshell.py](bench/compare_ifcopenshell.py) runs the comparison and says which settings of IfcOpenShell it uses.
+Both programs cut the openings out of the walls and slabs. [bench/compare_ifcopenshell.py](bench/compare_ifcopenshell.py) runs the comparison and says which settings of IfcOpenShell it uses.
 
-The answers are close. plumb reported every one of the 7,068 clashes that IfcOpenShell reported, except 26 doors and windows in their own wall, which it leaves out. It reported 685 more. We measured the distance between the triangles of each of these pairs: 661 touch or cross. In 21, one element is inside the other. One is a refrigerator in a wall niche that plumb does not cut out. In two, round ducts are 0.2 mm apart.
+The answers are close. plumb reports every one of the 7,068 clashes that IfcOpenShell reports, except 2,233 pairs that belong together and that it leaves out on purpose: 2,199 joints between ducts, fittings, air terminals and devices, 30 doors, windows and skylights in their own wall or roof, and 4 stairs with their own flight or landing. The file itself joins all of these but 8, and those plumb tells by where they are. It reports 646 more. We measured the distance between the triangles of each of these pairs: 623 touch or cross, in 21 one element is inside the other, and in 2, round ducts are 0.2 mm apart.
 
 ## Development
 
