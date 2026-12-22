@@ -145,10 +145,10 @@ fn unknown_types_list_the_types() {
         page.hints,
         ["No element is of type 'IfcWal', 'IfcDoor'. Types in this model: 'IfcWall', 'IfcSlab', 'IfcBuilding', 'IfcSpace', 'IfcBuildingStorey'."]
     );
-    // One known type: the query found it, so there is nothing to say.
+    // One known type: the query found it, so the types of the model are not listed.
     let page = session.search_page(&types(&["IfcWal", "IfcSlab"]));
     assert_eq!(page.count, 1);
-    assert!(page.hints.is_empty());
+    assert_eq!(page.hints, ["No element is of type 'IfcWal'."]);
     // A known type that the other filters exclude is not blamed; an unknown one beside it is.
     let page = session.search_page(&Query {
         name: Some("zzz".into()),
@@ -443,9 +443,12 @@ fn a_name_description_or_global_id_that_nothing_has_is_named() {
         global_ids: ids.iter().map(|i| (*i).to_string()).collect(),
         ..Query::default()
     };
-    // Only the ids that no entry has are named, as they were given.
-    // A query that matches something has no hints; with a name that matches nothing it has one.
-    assert!(hints(ids(&["0000000000000000000010", "nope"])).is_empty());
+    // Only the ids that no entry has are named, as they were given, whether the query matches
+    // something or not.
+    assert_eq!(
+        hints(ids(&["0000000000000000000010", "nope"])),
+        ["No element has the GlobalId 'nope'."]
+    );
     let page = session.search_page(&Query {
         name: Some("Slab".into()),
         ..ids(&["0000000000000000000010", "nope"])
@@ -759,5 +762,73 @@ fn a_type_is_spelled_as_plumb_knows_it_or_as_the_user_wrote_it() {
             "The file has 1 'ifcsomethingodd', which plumb does not list as elements.",
             "No element is of type 'ifcfoo'. Types in this model: 'IfcWall', 'IfcSlab', 'IfcSpace', 'IfcBuildingStorey'."
         ]
+    );
+}
+
+#[test]
+fn a_name_in_a_list_that_matches_nothing_is_told_although_the_others_match() {
+    let model = model(&["Level 1"]);
+    // One name of the list is misspelled: the walls are found, and the hint says what is not there.
+    let page = model.search_page(&types(&["IfcWall", "IfcWallz", "IfcSlab", "ifcdoor"]));
+    assert_eq!(page.count, 3);
+    assert_eq!(page.hints, ["No element is of type 'IfcWallz', 'ifcdoor'."]);
+    // What the file has but plumb does not list has its own sentence, first.
+    let page = model.search_page(&types(&["IfcRelDefinesByProperties", "IfcSlab", "IfcFoo"]));
+    assert_eq!(
+        page.hints,
+        [
+            "The file has 4 'IfcRelDefinesByProperties', which plumb does not list as elements.",
+            "No element is of type 'IfcFoo'."
+        ]
+    );
+    // A list in which every name matches, and a single name, need no hint.
+    assert!(model
+        .search_page(&types(&["IfcWall", "IfcSlab", "IfcSpace"]))
+        .hints
+        .is_empty());
+    assert!(model.search_page(&types(&["IfcWall"])).hints.is_empty());
+
+    let ids = |ids: &[&str]| Query {
+        global_ids: ids.iter().map(|id| (*id).to_string()).collect(),
+        ..Query::default()
+    };
+    let page = model.search_page(&ids(&["0000000000000000000010", "0000000000000000000099"]));
+    assert_eq!(page.count, 1);
+    assert_eq!(
+        page.hints,
+        ["No element has the GlobalId '0000000000000000000099'."]
+    );
+}
+
+#[test]
+fn a_clash_set_says_which_of_its_types_match_nothing() {
+    let options = plumb_gen::GenOptions {
+        storeys: 1,
+        ..plumb_gen::GenOptions::default()
+    };
+    let text = plumb_gen::generate(&options).0;
+    let mut model = Session::from_bytes(text.as_bytes()).unwrap();
+    let clash = |model: &mut Session, a: &[&str], b: &[&str]| {
+        model.clash(&ClashSpec {
+            a: types(a),
+            b: Some(types(b)),
+            ..ClashSpec::default()
+        })
+    };
+    let right = clash(&mut model, &["IfcDuctSegment"], &["IfcBeam"]);
+    assert!(
+        right.total > 0 && right.hints.is_empty(),
+        "{:?}",
+        right.hints
+    );
+    let wrong = clash(&mut model, &["IfcDuctSegment"], &["IfcBeam", "IfcBeamm"]);
+    assert_eq!(wrong.total, right.total);
+    assert_eq!(wrong.hints, ["Set B: No element is of type 'IfcBeamm'."]);
+    // The other set is empty: each set is explained, A first.
+    let empty = clash(&mut model, &["IfcDuctSegment", "IfcPipe"], &["IfcFoo"]);
+    assert_eq!(empty.hints.len(), 2, "{:?}", empty.hints);
+    assert_eq!(empty.hints[0], "Set A: No element is of type 'IfcPipe'.");
+    assert!(
+        empty.hints[1].starts_with("Set B: No element is of type 'IfcFoo'. Types in this model:")
     );
 }

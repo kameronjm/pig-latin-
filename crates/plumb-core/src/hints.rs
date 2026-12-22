@@ -225,11 +225,47 @@ fn has_property_hits<'s>(ask: &'s Ask<'_>, filter: &PropertyFilter) -> Vec<&'s E
     ask.hits(&probe)
 }
 
-/// Hint 2: the type names that no entry of the model has (as before: a spatial type is an entry
-/// of the model even in a clash set, where it is not an element). A name that the file has
-/// entities of (openings, ports and the like) gets its own sentence, first; the others are named
-/// together.
+/// The hints of a query that matches something (v0.5.0): the types and the GlobalIds of its lists
+/// that no entry has. Without them a misspelled name in a list goes unnoticed, because the others
+/// match. The types of the model are not listed here: most of these answers are what was meant.
+pub(crate) fn unmatched_hints(
+    index: &IfcIndex,
+    file: &StepFile,
+    query: &Query,
+    search: bool,
+) -> Vec<String> {
+    let ask = Ask {
+        index,
+        file,
+        search,
+    };
+    let mut out = Vec::new();
+    if query.types.len() > 1 {
+        let (mut unlisted, missing) = unknown_types(&ask, &query.types);
+        out.append(&mut unlisted);
+        if !missing.is_empty() {
+            out.push(format!("No element is of type {}.", quoted(&missing)));
+        }
+    }
+    if query.global_ids.len() > 1 {
+        out.extend(global_id_hints(&ask, &query.global_ids));
+    }
+    out
+}
+
+/// Hint 2: the type names that no entry of the model has, with the types of the model.
 fn type_hints(ask: &Ask, types: &[String]) -> Vec<String> {
+    let (mut out, missing) = unknown_types(ask, types);
+    if !missing.is_empty() {
+        out.push(missing_types(ask, &missing));
+    }
+    out
+}
+
+/// The type names that no entry of the model has (as before: a spatial type is an entry of the
+/// model even in a clash set, where it is not an element). A name that the file has entities of
+/// (openings, ports and the like) gets a sentence; the others are returned after the sentences.
+fn unknown_types<'a>(ask: &Ask, types: &'a [String]) -> (Vec<String>, Vec<&'a str>) {
     let unknown: Vec<&str> = types
         .iter()
         .map(String::as_str)
@@ -241,11 +277,11 @@ fn type_hints(ask: &Ask, types: &[String]) -> Vec<String> {
             ask.index.search(ask.file, &probe).is_empty()
         })
         .collect();
-    if unknown.is_empty() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
+    if unknown.is_empty() {
+        return (out, missing);
+    }
     for (name, found) in unknown.iter().zip(file_counts(ask.file, &unknown)) {
         match found {
             Some(count) => out.push(format!(
@@ -255,10 +291,7 @@ fn type_hints(ask: &Ask, types: &[String]) -> Vec<String> {
             None => missing.push(name),
         }
     }
-    if !missing.is_empty() {
-        out.push(missing_types(ask, &missing));
-    }
-    out
+    (out, missing)
 }
 
 /// The sentence for type names that the file has no entity of, with the types of the model.
@@ -610,15 +643,23 @@ fn alone(query: &Query) -> Vec<(&'static str, Query)> {
     out
 }
 
-/// The hints of an empty clash set `label` ("A" or "B") that is built from `query`: why the
-/// query matches nothing, or else what its matches lack. The query hints start with `Set A: ` or
-/// `Set B: ` (v0.5.0).
+/// The hints of the clash set `label` ("A" or "B") that is built from `query`: when it is `empty`
+/// why the query matches nothing, or else what its matches lack; otherwise the names of its lists
+/// that match nothing. The query hints start with `Set A: ` or `Set B: ` (v0.5.0).
 pub(crate) fn set_hints(
     index: &IfcIndex,
     file: &StepFile,
     query: &Query,
     label: &str,
+    empty: bool,
 ) -> Vec<String> {
+    let labelled = |hints: Vec<String>| -> Vec<String> {
+        let hints = hints.into_iter();
+        hints.map(|hint| format!("Set {label}: {hint}")).collect()
+    };
+    if !empty {
+        return labelled(unmatched_hints(index, file, query, false));
+    }
     let unlimited = Query {
         limit: None,
         ..query.clone()
@@ -629,10 +670,7 @@ pub(crate) fn set_hints(
         if hints.is_empty() && index.elements().is_empty() {
             return vec![NO_ELEMENTS.to_string()];
         }
-        return hints
-            .into_iter()
-            .map(|hint| format!("Set {label}: {hint}"))
-            .collect();
+        return labelled(hints);
     }
     if query.limit == Some(0) {
         return vec![format!("Set {label} is empty because its limit is 0.")];

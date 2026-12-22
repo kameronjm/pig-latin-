@@ -209,11 +209,11 @@ impl Session {
         let matches = self.index.search(self.editor.file(), &unlimited);
         let count = matches.len();
         let shown = query.limit.map_or(count, |limit| limit.min(count));
-        // (v0.5.0) Why nothing matched; only computed then.
+        // (v0.5.0) Why nothing matched, or which names of a list did not.
         let hints = if count == 0 {
             hints::query_hints(&self.index, self.editor.file(), query, true)
         } else {
-            Vec::new()
+            hints::unmatched_hints(&self.index, self.editor.file(), query, true)
         };
         let elements = matches
             .into_iter()
@@ -344,26 +344,21 @@ impl Session {
         // (v0.5.0) Elements that are checked by their parts are explained first.
         let mut hints: Vec<String> = parts_a.into_iter().chain(parts_b).collect();
         let (size_a, size_b) = (set_a.len(), set_b.len());
-        // A `b` query that matches nothing leaves an empty set B; the engine would then run a
-        // single-set test, so no clashes are reported instead.
-        if set_a.is_empty() || (spec.b.is_some() && set_b.is_empty()) {
-            // (v0.5.0) Say why a set is empty: a wrong type name is not "all clear".
-            if set_a.is_empty() {
-                hints.extend(hints::set_hints(
-                    &self.index,
-                    self.editor.file(),
-                    &spec.a,
-                    "A",
-                ));
-            }
-            if let (Some(query), true) = (&spec.b, set_b.is_empty()) {
+        // (v0.5.0) Why a set is empty: a wrong type name is not "all clear", also not in a list.
+        for (label, query, size) in [("A", Some(&spec.a), size_a), ("B", spec.b.as_ref(), size_b)] {
+            if let Some(query) = query {
                 hints.extend(hints::set_hints(
                     &self.index,
                     self.editor.file(),
                     query,
-                    "B",
+                    label,
+                    size == 0,
                 ));
             }
+        }
+        // A `b` query that matches nothing leaves an empty set B; the engine would then run a
+        // single-set test, so no clashes are reported instead.
+        if set_a.is_empty() || (spec.b.is_some() && set_b.is_empty()) {
             return ClashReport {
                 set_a: size_a,
                 set_b: size_b,
