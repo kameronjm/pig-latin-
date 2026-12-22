@@ -2,7 +2,7 @@
 //! Ops validate everything they can before they change anything; a failing batch is
 //! rolled back by the editor from the journal.
 
-use plumb_ifc::{canonical_type_name, is_product_type, is_spatial_type};
+use plumb_ifc::{canonical_type_name, is_product_type, type_matches};
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
@@ -835,14 +835,11 @@ fn has_object_type(type_name: &str) -> bool {
     is_product_type(type_name) || type_name.eq_ignore_ascii_case("IFCPROJECT")
 }
 
-/// True if an entity of this type has a tag (argument 7) (v0.5.0): an element other than a
-/// spatial element, an annotation, a grid or a proxy, or a type object (a name ending in TYPE
+/// True if an entity of this type has a tag (argument 7) (v0.5.0): an IfcElement, or a type object (a name ending in TYPE
 /// or STYLE, but not a relationship nor a process, event or resource type).
 fn has_tag(type_name: &str) -> bool {
     let up = type_name.to_ascii_uppercase();
-    let element = is_product_type(type_name)
-        && !is_spatial_type(type_name)
-        && !matches!(up.as_str(), "IFCANNOTATION" | "IFCGRID" | "IFCPROXY");
+    let element = type_matches("IfcElement", type_name);
     let type_object = (up.ends_with("TYPE") || up.ends_with("STYLE"))
         && !up.starts_with("IFCREL")
         && !matches!(

@@ -3,6 +3,7 @@
 //!
 //! Contract: docs/ARCHITECTURE.md, section "plumb-ifc".
 
+mod schema;
 mod tables;
 
 use std::borrow::Cow;
@@ -29,21 +30,73 @@ fn upper(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// ASCII case-insensitive membership in a list of upper-case names.
-fn in_list(list: &[&str], name: &str) -> bool {
-    list.iter().any(|item| item.eq_ignore_ascii_case(name))
-}
-
 /// Canonical name table, keyed by upper-case IFC type name.
 fn canonical_map() -> &'static FxHashMap<&'static str, &'static str> {
     static MAP: OnceLock<FxHashMap<&'static str, &'static str>> = OnceLock::new();
     MAP.get_or_init(|| tables::CANONICAL.iter().copied().collect())
 }
 
-/// Product types other than spatial and opening types, keyed by upper-case name.
-fn product_set() -> &'static FxHashSet<&'static str> {
-    static SET: OnceLock<FxHashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| tables::PRODUCT.iter().copied().collect())
+/// What a product type is for plumb.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// A site, a building, a storey, a room and the like.
+    Spatial,
+    /// A hole in an element.
+    Opening,
+    /// Where a pipe or a cable is connected.
+    Port,
+    Other,
+}
+
+/// A row of the schema table.
+struct ProductType {
+    name: &'static str,
+    parents: &'static [&'static str],
+    kind: Kind,
+}
+
+/// The product types of the IFC schemas, keyed by upper-case name (v0.5.0).
+fn product_types() -> &'static FxHashMap<String, ProductType> {
+    static MAP: OnceLock<FxHashMap<String, ProductType>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let parents: FxHashMap<&str, &[&str]> = schema::PRODUCTS.iter().copied().collect();
+        let is_a = |name: &str, group: &str| {
+            let mut todo = vec![name];
+            while let Some(name) = todo.pop() {
+                if name == group {
+                    return true;
+                }
+                todo.extend(parents.get(name).copied().unwrap_or_default());
+            }
+            false
+        };
+        let rows = schema::PRODUCTS.iter().map(|&(name, parents)| {
+            let kind =
+                if is_a(name, "IfcSpatialElement") || is_a(name, "IfcSpatialStructureElement") {
+                    Kind::Spatial
+                } else if is_a(name, "IfcFeatureElementSubtraction") {
+                    Kind::Opening
+                } else if is_a(name, "IfcPort") {
+                    Kind::Port
+                } else {
+                    Kind::Other
+                };
+            let row = ProductType {
+                name,
+                parents,
+                kind,
+            };
+            (name.to_ascii_uppercase(), row)
+        });
+        rows.collect()
+    })
+}
+
+/// What a type is, if it is a product type.
+fn kind_of(type_name: &str) -> Option<Kind> {
+    product_types()
+        .get(&*upper(type_name))
+        .map(|product| product.kind)
 }
 
 /// `"WALL"` -> `"Wall"`: first character upper case, the rest lower case.
@@ -75,65 +128,50 @@ pub fn canonical_type_name(type_name: &str) -> String {
 /// (v0.5.0) The canonical name when plumb's table has the type, whatever its case; `None` for a
 /// type whose spelling plumb can only guess.
 pub fn known_type_name(type_name: &str) -> Option<&'static str> {
-    canonical_map().get(&*upper(type_name)).copied()
+    let up = upper(type_name);
+    let product = || product_types().get(&*up).map(|product| product.name);
+    canonical_map().get(&*up).copied().or_else(product)
 }
 
-/// True for product types (spatial and opening types included).
+/// True for product types (spatial and opening types included), but not for ports.
 pub fn is_product_type(type_name: &str) -> bool {
-    if is_spatial_type(type_name) || is_opening_type(type_name) {
-        return true;
-    }
-    let up = upper(type_name);
-    product_set().contains(&*up)
+    kind_of(type_name).is_some_and(|kind| kind != Kind::Port)
 }
 
 /// True for IfcSite, IfcBuilding, IfcBuildingStorey, IfcSpace and similar.
 pub fn is_spatial_type(type_name: &str) -> bool {
-    in_list(tables::SPATIAL, type_name)
+    kind_of(type_name) == Some(Kind::Spatial)
 }
 
-/// True for IfcOpeningElement, IfcOpeningStandardCase, IfcVoidingFeature.
+/// True for IfcOpeningElement, IfcVoidingFeature and the other types that take something away.
 pub fn is_opening_type(type_name: &str) -> bool {
-    in_list(tables::OPENING, type_name)
+    kind_of(type_name) == Some(Kind::Opening)
 }
 
-/// True if `query` equals `type_name` or names a group containing it.
+/// True if `query` equals `type_name` or names a type that it is derived from, in any version of
+/// the schema (v0.5.0), or a group of types.
 pub fn type_matches(query: &str, type_name: &str) -> bool {
     if query.eq_ignore_ascii_case(type_name) {
         return true;
     }
-    let t = type_name;
-    let q = upper(query);
-    match &*q {
-        "IFCWALL" => in_list(&["IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE"], t),
-        "IFCSLAB" => in_list(&["IFCSLABSTANDARDCASE", "IFCSLABELEMENTEDCASE"], t),
-        "IFCBEAM" => in_list(&["IFCBEAMSTANDARDCASE"], t),
-        "IFCCOLUMN" => in_list(&["IFCCOLUMNSTANDARDCASE"], t),
-        "IFCMEMBER" => in_list(&["IFCMEMBERSTANDARDCASE"], t),
-        "IFCPLATE" => in_list(&["IFCPLATESTANDARDCASE"], t),
-        "IFCDOOR" => in_list(&["IFCDOORSTANDARDCASE"], t),
-        "IFCWINDOW" => in_list(&["IFCWINDOWSTANDARDCASE"], t),
-        "IFCOPENINGELEMENT" => in_list(&["IFCOPENINGSTANDARDCASE"], t),
-        "IFCFURNISHINGELEMENT" => in_list(&["IFCFURNITURE", "IFCSYSTEMFURNITUREELEMENT"], t),
-        "IFCFLOWSEGMENT" => in_list(tables::FLOW_SEGMENT_GROUP, t),
-        "IFCFLOWFITTING" => in_list(tables::FLOW_FITTING_GROUP, t),
-        "IFCFLOWTERMINAL" => in_list(tables::FLOW_TERMINAL_GROUP, t),
-        "IFCDISTRIBUTIONELEMENT" => {
-            in_list(tables::DISTRIBUTION_ELEMENT_EXTRA, t)
-                || in_list(tables::FLOW_SEGMENT_GROUP, t)
-                || in_list(tables::FLOW_FITTING_GROUP, t)
-                || in_list(tables::FLOW_TERMINAL_GROUP, t)
+    match &*upper(query) {
+        "IFCPRODUCT" | "IFCOBJECT" | "IFCOBJECTDEFINITION" | "IFCROOT" => {
+            is_product_type(type_name)
         }
-        "IFCBUILDINGELEMENT" => {
-            in_list(tables::BUILDING_ELEMENT_GROUP_MEMBERS, t)
-                || in_list(tables::BUILDING_ELEMENT_EXTRA, t)
+        "IFCSPATIALELEMENT" | "IFCSPATIALSTRUCTUREELEMENT" => is_spatial_type(type_name),
+        _ => {
+            // Up from the type to all those that it is derived from.
+            let mut todo = vec![type_name];
+            while let Some(name) = todo.pop() {
+                if name.eq_ignore_ascii_case(query) {
+                    return true;
+                }
+                if let Some(product) = product_types().get(&*upper(name)) {
+                    todo.extend(product.parents);
+                }
+            }
+            false
         }
-        "IFCELEMENT" => {
-            is_product_type(t) && !is_spatial_type(t) && !in_list(tables::ELEMENT_GROUP_EXCLUDED, t)
-        }
-        "IFCPRODUCT" | "IFCOBJECT" | "IFCOBJECTDEFINITION" | "IFCROOT" => is_product_type(t),
-        "IFCSPATIALELEMENT" | "IFCSPATIALSTRUCTUREELEMENT" => is_spatial_type(t),
-        _ => false,
     }
 }
 
@@ -697,6 +735,13 @@ impl Joints {
                         self.pairs.extend([(a, part), (b, part)]);
                     }
                 }
+            }
+        } else if e.is("IFCRELCOVERSBLDGELEMENTS") {
+            // A finish and the wall, slab or duct that it is laid on.
+            if let Some(covered) = e.ref_at(4) {
+                let coverings = refs_of(e.arg(5)).into_iter();
+                self.pairs
+                    .extend(coverings.map(|covering| (covered, covering)));
             }
         }
     }
@@ -1344,6 +1389,16 @@ impl IfcIndex {
         let mut candidates: Vec<&ElementInfo> =
             self.elements.iter().chain(self.spatial.iter()).collect();
         candidates.sort_by_key(|info| info.id);
+        if !query.types.is_empty() {
+            // Each type of the model is looked up once.
+            let mut meant: FxHashMap<&str, bool> = FxHashMap::default();
+            candidates.retain(|info| {
+                let own = info.ifc_type.as_str();
+                *meant
+                    .entry(own)
+                    .or_insert_with(|| query.types.iter().any(|t| type_matches(t, own)))
+            });
+        }
         let storeys = query.storey.as_deref().map(|name| self.on_storey(name));
         let mut out = Vec::new();
         for info in candidates {
@@ -1385,8 +1440,8 @@ impl IfcIndex {
         names.into_iter().map(str::to_owned).collect()
     }
 
-    /// Whether an entry matches every condition of `query`; `storeys` are the names that its
-    /// storey filter means.
+    /// Whether an entry matches every condition of `query` but its types; `storeys` are the names
+    /// that its storey filter means.
     fn matches(
         &self,
         file: &StepFile,
@@ -1394,9 +1449,6 @@ impl IfcIndex {
         query: &Query,
         storeys: Option<&[String]>,
     ) -> bool {
-        if !query.types.is_empty() && !query.types.iter().any(|t| type_matches(t, &info.ifc_type)) {
-            return false;
-        }
         if let Some(name) = &query.name {
             match &info.name {
                 Some(own) if contains_ci(own, name) => {}

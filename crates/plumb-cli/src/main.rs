@@ -73,8 +73,9 @@ const CLASH_HELP: &str = r#"Example:
   plumb clash model.rvt --a IfcDuctSegment,IfcPipeSegment --b IfcBeam --tolerance 0.01
 
 At tolerance 0, elements that only touch are clashes too; 0.01 leaves out most of those. Elements
-that belong together are not checked against each other: a door and the wall it sits in, a pipe and
-the fitting that it is joined to, an element and its own parts.
+that belong together are not checked against each other: a door or a window and the wall or roof it
+sits in, a pipe and the fitting that it is joined to, walls that are joined at a corner, a floor and
+its finish, an element and its own parts.
 
 The worst clash comes first, those with an element that is only known as a box last; equal ones are
 in the order of their numbers. "overlap" (shown as "Hard overlap") is how deep the clash is: the

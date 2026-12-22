@@ -576,7 +576,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "clash".to_string(),
-            description: "Find hard clashes and clearance violations between two sets of elements in the open model. Clashes are listed worst first: hard clashes by overlap, the largest first, then clearance violations by distance, the closest first. The overlap of a hard clash is how deep it is: the narrowest width, in metres, of what the two elements have in common (0 for elements that only touch). At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
+            description: "Find hard clashes and clearance violations between two sets of elements in the open model. Clashes are listed worst first: hard clashes by overlap, the largest first, then clearance violations by distance, the closest first. The overlap of a hard clash is how deep it is: the narrowest width, in metres, of what the two elements have in common (0 for elements that only touch). At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. Elements that belong together are not checked against each other, such as a door and its wall, a pipe and its fitting, joined walls, or an element and its parts. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",

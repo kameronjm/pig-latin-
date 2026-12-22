@@ -15,14 +15,16 @@ IfcOpenShell is used in the fastest way found that gives a shape to every elemen
 iterator with one thread per core and the `hybrid-cgal-simple-opencascade` kernel, and its own clash
 engine with the triangle BVH backend. On the 33 MB sample, `cgal-simple` alone was about 20% faster
 but left every element with an opening without triangles, `cgal` took ten times as long, and the
-default kernel, OpenCASCADE, was stopped for lack of memory at 2.8 GB. Unlike IfcOpenShell, plumb
-does not cut openings out of walls and slabs.
+default kernel, OpenCASCADE, was stopped for lack of memory at 2.8 GB. Both programs cut openings
+out of walls and slabs.
 
 plumb leaves out pairs that belong together, and IfcOpenShell reports them: a door and the wall it
-sits in, a pipe and the fitting that the file joins it to, an element and its own parts. The last
+sits in, a pipe and the fitting that the file joins it to, a floor and its finish, an element and its
+own parts. The last
 column counts those pairs separately, by what IfcOpenShell reads in the file. For the geometry job
 it says whether both programs find the same bounding box of the whole model; that takes one more
-run, which is not timed. Wall time is the median of the runs. Memory is the largest resident set of
+run, which is not timed. With --json, the file also names the pairs that only one of the two reports,
+by GlobalId. Wall time is the median of the runs. Memory is the largest resident set of
 the process.
 """
 import argparse
@@ -69,6 +71,9 @@ def together(f):
         add(owner.get(r.RelatingPort), owner.get(r.RelatedPort))
     for r in f.by_type("IfcRelConnectsElements"):
         add(r.RelatingElement, r.RelatedElement)
+    for r in f.by_type("IfcRelCoversBldgElements"):
+        for covering in r.RelatedCoverings:
+            add(r.RelatingBuildingElement, covering)
     parts = {}
     for r in f.by_type("IfcRelAggregates"):
         parts.setdefault(r.RelatingObject, []).extend(r.RelatedObjects)
@@ -227,10 +232,14 @@ def main():
                 worker = [sys.executable, "-I", os.path.abspath(__file__), "--worker", "bounds", model]
                 rows["ifcopenshell"]["answer"]["bounds"] = json.loads(measure(worker)[2])
             p, i = rows["plumb"], rows["ifcopenshell"]
-            note = compare(job, p.pop("answer"), i.pop("answer"))
+            a, b = p.pop("answer"), i.pop("answer")
+            note, extra = compare(job, a, b), {}
+            if job == "clash":
+                x, y, own = ({tuple(pair) for pair in s} for s in (a["pairs"], b["pairs"], b["together"]))
+                extra = {"only_plumb": sorted(x - y), "only_ifcopenshell": sorted(y - x - own)}
             print(f"| {os.path.basename(model)} ({size:.0f} MB) | {job} | {p['median_s']:.2f} s | {i['median_s']:.2f} s | "
                   f"{i['median_s'] / p['median_s']:.1f}x | {p['peak_mb']:.0f} MB | {i['peak_mb']:.0f} MB | {note} |", flush=True)
-            results.append({"model": os.path.basename(model), "mb": size, "job": job, "answers": note, **rows})
+            results.append({"model": os.path.basename(model), "mb": size, "job": job, "answers": note, **extra, **rows})
     if args.json:
         with open(args.json, "w", encoding="utf-8") as out:
             json.dump({"plumb": version, "ifcopenshell": ifcopenshell.version, "cores": os.cpu_count(),

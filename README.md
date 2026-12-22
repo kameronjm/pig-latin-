@@ -176,7 +176,7 @@ clashes: 9 (showing 3)
   #687 IfcDuctSegment 'Duct L1-1' <-> #549 IfcBeam 'B-L1-26'  Hard overlap 0.3000 m at (18.000, 3.000, 3.000)
 ```
 
-Elements that belong together are not checked against each other: a door and the wall it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
+Elements that belong together are not checked against each other: a door or a window and the wall or roof it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, a floor and its finish, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
 
 Openings are cut out of walls and floors, so a pipe that passes through a sleeve or a shaft is no clash.
 

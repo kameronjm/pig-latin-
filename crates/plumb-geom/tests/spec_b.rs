@@ -1202,16 +1202,26 @@ fn extrusion_circle_profile_volume_and_area() {
 }
 
 #[test]
-fn extrusion_tapered_uses_swept_area_as_a_prism() {
-    // The contract says the tapered solid is built "the same, using SweptArea": a 4 x 2 prism of
-    // depth 3, volume 24, whatever the end profile (here 1 x 1) is.
+fn extrusion_tapered_runs_from_the_swept_area_to_the_end_area() {
+    // (v0.5.0) From 4 x 2 at the bottom to 1 x 1 at the top, 3 high: at the share t of the height
+    // the section is (4 - 3t)(2 - t), so the volume is 3 * (8 - 5 + 1) = 12.
     let f = model(&[
         rect(10, None, 4.0, 2.0),
         rect(13, None, 1.0, 1.0),
         dir3(11, 0.0, 0.0, 1.0),
         "#12=IFCEXTRUDEDAREASOLIDTAPERED(#10,$,#11,3.0,#13);".to_string(),
     ]);
-    close(item(&f, 12).volume(), 24.0);
+    close(item(&f, 12).volume(), 12.0);
+    // An end area with another number of corners, or none: a prism of the swept area.
+    for end in ["#14", "$", "#99"] {
+        let f = model(&[
+            rect(10, None, 4.0, 2.0),
+            circle(14, 1.0),
+            dir3(11, 0.0, 0.0, 1.0),
+            format!("#12=IFCEXTRUDEDAREASOLIDTAPERED(#10,$,#11,3.0,{end});"),
+        ]);
+        close(item(&f, 12).volume(), 24.0);
+    }
 }
 
 #[test]

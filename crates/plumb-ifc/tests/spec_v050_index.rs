@@ -793,3 +793,96 @@ fn openings_end_in_a_loop_of_parts() {
     assert_eq!(index.openings(10), [20]);
     assert_eq!(index.openings(11), [20]);
 }
+
+#[test]
+fn a_type_means_the_types_that_are_derived_from_it() {
+    // One of each kind of element that the tables of v0.4.3 did not have, and the groups that they
+    // are in, by IFC2X3, IFC4 and IFC4X3.
+    for (group, member) in [
+        ("IfcDistributionFlowElement", "IfcDuctSegment"),
+        ("IfcFlowController", "IfcValve"),
+        ("IfcFlowMovingDevice", "IfcPump"),
+        ("IfcFlowTreatmentDevice", "IfcDuctSilencer"),
+        ("IfcFlowTerminal", "IfcSpaceHeater"),
+        ("IfcFlowTerminal", "IfcStackTerminal"),
+        ("IfcFlowFitting", "IfcJunctionBox"),
+        ("IfcEnergyConversionDevice", "IfcTransformer"),
+        ("IfcDistributionControlElement", "IfcFlowInstrument"),
+        ("IfcDistributionElement", "IfcDistributionChamberElement"),
+        ("IfcElementComponent", "IfcBuildingElementPart"),
+        ("IfcElementComponent", "IfcReinforcingBar"),
+        ("IfcReinforcingElement", "IfcTendonAnchor"),
+        ("IfcFlowController", "IfcElectricDistributionPoint"),
+        ("IfcElement", "IfcElectricalElement"),
+        ("IfcBuiltElement", "IfcRail"),
+        ("IfcBuiltElement", "IfcWall"),
+        ("IfcBuildingElement", "IfcRail"),
+        ("IfcDeepFoundation", "IfcPile"),
+        ("IfcElement", "IfcProjectionElement"),
+    ] {
+        assert!(type_matches(group, member), "{member} is an {group}");
+        assert!(type_matches(&group.to_uppercase(), &member.to_uppercase()));
+        assert!(!type_matches(member, group), "{group} is no {member}");
+        assert!(type_matches("IfcProduct", member), "{member}");
+    }
+    for (group, other) in [
+        ("IfcFlowTerminal", "IfcValve"),
+        ("IfcBuildingElement", "IfcReinforcingBar"),
+        ("IfcBuildingElement", "IfcBuildingElementPart"),
+        ("IfcElement", "IfcStructuralCurveMember"),
+        ("IfcElement", "IfcDistributionPort"),
+        ("IfcProduct", "IfcDistributionPort"),
+        ("IfcElement", "IfcFoo"),
+        ("IfcFoo", "IfcWall"),
+    ] {
+        assert!(!type_matches(group, other), "{other} is no {group}");
+    }
+}
+
+#[test]
+fn elements_of_every_product_type_are_listed() {
+    let types = [
+        "IfcJunctionBox",
+        "IfcDistributionChamberElement",
+        "IfcElectricDistributionBoard",
+        "IfcMedicalDevice",
+        "IfcPavement",
+        "IfcTendonAnchor",
+        "IfcStructuralCurveMember",
+        "IfcElectricDistributionPoint",
+    ];
+    let mut body = String::new();
+    for (id, name) in (10..).zip(types) {
+        body.push_str(&format!(
+            "#{id}={}('{}',$,'E',$,$,$,$,$,$);\n",
+            name.to_uppercase(),
+            gid(id)
+        ));
+    }
+    body.push_str(&format!(
+        "#30=IFCDISTRIBUTIONPORT('{}',$,'P',$,$,$,$,$);\n",
+        gid(30)
+    ));
+    body.push_str(&format!(
+        "#31=IFCEARTHWORKSCUT('{}',$,'C',$,$,$,$,$,$);\n",
+        gid(31)
+    ));
+    body.push_str(&format!(
+        "#32=IFCMARINEPART('{}',$,'M',$,$,$,$,$,$,$,$);\n",
+        gid(32)
+    ));
+    let file = file("IFC4X3_ADD2", &body);
+    let index = IfcIndex::build(&file);
+    let listed: Vec<&str> = index
+        .elements()
+        .iter()
+        .map(|e| e.ifc_type.as_str())
+        .collect();
+    assert_eq!(listed, types);
+    let spatial: Vec<&str> = index
+        .spatial()
+        .iter()
+        .map(|e| e.ifc_type.as_str())
+        .collect();
+    assert_eq!(spatial, ["IfcMarinePart"]);
+}

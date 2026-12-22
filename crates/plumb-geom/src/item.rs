@@ -166,7 +166,7 @@ fn fan(n: usize) -> Vec<[u32; 3]> {
         .collect()
 }
 
-/// IfcExtrudedAreaSolid (the tapered variant uses SweptArea for both caps).
+/// IfcExtrudedAreaSolid, and the tapered variant, whose top cap has an outline of its own.
 fn extruded(
     file: &StepFile,
     id: EntityId,
@@ -193,11 +193,20 @@ fn extruded(
         return Ok(Mesh::new());
     }
     let v = scale(dir, depth / dir_len);
-    let mut mesh = swept_outline(&outline, &caps, v);
+    // (v0.5.0) The corners of a tapered solid's caps belong together one by one.
+    let end = if e.is("IFCEXTRUDEDAREASOLIDTAPERED") {
+        let end = target(file, id, e.arg(4), "EndSweptArea");
+        end.and_then(|end| profile(file, end.id, opts, st))
+            .ok()
+            .filter(|end| end.len() == outline.len())
+    } else {
+        None
+    };
+    let mut mesh = swept_outline(&outline, end.as_deref().unwrap_or(&outline), &caps, v);
     // (v0.5.0) The holes of the profile go through the solid.
     let through: Vec<Mesh> = holes(file, swept.id, opts, st)?
         .iter()
-        .map(|hole| swept_outline(hole, &crate::tri::triangulate_polygon(hole), v))
+        .map(|hole| swept_outline(hole, hole, &crate::tri::triangulate_polygon(hole), v))
         .collect();
     if !through.is_empty() {
         mesh = cut_openings(&mesh, &through);
@@ -209,10 +218,11 @@ fn extruded(
     Ok(mesh)
 }
 
-/// The solid that a counter-clockwise outline in the xy plane sweeps along `v`, turned outwards.
-fn swept_outline(outline: &[[f64; 2]], caps: &[[u32; 3]], v: Vec3) -> Mesh {
+/// The solid between a counter-clockwise outline in the xy plane and `end`, an outline with as many
+/// corners, moved by `v`; turned outwards.
+fn swept_outline(outline: &[[f64; 2]], end: &[[f64; 2]], caps: &[[u32; 3]], v: Vec3) -> Mesh {
     let bottom: Vec<Vec3> = outline.iter().map(|p| [p[0], p[1], 0.0]).collect();
-    let top: Vec<Vec3> = bottom.iter().map(|p| add(*p, v)).collect();
+    let top: Vec<Vec3> = end.iter().map(|p| add([p[0], p[1], 0.0], v)).collect();
     let mut mesh = prism(&bottom, &top, caps);
     orient_outward(&mut mesh);
     mesh

@@ -1,8 +1,7 @@
 //! Acceptance tests for how deep a hard clash is (v0.5.0, docs/ARCHITECTURE.md, plumb-clash,
 //! `overlap`). The reference computes the common part of two convex solids exactly, by
-//! enumerating the corners of the intersection of their half-spaces, and then the widths along
-//! x, y, z and the normals of the triangles that meet the other solid. It shares no code with the
-//! engine.
+//! enumerating the corners of the intersection of their half-spaces, and then its narrowest width:
+//! across a face, or across two edges. It shares no code with the engine.
 
 use plumb_clash::{Clash, ClashEngine, ClashKind, ClashTest, Mesh, Vec3};
 
@@ -222,18 +221,6 @@ impl Solid {
         }
     }
 
-    fn aabb(&self) -> ([f64; 3], [f64; 3]) {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in &self.verts {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v[k]);
-                hi[k] = hi[k].max(v[k]);
-            }
-        }
-        (lo, hi)
-    }
-
     fn inside(&self, p: Vec3) -> bool {
         self.planes.iter().all(|&(n, c)| dot(n, p) - c <= 1e-7)
     }
@@ -278,10 +265,10 @@ fn meets_surface(t: &[Vec3; 3], o: &Solid) -> bool {
     })
 }
 
-/// Reference depth of two convex solids: `None` if they share no point, else the smallest of the
-/// common box's sides and the widths of the common part along x, y, z and the normals of the
-/// triangles that meet the other solid (or of the inner solid's triangles, when no surfaces meet).
-fn reference(a: &Solid, b: &Solid) -> Option<f64> {
+/// Reference depth of two convex solids: `None` if they share no point, else the narrowest width of
+/// the common part, and the narrowest along x, y, z and the normals of its faces only, with the
+/// number of these normals (one and its opposite count once).
+fn reference(a: &Solid, b: &Solid) -> Option<(f64, f64, usize)> {
     let mut planes = a.planes.clone();
     planes.extend(b.planes.iter().copied());
     let mut corners: Vec<Vec3> = Vec::new();
@@ -307,45 +294,48 @@ fn reference(a: &Solid, b: &Solid) -> Option<f64> {
     if corners.is_empty() {
         return None;
     }
-    let mut dirs: Vec<Vec3> = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let mut meeting = 0;
+    // A corner is found once for every three planes through it.
+    corners.sort_by(|p, q| p.partial_cmp(q).expect("finite"));
+    corners.dedup_by(|p, q| sub(*p, *q).iter().all(|x| x.abs() < 1e-9));
+    let width = |d: Vec3| {
+        let along = corners.iter().map(|p| dot(*p, d));
+        let (lo, hi) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
+            (lo.min(s), hi.max(s))
+        });
+        hi - lo
+    };
+    let mut normals: Vec<Vec3> = Vec::new();
     for (s, o) in [(a, b), (b, a)] {
         for t in &s.tris {
             let tv = t.map(|v| s.verts[v as usize]);
-            if meets_surface(&tv, o) {
-                meeting += 1;
-                dirs.push(norm(cross(sub(tv[1], tv[0]), sub(tv[2], tv[0]))));
+            let n = norm(cross(sub(tv[1], tv[0]), sub(tv[2], tv[0])));
+            let same = |m: &Vec3| dot(*m, n).abs() > 1.0 - 1e-15;
+            let bounds = tv.iter().any(|v| o.inside(*v)) || meets_surface(&tv, o);
+            if bounds && !normals.iter().any(same) {
+                normals.push(n);
             }
         }
     }
-    if meeting == 0 {
-        // The surfaces do not meet, so the inner solid's normals count.
-        let inner = if a.verts.iter().all(|v| b.inside(*v)) {
-            a
-        } else {
-            b
-        };
-        for t in &inner.tris {
-            let tv = t.map(|v| inner.verts[v as usize]);
-            dirs.push(norm(cross(sub(tv[1], tv[0]), sub(tv[2], tv[0]))));
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let flat = axes.into_iter().chain(normals.iter().copied());
+    let across_faces = flat.map(width).fold(f64::INFINITY, f64::min);
+    // Every edge of the common part joins two corners, so its narrowest direction is among those
+    // that are perpendicular to two such lines; the normals of its faces are, too.
+    let mut lines: Vec<Vec3> = Vec::new();
+    for (i, p) in corners.iter().enumerate() {
+        lines.extend(corners[i + 1..].iter().map(|q| sub(*q, *p)));
+    }
+    let mut narrowest = across_faces;
+    for (i, &e) in lines.iter().enumerate() {
+        for &f in &lines[i + 1..] {
+            let d = cross(e, f);
+            let len = dot(d, d).sqrt();
+            if len > 1e-9 {
+                narrowest = narrowest.min(width(scale(d, 1.0 / len)));
+            }
         }
     }
-    let (alo, ahi) = a.aabb();
-    let (blo, bhi) = b.aabb();
-    let mut depth = f64::INFINITY;
-    for k in 0..3 {
-        depth = depth.min(ahi[k].min(bhi[k]) - alo[k].max(blo[k]));
-    }
-    for d in dirs {
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in &corners {
-            let s = dot(*p, d);
-            lo = lo.min(s);
-            hi = hi.max(s);
-        }
-        depth = depth.min(hi - lo);
-    }
-    Some(depth.max(0.0))
+    Some((narrowest.max(0.0), across_faces.max(0.0), normals.len()))
 }
 
 /// Engine clashes of two meshes with ids 1 and 2, `a` first.
@@ -387,9 +377,8 @@ fn random_solid(r: &mut Rng) -> Solid {
 #[test]
 fn depth_of_random_convex_solids_matches_the_exact_common_part() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
-    let mut clashes = 0;
-    let mut touches = 0;
-    for _ in 0..2500 {
+    let (mut clashes, mut touches, mut across_edges) = (0, 0, 0);
+    for _ in 0..1500 {
         let (a, b) = (random_solid(&mut r), random_solid(&mut r));
         let (ma, mb) = (a.mesh(), b.mesh());
         let expect = reference(&a, &b);
@@ -397,24 +386,30 @@ fn depth_of_random_convex_solids_matches_the_exact_common_part() {
             let found = run(x, y, 0.0);
             match expect {
                 None => assert!(found.is_empty(), "a clash the reference does not see"),
-                Some(d) => {
+                Some((narrowest, across_faces, normals)) => {
                     assert_eq!(found.len(), 1, "one hard clash expected");
                     assert_eq!(found[0].kind, ClashKind::Hard);
+                    let got = found[0].overlap;
+                    let most = if normals <= 8 {
+                        narrowest
+                    } else {
+                        across_faces
+                    };
                     assert!(
-                        (found[0].overlap - d).abs() <= 1e-7,
-                        "overlap {} expected {d}",
-                        found[0].overlap
+                        got >= narrowest - 1e-7 && got <= most + 1e-7 && got >= 0.0,
+                        "overlap {got}, not from {narrowest} to {most} ({normals} normals)"
                     );
-                    assert!(found[0].overlap >= 0.0);
                 }
             }
         }
-        if let Some(d) = expect {
+        if let Some((d, across_faces, _)) = expect {
             clashes += 1;
             touches += usize::from(d <= 1e-6);
+            across_edges += usize::from(d < across_faces - 1e-3);
         }
     }
-    assert!(clashes > 250, "too few clashing cases: {clashes}");
+    assert!(clashes > 150, "too few clashing cases: {clashes}");
+    assert!(across_edges > 20, "too few across edges: {across_edges}");
     assert!(touches < clashes, "every case touches");
 }
 
@@ -479,7 +474,7 @@ fn touching_solids_have_no_depth() {
                 run(&ma, &mb, 0.0).is_empty(),
                 "a contact the reference does not see"
             ),
-            Some(d) => {
+            Some((d, _, _)) => {
                 assert!(d <= 1e-6, "reference touch depth {d}");
                 for (x, y) in [(&ma, &mb), (&mb, &ma)] {
                     let found = run(x, y, 0.0);
@@ -585,14 +580,48 @@ fn tolerance_keeps_deep_clashes_and_drops_the_rest_exactly_at_the_depth() {
     let mut r = Rng(0xDEAD_BEEF_0BAD_F00D);
     for _ in 0..800 {
         let (a, b) = (random_solid(&mut r), random_solid(&mut r));
-        let Some(d) = reference(&a, &b) else { continue };
+        let Some((d, across_faces, normals)) = reference(&a, &b) else {
+            continue;
+        };
         let tol = r.range(0.0, 0.5);
-        if (d - tol).abs() < 1e-6 {
+        // With many faces the engine looks across faces only.
+        let most = if normals <= 8 { d } else { across_faces };
+        if tol > d - 1e-6 && tol < most + 1e-6 {
             continue;
         }
         let reported = run(&a.mesh(), &b.mesh(), tol).len();
         assert_eq!(reported, usize::from(d >= tol), "depth {d} tolerance {tol}");
     }
+}
+
+#[test]
+fn a_corner_in_the_middle_of_an_edge_does_not_open_a_solid() {
+    // Two slanted bars, one of them with two corners more on an edge, on one side of it only: the
+    // faces on both sides share the edge, though no two of their sides are equal.
+    let h = 0.015;
+    let s = 3.0_f64.sqrt().recip();
+    let plain = bar([s, s, s], h);
+    let other = bar([-s, s, s], h);
+    let depth = run(&plain, &other, 0.0)[0].overlap;
+    let mut more = plain;
+    let t = more.triangles[0];
+    let first = more.positions.len() as u32;
+    let (p, q) = (more.positions[t[0] as usize], more.positions[t[1] as usize]);
+    for share in [1.0 / 3.0, 0.5] {
+        more.positions
+            .push([0, 1, 2].map(|k| p[k] + share * (q[k] - p[k])));
+    }
+    more.triangles[0] = [t[0], first, t[2]];
+    more.triangles.push([first + 1, t[1], t[2]]);
+    more.triangles.push([first, first + 1, t[2]]);
+    for (x, y) in [(&more, &other), (&other, &more)] {
+        let overlap = run(x, y, 0.0)[0].overlap;
+        assert!((overlap - depth).abs() < 1e-9, "{overlap} != {depth}");
+    }
+    // Without the triangle between the two corners there is a hole, and the common box counts.
+    more.triangles.pop();
+    let open = run(&more, &other, 0.0)[0].overlap;
+    assert!(open > depth + 1e-3, "{open}, {depth} when closed");
 }
 
 #[test]

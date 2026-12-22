@@ -15,6 +15,11 @@ use std::collections::BTreeMap;
 /// Most normal directions taken from triangles; x, y and z are always taken as well.
 const MAX_NORMALS: usize = 64;
 
+/// The directions between two edges of the common part are looked at when it has no more faces with
+/// different normals than this: their number grows with the fourth power, and a round part is
+/// measured well enough by its many normals.
+const MAX_EDGE_NORMALS: usize = 8;
+
 /// Two unit directions closer than this (per coordinate) count as the same direction. A direction
 /// and its opposite are the same direction here, since the width does not depend on the sign.
 const SAME_DIR: f64 = 1e-9;
@@ -30,8 +35,8 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
     let common = a.aabb.intersection(&b.aabb);
     let mut hits = Hits::default();
     walk(a, b, &common, &mut hits);
-    let a_inside = add_inside(a, b, &mut hits.points);
-    let b_inside = add_inside(b, a, &mut hits.points);
+    add_inside(a, b, &common, &mut hits.points, &mut hits.in_a);
+    add_inside(b, a, &common, &mut hits.points, &mut hits.in_b);
     if hits.points.is_empty() {
         // Nothing meets and no vertex lies inside: the surfaces only touch.
         return 0.0;
@@ -41,19 +46,18 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
     hits.in_a.dedup();
     hits.in_b.sort_unstable();
     hits.in_b.dedup();
+    // The faces of the common part: the triangles that meet one of the other mesh, and those with a
+    // corner inside of it (all of them when one solid lies inside the other).
     let mut normals = Vec::new();
-    if hits.in_a.is_empty() && hits.in_b.is_empty() {
-        // The surfaces do not meet, so one solid lies inside the other: its normals count.
-        if a_inside > 0 {
-            push_normals(a.mesh, None, &mut normals);
-        } else if b_inside > 0 {
-            push_normals(b.mesh, None, &mut normals);
-        }
-    } else {
-        push_normals(a.mesh, Some(&hits.in_a), &mut normals);
-        push_normals(b.mesh, Some(&hits.in_b), &mut normals);
+    push_normals(a.mesh, &hits.in_a, &mut normals);
+    push_normals(b.mesh, &hits.in_b, &mut normals);
+    let mut dirs = directions(normals);
+    if dirs.len() <= MAX_EDGE_NORMALS {
+        // The narrowest way through a solid with flat faces is across one of them, or across two
+        // of its edges, which run where two faces meet.
+        let edges = crossings(&dirs);
+        dirs.extend(crossings(&edges));
     }
-    let dirs = directions(normals);
     // Widths are measured from the first corner, so that the subtraction keeps its digits far
     // from the origin.
     let origin = hits.points[0];
@@ -80,12 +84,28 @@ fn sort_points(points: &mut Vec<Vec3>) {
     points.dedup();
 }
 
+/// The unit vectors perpendicular to two of the directions, for every pair that is not parallel.
+fn crossings(dirs: &[Vec3]) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::new();
+    for (i, &d) in dirs.iter().enumerate() {
+        for &e in &dirs[i + 1..] {
+            let c = cross(d, e);
+            if length(c) > 1e-6 {
+                out.push(normalize(c));
+            }
+        }
+    }
+    out
+}
+
 /// True if every edge of the valid triangles is used by two of them, or by four and so on where
 /// several solids of one element touch. Positions that are equal after rounding to 1e-7 m count as
 /// one vertex, as in the engine's search structure. The directions of the triangles are not looked
-/// at: a face turned over still closes the surface.
+/// at: a face turned over still closes the surface. An edge may also be shared by several shorter
+/// ones that lie on it, as where a file puts a corner in the middle of another face's side.
 pub(crate) fn is_closed(mesh: &Mesh) -> bool {
     let mut ids: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+    let mut points: Vec<Vec3> = Vec::new();
     let mut edges: Vec<(u32, u32)> = Vec::new();
     for t in &mesh.triangles {
         let Some(v) = valid(mesh, t) else {
@@ -96,6 +116,9 @@ pub(crate) fn is_closed(mesh: &Mesh) -> bool {
             let key = p.map(|c| (c * 1e7).round() as i64);
             let next = ids.len() as u32;
             *slot = *ids.entry(key).or_insert(next);
+            if *slot as usize == points.len() {
+                points.push(p);
+            }
         }
         if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
             continue;
@@ -104,20 +127,56 @@ pub(crate) fn is_closed(mesh: &Mesh) -> bool {
             edges.push((u.min(x), u.max(x)));
         }
     }
+    let odd = used_oddly(&mut edges);
+    !edges.is_empty() && (odd.is_empty() || used_oddly(&mut split_edges(&odd, &points)).is_empty())
+}
+
+/// Sorts the edges and returns those that occur an odd number of times, once each.
+fn used_oddly(edges: &mut [(u32, u32)]) -> Vec<(u32, u32)> {
     edges.sort_unstable();
-    let mut i = 0;
-    while i < edges.len() {
-        let e = edges[i];
-        let mut uses = 0;
-        while i < edges.len() && edges[i] == e {
-            uses += 1;
-            i += 1;
-        }
-        if uses % 2 != 0 {
-            return false;
+    edges
+        .chunk_by(|a, b| a == b)
+        .filter(|same| same.len() % 2 != 0)
+        .map(|same| same[0])
+        .collect()
+}
+
+/// Splits edges at the ends of the others that lie on them. Too many of them are left as they
+/// are: a mesh with so many loose edges is open, or not worth the time.
+fn split_edges(edges: &[(u32, u32)], points: &[Vec3]) -> Vec<(u32, u32)> {
+    /// A point closer than this (m) to an edge lies on it.
+    const ON_EDGE: f64 = 2e-7;
+    if edges.len() > 2000 {
+        return edges.to_vec();
+    }
+    let mut ends: Vec<u32> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut out = Vec::new();
+    for &(a, b) in edges {
+        let (p, way) = (
+            points[a as usize],
+            sub(points[b as usize], points[a as usize]),
+        );
+        let len = length(way);
+        let mut on: Vec<(f64, u32)> = ends
+            .iter()
+            .filter(|&&i| i != a && i != b)
+            .filter_map(|&i| {
+                let to = sub(points[i as usize], p);
+                let far = dot(to, way) / len;
+                let off = sub(to, [0, 1, 2].map(|k| way[k] / len * far));
+                (far > 0.0 && far < len && length(off) <= ON_EDGE).then_some((far, i))
+            })
+            .collect();
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut from = a;
+        for i in on.into_iter().map(|(_, i)| i).chain([b]) {
+            out.push((from.min(i), from.max(i)));
+            from = i;
         }
     }
-    !edges.is_empty()
+    out
 }
 
 /// What the walk over two hierarchies collects.
@@ -238,18 +297,44 @@ fn split_a(x: &Node, y: &Node) -> bool {
     }
 }
 
-/// Adds the vertices of `p` that lie inside `other`; returns how many.
-fn add_inside(p: &Prep<'_>, other: &Prep<'_>, points: &mut Vec<Vec3>) -> usize {
-    let mut count = 0;
-    for &v in used_vertices(p.ix) {
-        let q = p.mesh.positions[v as usize];
-        let in_box = (0..3).all(|k| q[k] >= other.aabb.min[k] && q[k] <= other.aabb.max[k]);
-        if in_box && point_in(q, other) {
-            points.push(q);
-            count += 1;
-        }
+/// Adds the vertices of `p` that lie inside `other` to `points`, and the triangles that have such a
+/// corner to `tris`; they are faces of the common part, also when they meet no triangle of `other`.
+fn add_inside(
+    p: &Prep<'_>,
+    other: &Prep<'_>,
+    common: &Aabb,
+    points: &mut Vec<Vec3>,
+    tris: &mut Vec<u32>,
+) {
+    let inside: Vec<u32> = used_vertices(p.ix)
+        .iter()
+        .copied()
+        .filter(|&v| {
+            let q = p.mesh.positions[v as usize];
+            let in_box = (0..3).all(|k| q[k] >= other.aabb.min[k] && q[k] <= other.aabb.max[k]);
+            in_box && point_in(q, other)
+        })
+        .collect();
+    if inside.is_empty() {
+        return;
     }
-    count
+    points.extend(inside.iter().map(|&v| p.mesh.positions[v as usize]));
+    let mut nodes = vec![0];
+    while let Some(n) = nodes.pop() {
+        let node = &p.ix.bvh.nodes[n];
+        if !overlaps_eps(&node.bounds, common) {
+            continue;
+        }
+        if !node.is_leaf() {
+            nodes.extend([n + 1, node.right as usize]);
+            continue;
+        }
+        let has_one = |t: &u32| {
+            let corners = p.mesh.triangles[*t as usize];
+            corners.iter().any(|v| inside.binary_search(v).is_ok())
+        };
+        tris.extend(p.ix.bvh.leaf(node).iter().copied().filter(has_one));
+    }
 }
 
 /// Corners of triangle `t` of `mesh`; `t` must index a valid triangle.
@@ -483,18 +568,12 @@ fn clip(lo: &mut f64, hi: &mut f64, g0: f64, g1: f64) -> bool {
     *lo <= *hi
 }
 
-/// Appends the normals (with twice the area) of the triangles of `mesh` that are listed in `ids`,
-/// or of all its valid triangles when `ids` is `None`. Degenerate triangles have no normal.
-fn push_normals(mesh: &Mesh, ids: Option<&[u32]>, out: &mut Vec<(f64, Vec3)>) {
-    let mut add = |t: &[u32; 3]| {
-        if let Some((n, len)) = valid(mesh, t).and_then(|v| unit_normal(&v)) {
-            out.push((len, n));
-        }
-    };
-    match ids {
-        Some(list) => list.iter().for_each(|&i| add(&mesh.triangles[i as usize])),
-        None => mesh.triangles.iter().for_each(&mut add),
-    }
+/// Appends the normals (with twice the area) of the triangles of `mesh` that are listed in `ids`.
+/// Degenerate triangles have no normal.
+fn push_normals(mesh: &Mesh, ids: &[u32], out: &mut Vec<(f64, Vec3)>) {
+    let triangles = ids.iter().map(|&i| &mesh.triangles[i as usize]);
+    let normals = triangles.filter_map(|t| valid(mesh, t).and_then(|v| unit_normal(&v)));
+    out.extend(normals.map(|(n, len)| (len, n)));
 }
 
 /// The unit directions of the largest triangles first, each line once (a direction and its

@@ -1235,9 +1235,9 @@ fn extruded_concave_l_polyline_has_exact_volume() {
 }
 
 #[test]
-fn extruded_tapered_uses_swept_area_as_uniform_prism() {
-    // Tapered variant: SweptArea gives the cross-section. With identical end profile the
-    // volume is 6 * 4 = 24, and the solid is a closed outward prism.
+fn extruded_tapered_with_the_same_end_is_a_prism() {
+    // Tapered variant with an identical end profile: the volume is 6 * 4 = 24, and the solid is a
+    // closed outward prism.
     let mut d = Doc::new();
     let p = rect_profile(&mut d, 2.0, 3.0, None);
     let dr = dir3(&mut d, [0.0, 0.0, 1.0]);

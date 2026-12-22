@@ -382,6 +382,46 @@ fn l_outline(x: f64, y: f64) -> Vec<[f64; 2]> {
 }
 
 #[test]
+fn an_opening_of_parts_that_touch_is_cut() {
+    // An L of two boxes that share a face, then three boxes around one edge, then two that only
+    // share an edge or a corner: each box is a part of its own.
+    let body = grid_box([0.0; 3], [4.0, 3.0, 2.0], 1);
+    let l = [
+        ([1.0, 0.5, 0.0], [2.0, 1.0, 2.0]),
+        ([1.0, 1.0, 0.0], [1.5, 2.0, 2.0]),
+    ];
+    let corner = [
+        ([1.0, 1.0, 0.5], [2.0, 2.0, 1.5]),
+        ([2.0, 1.0, 0.5], [3.0, 2.0, 1.5]),
+        ([2.0, 2.0, 0.5], [3.0, 2.5, 1.5]),
+    ];
+    let edge = [
+        ([1.0, 1.0, 0.5], [2.0, 2.0, 1.5]),
+        ([2.0, 2.0, 0.5], [3.0, 2.5, 1.5]),
+    ];
+    let point = [
+        ([1.0, 1.0, 0.5], [2.0, 2.0, 1.0]),
+        ([2.0, 2.0, 1.0], [3.0, 2.5, 1.5]),
+    ];
+    for (boxes, volume) in [
+        (&l[..], 1.0 + 1.0),
+        (&corner[..], 1.0 + 1.0 + 0.5),
+        (&edge[..], 1.0 + 0.5),
+        (&point[..], 0.5 + 0.25),
+    ] {
+        for n in [1, 2] {
+            let mut opening = Mesh::new();
+            for (lo, hi) in boxes {
+                append(&mut opening, &grid_box(*lo, *hi, n));
+            }
+            let out = cut_openings(&body, &[opening]);
+            assert_volume(&out, 24.0 - volume);
+            assert!(is_closed(&out));
+        }
+    }
+}
+
+#[test]
 fn a_prism_over_any_outline_is_cut() {
     let body = grid_box([0.0; 3], [4.0, 3.0, 2.0], 1);
     // An L-shaped prism is not convex, but it is a prism: 0.75 x 0.5 goes away, inside the body.

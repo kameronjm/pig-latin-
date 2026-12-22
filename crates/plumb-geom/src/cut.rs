@@ -138,7 +138,7 @@ fn convex_parts(opening: &Mesh, shift: Vec3) -> Vec<Convex> {
         .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
         .collect();
     let mut parts = Vec::new();
-    for group in components(&tris) {
+    for group in components(&tris, &welder.points) {
         match convex_part(&group, &welder.points) {
             Some(part) => parts.push(part),
             None => parts.extend(prism_parts(&group, &welder.points)),
@@ -265,12 +265,20 @@ pub(crate) fn without_holes(outer: &[Vec3], inner: &[Vec<Vec3>]) -> Mesh {
     to_mesh(&boxed(&tris))
 }
 
-/// Groups triangles into the sets that are joined by shared edges.
-fn components(tris: &[[u32; 3]]) -> Vec<Vec<[u32; 3]>> {
+/// Groups triangles into the solids that they bound: two triangles belong together when they meet at
+/// an edge with the inside between them.
+fn components(tris: &[[u32; 3]], points: &[Vec3]) -> Vec<Vec<[u32; 3]>> {
     let mut by_edge: FxHashMap<(u32, u32), Vec<usize>> = FxHashMap::default();
     for (t, tri) in tris.iter().enumerate() {
         for key in edge_keys(*tri) {
             by_edge.entry(key).or_default().push(t);
+        }
+    }
+    let mut beside: Vec<Vec<usize>> = vec![Vec::new(); tris.len()];
+    for (edge, around) in &by_edge {
+        for (a, b) in neighbours(*edge, around, tris, points) {
+            beside[a].push(b);
+            beside[b].push(a);
         }
     }
     let mut seen = vec![false; tris.len()];
@@ -283,21 +291,60 @@ fn components(tris: &[[u32; 3]]) -> Vec<Vec<[u32; 3]>> {
         let mut stack = vec![start];
         let mut group = Vec::new();
         while let Some(t) = stack.pop() {
-            group.push(tris[t]);
-            for key in edge_keys(tris[t]) {
-                if let Some(others) = by_edge.get(&key) {
-                    for &u in others {
-                        if !seen[u] {
-                            seen[u] = true;
-                            stack.push(u);
-                        }
-                    }
+            group.push(t);
+            for &u in &beside[t] {
+                if !seen[u] {
+                    seen[u] = true;
+                    stack.push(u);
                 }
             }
         }
-        groups.push(group);
+        group.sort_unstable();
+        groups.push(group.into_iter().map(|t| tris[t]).collect());
     }
     groups
+}
+
+/// The pairs among the triangles around an edge that bound the same solid. Two triangles are one
+/// pair. More of them meet where solids touch: going round the edge, the inside of a solid is
+/// entered through one triangle and left through the next.
+fn neighbours(
+    (a, b): (u32, u32),
+    around: &[usize],
+    tris: &[[u32; 3]],
+    points: &[Vec3],
+) -> Vec<(usize, usize)> {
+    if around.len() <= 2 {
+        return around.windows(2).map(|w| (w[0], w[1])).collect();
+    }
+    let at = |i: u32| points[i as usize];
+    let axis = normalize(sub(at(b), at(a)));
+    let third = |t: usize| tris[t].iter().copied().find(|&i| i != a && i != b);
+    let Some(first) = third(around[0]) else {
+        return Vec::new();
+    };
+    let side = cross(axis, sub(at(first), at(a)));
+    let up = cross(side, axis);
+    let (side, up) = (normalize(side), normalize(up));
+    // The angle of each triangle, and whether it runs from a to b: then its solid lies before it.
+    let mut turn: Vec<(f64, bool, usize)> = around
+        .iter()
+        .filter_map(|&t| {
+            let to = sub(at(third(t)?), at(a));
+            let angle = dot(to, side).atan2(dot(to, up));
+            // Triangles on top of each other have one angle.
+            let angle = (angle * 1e6).round() / 1e6;
+            let forward = edge_keys_directed(tris[t]).contains(&(a, b));
+            Some((angle, !forward, t))
+        })
+        .collect();
+    turn.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let next = turn.iter().cycle().skip(1);
+    turn.iter()
+        .zip(next)
+        .filter(|(from, to)| from.1 && !to.1)
+        .map(|(from, to)| (from.2, to.2))
+        .collect()
 }
 
 /// The convex part made of one group of welded triangles, or None if it is not such a part.

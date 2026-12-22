@@ -107,6 +107,18 @@ fn connects_with_realizing_elements_joins_each_realizer_with_both_ends() {
 }
 
 #[test]
+fn a_covering_belongs_to_what_it_covers() {
+    // The finishes #11 and #12 lie on #10. They are not joined with each other.
+    let data = walls(&[10, 11, 12, 13])
+        + "#20=IFCRELCOVERSBLDGELEMENTS('r1',$,$,$,#10,(#12,#11));\n\
+           #21=IFCRELCOVERSBLDGELEMENTS('r2',$,$,$,#13,());\n\
+           #22=IFCRELCOVERSBLDGELEMENTS('r3',$,$,$,$,(#13));\n";
+    for schema in ["IFC2X3", "IFC4"] {
+        assert_eq!(index(schema, &data).joined_pairs(), [(10, 11), (10, 12)]);
+    }
+}
+
+#[test]
 fn ports_join_the_owners_of_both_ports_and_the_realizing_element_with_both() {
     let data = [
         walls(&[10, 11, 12]),
