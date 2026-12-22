@@ -60,6 +60,9 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
             say!("note: {note}");
         }
     }
+    if let Some(project) = &summary.project {
+        say!("project: {project}");
+    }
     say!("schema: {}", summary.schema);
     say!("entities: {}", summary.entities);
     say!("elements: {}", summary.elements);
@@ -124,6 +127,7 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
         name: args.name,
         global_ids: args.guids,
         storey: args.storey,
+        description: None,
         property,
         limit: args.limit,
     };
@@ -221,7 +225,36 @@ fn say_details(details: &ElementDetails) -> Result<()> {
             say!("  {label}: {text}");
         }
     }
+    // (v0.5.0) What it is made of, how large it says it is, and where it sits.
+    if !details.materials.is_empty() {
+        let layers: Vec<String> = details
+            .materials
+            .iter()
+            .map(|m| match m.thickness {
+                Some(thickness) => format!("'{}' {thickness:.3} m", m.name),
+                None => format!("'{}'", m.name),
+            })
+            .collect();
+        say!("  materials: {}", layers.join(", "));
+    }
+    if let Some(size) = details.size {
+        say!(
+            "  size: {:.3} m wide, {:.3} m high",
+            size.width,
+            size.height
+        );
+    }
+    if let Some(host) = &details.host {
+        say!("  in: {}", describe_element(host));
+    }
     say!("  bounds: {}", describe_bounds(details.bounds));
+    if details.parts > 0 {
+        let parts = match details.parts {
+            1 => "1 part".to_string(),
+            n => format!("{n} parts"),
+        };
+        say!("  shape: none of its own; the bounds are those of its {parts}");
+    }
     if details.box_shape {
         say!("  shape: drawn as its bounding box, because rvt-rs could not decode its shape");
     }

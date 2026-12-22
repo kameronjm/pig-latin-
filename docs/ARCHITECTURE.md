@@ -380,6 +380,7 @@ pub struct Query {
     #[serde(default)] pub name: Option<String>,
     #[serde(default)] pub global_ids: Vec<String>,
     #[serde(default)] pub storey: Option<String>,
+    #[serde(default)] pub description: Option<String>,   // v0.5.0
     #[serde(default)] pub property: Option<PropertyFilter>,
     #[serde(default)] pub limit: Option<usize>,
 }
@@ -390,6 +391,9 @@ pub struct PropertyFilter {
     pub name: String,
     #[serde(default)] pub value: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Material { pub name: String, pub thickness: Option<f64> }   // v0.5.0; thickness of a layer in model units, not serialized when None
 
 #[derive(Debug, Clone)]
 pub struct IfcIndex { /* private */ }
@@ -409,7 +413,16 @@ impl IfcIndex {
     pub fn counts_by_type(&self) -> Vec<(String, usize)>;
     pub fn is_box_shape(&self, id: EntityId) -> bool;   // see "Box shapes" (v0.5.0)
     pub fn box_shapes(&self) -> usize;                  // how many of elements() are box shapes (v0.5.0)
+    pub fn is_scenery(&self, file: &StepFile, id: EntityId) -> bool;   // see "Box shapes" (v0.5.0)
     pub fn by_element_id(&self, element_id: i64) -> Option<EntityId>; // first of elements(), then spatial(), whose RvtElementRecordGeometry ElementId is element_id (v0.5.0)
+    pub fn project_name<'f>(&self, file: &'f StepFile) -> Option<&'f str>;                  // v0.5.0
+    pub fn parts(&self, id: EntityId) -> &[EntityId];                                       // v0.5.0
+    pub fn host(&self, id: EntityId) -> Option<EntityId>;                                   // v0.5.0
+    pub fn overall_size(&self, file: &StepFile, id: EntityId) -> Option<(f64, f64)>;        // v0.5.0: (width, height), model units
+    pub fn materials(&self, file: &StepFile, id: EntityId) -> Vec<Material>;                // v0.5.0
+    pub fn level(&self, id: EntityId) -> Option<&str>;                                      // v0.5.0
+    pub fn storey_name(&self, info: &ElementInfo) -> Option<&str>;                          // v0.5.0
+    pub fn joined_pairs(&self) -> &[(EntityId, EntityId)];                                  // v0.5.0
 }
 ```
 
@@ -435,7 +448,7 @@ IfcRoot: 0 GlobalId, 1 OwnerHistory, 2 Name, 3 Description. IfcObject: 4 ObjectT
   - IFCDISTRIBUTIONELEMENT: IFCDISTRIBUTIONFLOWELEMENT, IFCDISTRIBUTIONCONTROLELEMENT, every member of the three flow groups above (including the group names themselves), and IFCFLOWCONTROLLER, IFCFLOWMOVINGDEVICE, IFCFLOWSTORAGEDEVICE, IFCFLOWTREATMENTDEVICE, IFCENERGYCONVERSIONDEVICE, IFCDUCTSILENCER, IFCAIRTERMINALBOX, IFCDAMPER, IFCFAN, IFCVALVE, IFCPUMP, IFCTANK, IFCSWITCHINGDEVICE, IFCSENSOR, IFCALARM, IFCCONTROLLER, IFCACTUATOR, IFCUNITARYEQUIPMENT, IFCBOILER, IFCCHILLER, IFCCOIL, IFCHEATEXCHANGER, IFCSPACEHEATER.
   - IFCBUILDINGELEMENT: every member of the wall, slab, beam, column, member, plate, door and window groups, and IFCROOF, IFCSTAIR, IFCSTAIRFLIGHT, IFCRAMP, IFCRAMPFLIGHT, IFCRAILING, IFCCOVERING, IFCCURTAINWALL, IFCFOOTING, IFCPILE, IFCCHIMNEY, IFCSHADINGDEVICE, IFCBUILDINGELEMENTPROXY.
   - IFCELEMENT: any type with `is_product_type && !is_spatial_type`, except IFCANNOTATION, IFCGRID and IFCPROXY.
-  - IFCPRODUCT: any type with `is_product_type`.
+  - IFCPRODUCT, and (v0.5.0) IFCOBJECT, IFCOBJECTDEFINITION and IFCROOT, which people use for "everything": any type with `is_product_type`.
   - IFCSPATIALELEMENT and IFCSPATIALSTRUCTUREELEMENT: any type with `is_spatial_type`.
 
 ### Units
@@ -479,17 +492,28 @@ IFC GlobalIds are 22 characters over the alphabet `0123456789ABCDEFGHIJKLMNOPQRS
   - `types` (if non-empty): `type_matches(q, entity type)` for at least one `q`;
   - `name`: case-insensitive substring of the element's name (no name never matches);
   - `global_ids` (if non-empty): exact match with one of them;
-  - `storey`: case-insensitive substring of the name of the element's `storey`;
-  - `property`: some property set (with a case-insensitively equal name, if `pset` is given) has a property with a case-insensitively equal name and, if `value` is given, a matching value. Bool matches "true"/"false"; Int matches its decimal form; Real matches numerically when `value` parses as f64 (`|a - b| <= 1e-9 * max(1, |a|)`); Text matches case-insensitively; Null matches no value.
+  - `storey`: the element's `storey_name` is one that the filter means. (v0.5.0) When a storey of `storeys()` (or, in a model without storeys, a level) has exactly the name given (ignoring case), those with exactly this name are meant, so `Level 1` does not find `Level 10`; otherwise, as until v0.4.3, every one whose name contains it (ignoring case);
+  - `description` (v0.5.0): case-insensitive substring of argument 3 (no description never matches);
+  - `property`: some property set (with a case-insensitively equal name, if `pset` is given) has a property with a case-insensitively equal name and, if `value` is given, a matching value. Bool matches "true"/"false"; Int matches its decimal form; Real matches numerically when `value` parses as f64 (`|a - b| <= 1e-9 * max(1, |a|)`); Text matches case-insensitively; Null matches no value. (v0.5.0) A property of a type's set does not count when an occurrence set of the same name (ignoring case) has a property of the same name (ignoring case): the element's own value overrides that of its type;
   - `limit`: keep at most this many results, applied last.
 - (v0.4.3) Strict JSON form. `Query` and `PropertyFilter` implement `Deserialize` by hand, with the same field names, defaults and Rust types as the derive gave, plus two rules: the value must be a JSON object, and a key that is not one of the fields is an error whose message names it (as serde's `unknown field` message does). Before v0.4.3 a misspelled key (`typez`, `type`) was ignored, which widened a search to every element, and a JSON array was read field by field in declaration order (serde's derive accepts both). `null` is still accepted for the optional fields. A suggested shape: a private `#[derive(Deserialize)] #[serde(deny_unknown_fields)]` mirror of the fields, read through `Deserializer::deserialize_map` and `serde::de::value::MapAccessDeserializer`, so that only a map reaches it.
+
+- (v0.5.0) What else an element says about itself:
+  - `project_name(file)`: argument 2 (Name) of the first IFCPROJECT when it is a String that is not blank, otherwise its argument 5 (LongName) under the same condition, otherwise `None`.
+  - `parts(id)`: the RelatedObjects (5) of every IFCRELAGGREGATES whose RelatingObject (4) is `id`, in file order, without repeats.
+  - `host(id)`: the host of the first pair of `fills_pairs()` whose filler is `id`, such as the wall of a door.
+  - `overall_size(file, id)`: for an IFCDOOR, an IFCWINDOW or one of their `...STANDARDCASE`, (argument 9 OverallWidth, argument 8 OverallHeight), when both are numbers above 0; `None` for everything else.
+  - `level(id)`: rvt-rs makes no storeys from the levels of Revit files up to 2022, but elements name their level in a property. Only when `storeys()` is empty: the first text that is not blank among the properties `Reference Level`, `Level`, `Base Level` and `Base Constraint` (in this order of preference, names compared exactly) of the occurrence sets named exactly `Constraints` of an entry of `elements()`; otherwise `None`. `storey_name(info)` is the name of the entry's `storey`, or, when it has none, its `level`. So such models can be searched by storey too.
+  - `joined_pairs()`: pairs of elements that the file joins to each other, each once, smaller id first, sorted. (a) By their ports: an IFCRELCONNECTSPORTS (4 RelatingPort, 5 RelatedPort, 6 RealizingElement) joins the owners of the two ports with each other and the realizing element with both. The owner of a port is the RelatingObject (4) of the first IFCRELNESTS that has it among its RelatedObjects (5), or the RelatedElement (5) of the first IFCRELCONNECTSPORTTOELEMENT with it as RelatingPort (4), whichever comes first in the file. (b) Directly: IFCRELCONNECTSELEMENTS, IFCRELCONNECTSPATHELEMENTS and IFCRELCONNECTSWITHREALIZINGELEMENTS join 5 RelatingElement with 6 RelatedElement; the last one also joins each of its RealizingElements (7) with both. No element is joined with itself.
+  - `materials(file, id)`: what the RelatingMaterial (5) of the first IFCRELASSOCIATESMATERIAL with `id` among its RelatedObjects (4) stands for, or, when there is none, that of its first type object that has one. A layer set usage or a profile set usage stands for its set (0); a layer set for its layers (0) in order; a layer for its material (0), with the layer's thickness (1); a list for its entries (0); a constituent set and a profile set for their members (2), and each member for its material (2). An IFCMATERIAL gives one `Material` with its name (0); one without a name, and a layer without a material, is left out.
 
 ### Box shapes (v0.5.0)
 
 rvt-rs cannot decode the shape of every element. Where it cannot, mostly in files of Revit 2015 to 2022, it places the element's bounding box, with the right position and size, and says so in the model. plumb passes that on, because a clash with such a box may not be a clash.
 
-- An element is a *box shape* when it has an occurrence property set named `RvtElementRecordGeometry` whose single-value property `BodySource` is the text `partition_element_record_bbox` or `partition_beam_box_along_axis`, and that set has no property `ProfileResolved` that is true. Names and values are compared exactly. This is rvt-rs's own definition (`exported.bounding_box_bodies`). When an element has several sets of that name, one that makes it a box shape is enough. An element whose Representation (argument 6) is not a reference has no shape at all, so it is not a box shape: rvt-rs leaves the marker on an assembly, such as a stair, that is drawn by its parts.
+- An element is a *box shape* when it has an occurrence property set named `RvtElementRecordGeometry` whose single-value property `BodySource` is the text `partition_element_record_bbox`, `partition_beam_box_along_axis` or `partition_family_instance_turned_box`, and that set has no property `ProfileResolved` that is true. Names and values are compared exactly. This is rvt-rs's own definition (`exported.bounding_box_bodies`), and the box of a family instance that stands at an angle, such as a tree, turned to that angle: rvt-rs counts it apart, but it is no more the shape of the tree. (The box of a curtain wall mullion along its own axes, `partition_family_instance_oriented_box`, is its shape.) When an element has several sets of that name, one that makes it a box shape is enough. An element whose Representation (argument 6) is not a reference has no shape at all, so it is not a box shape: rvt-rs leaves the marker on an assembly, such as a stair, that is drawn by its parts.
 - It is worked out once, in `build`, from the relationships, not by reading the property sets of every element. The set is an ordinary part of the model, so a converted IFC file keeps the answer.
+- *Scenery*: `is_scenery(file, id)` is true for a box shape of type IFCBUILDINGELEMENTPROXY of which an occurrence set has the property `Category` with the text `Planting` or `Entourage`. Trees stand around a building in boxes of 18 m, so a picture is not framed on them.
 - `is_box_shape(id)` is false for an id that is not an element. An IFC file that no Revit file was read into has no box shapes.
 
 ### Acceptance checklist (plumb-ifc)
@@ -1060,14 +1084,22 @@ pub struct ElementDetails {
     pub tag: Option<String>,
     pub container: Option<EntityId>,
     pub property_sets: Vec<PropertySet>,
-    pub bounds: Option<Aabb>,              // AABB of the element's mesh, metres
+    pub materials: Vec<Material>,          // v0.5.0: index().materials(), thickness in metres; not serialized when empty
+    pub size: Option<Size>,                // v0.5.0: index().overall_size() in metres; not serialized when None
+    pub host: Option<ElementRow>,          // v0.5.0: the row of index().host(); not serialized when None
+    pub parts: usize,                      // v0.5.0: how many parts stand for it when it has no mesh (see "Parts"); not serialized when 0
+    pub bounds: Option<Aabb>,              // AABB of the element's mesh, metres; or (v0.5.0) of the parts that stand for it
     pub box_shape: bool,                   // v0.5.0: index().is_box_shape(id); not serialized when false
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Size { pub width: f64, pub height: f64 }   // v0.5.0
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ModelSummary {
     pub path: Option<String>,
     pub source: Option<RevitSource>,       // v0.4: Session::source(), cloned; None for IFC
+    pub project: Option<String>,           // v0.5.0: index().project_name(); not serialized when None
     pub schema: String,
     pub entities: usize,                   // file().len()
     pub elements: usize,                   // index().elements().len()
@@ -1199,10 +1231,10 @@ An empty answer often means that the question was wrong: a misspelled type gives
 
 - `ModelSummary::hints`, in this order:
   1. `elements` is 0: with a `source`, `No building elements were read from this Revit file. rvt-rs does not read most family files (.rfa) yet, so they look empty.`; without one, `This file has no building elements.`
-  2. `elements` is above 0 and `storeys` is empty: `This model has no storeys, so a storey filter matches nothing.` When elements name their level in a property, two sentences follow: ` The level is in the property 'Reference Level', 'Level' or 'Base Constraint'. Levels: 'Level 1', 'Level 2'.` The properties are those of `Reference Level`, `Level`, `Base Level` and `Base Constraint` (compared exactly, in this order) that some entry of `elements()` has as non-empty text in an occurrence set named `Constraints`; two names are joined by ` or `, more by `, ` and a last ` or `. The levels are the distinct values of these properties, sorted by their characters (`str` order).
+  2. `elements` is above 0 and `storeys` is empty: `This model has no storeys, so a storey filter matches nothing.`, or, when `level(id)` (see plumb-ifc) of some entry of `elements()` is not `None`, `This model has no storeys; the level that an element names stands for its storey. Levels: 'Level 1', 'Level 2'.`, with the distinct levels in `str` order.
   3. `box_shapes` is above 0: `<n> of <elements> elements are drawn as their bounding box, because rvt-rs could not decode their shape. A clash with one of them is a possible clash.`
 - *Query hints* of a `Query` that matches no entry at all (its `limit` ignored), in this order:
-  1. `storey` is given and no storey has a name that contains it (the rule of the filter). If the model has no storeys: summary hint 2. Otherwise: `No storey is called '<storey>'. Storeys in this model: 'A', 'B'.`, with the names in `storeys()` order, storeys without a name or with an empty one left out.
+  1. `storey` is given and no storey has a name that contains it (the rule of the filter): `No storey is called '<storey>'. Storeys in this model: 'A', 'B'.`, with the names in `storeys()` order, storeys without a name or with an empty one left out. In a model without storeys the same for its levels, `No level is called '<storey>'. Levels in this model: 'A', 'B'.`, in `str` order, or, when it has no levels either, summary hint 2.
   2. `types` holds names that no entry of `elements()` or `spatial()` matches: `No element is of type 'IfcWal', 'IfcFoo'. Types in this model: 'IfcWall', 'IfcSlab'.`, with those names as given, in order, and the model's types in `counts_by_type()` order; for a search, which also finds spatial entries, the types of `spatial()` follow, in order of first appearance. A name that is the type of entities in the file which plumb does not list (openings, ports, relationships and the like; compared as a type name, ignoring case, without derived types) is left out of this sentence and gets one of its own before it: `The file has 29 'IfcOpeningElement', which plumb does not list as elements.`, with the canonical type name.
   3. `property` is given and no entry has a property of that name (in a set of that name, if `pset` is given), whatever its value: `No element has a property '<name>'.` or `No element has a property '<name>' in a set '<pset>'.`
   - A list of names shows at most 20, then ` and <n> more` before the full stop. An empty list leaves its sentence out.
@@ -1248,12 +1280,16 @@ A Revit project can take longer to read than an MCP client waits for the server 
 - Box shapes (v0.5.0, see plumb-ifc): `ClashRow::box_shape` is true when `a` or `b` is a box shape, and is not serialized when false. `ClashReport::box_shapes` is how many of the `total` clashes (not only of the listed ones) involve one, and is not serialized when 0. So the JSON for a model without box shapes is what it was in v0.4.3. Which clashes are found, and their order, does not change.
 - `clash(spec)`:
   - `set_a` = the ids returned by `index().search(file(), &spec.a)` that are in `elements()` and have a mesh, and the parts that stand for those that have none (v0.5.0, see Parts). `set_b` = the same for `spec.b` when it is `Some`, otherwise empty (single-set test). When `spec.b` is `Some` but its set is empty (nothing to test against), or `set_a` is empty, no test runs: `total` is 0 and `clashes` is empty. A `b` that matches nothing never turns into a single-set test of `a`.
-  - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs: index().fills_pairs() }` with a `ClashEngine` built over those meshes.
+  - (v0.5.0) `hints` of a report whose sets are not empty: for set A, then for set B, when the query matches elements that stand for their parts (see Parts) and does not match all of these parts itself, `<n> elements of set A have no shape of their own, so their <m> parts are checked.`, with `n` such elements and `m` the parts that they stand for together (`1 element of set A has no shape of its own, so its <m> parts are checked.`; `1 part is`). They come first when the report has other hints.
+  - Runs a `plumb_clash::ClashTest { name: "plumb", set_a, set_b, tolerance: spec.tolerance, clearance: spec.clearance, ignore_pairs }` with a `ClashEngine` built over those meshes.
+  - `ignore_pairs` holds the pairs that belong together. Until v0.4.3 these were `index().fills_pairs()`, a door and the wall it sits in. (v0.5.0) To them come `index().joined_pairs()`, such as a pipe and its fitting: in Autodesk's plumbing sample 5,356 of 5,386 clashes were joints. In these two kinds, the parts of an element without a mesh take its place (a door in a curtain wall). And every element is left out against its own parts (IFCRELAGGREGATES), at any depth. Two parts of the same whole are checked. Much of what rvt-rs writes has no such relationships, so two kinds of pairs are recognised by the bounding boxes of the meshes (grown by a millimetre): (a) an IfcStair or IfcRamp that aggregates nothing, and an IfcStairFlight, IfcRampFlight or IfcSlab whose box lies inside of its box; (b) an IfcDoor or IfcWindow without a `host`, and an IfcWall, IfcRoof, IfcSlab or IfcCurtainWall whose box contains the centre of its box. (Type names stand for their groups, see `type_matches`.)
   - `ClashReport`: `set_a`/`set_b` are the set sizes; `total` is the number of clashes, that is every clash the engine finds before `spec.limit` is applied (v0.4.2); `clashes` is the engine's output, worst first (v0.5.0), truncated to `spec.limit` when given, each id turned into its `ElementRow`; `truncated` (v0.4.2) is `true` exactly when `spec.limit` is `Some(l)` and `l < total`, and `false` otherwise. This is the rule of `search_page` (`count > elements.len()`), so the two agree: `limit 0` with any match gives `truncated: true`.
-  - (v0.5.0) Worst first: the hard clashes by `overlap`, largest first, then the clearance violations by `distance`, smallest first. Both are rounded to a micrometre for this, so clashes that differ only by rounding errors are equals, and equals stay in the engine's order (`a`, then `b`). So a limit keeps the clashes that matter most. `ClashRow::overlap` is the engine's `overlap` for a hard clash; it is `None`, and not serialized, for a clearance violation.
+  - (v0.5.0) Worst first: the hard clashes before the clearance violations; among each, those without a box shape before those with one, because the boxes of two trees overlap by more metres than a pipe and a beam ever do; then by `overlap`, largest first, or by `distance`, smallest first. Both are rounded to a micrometre for this, so clashes that differ only by rounding errors are equals, and equals stay in the engine's order (`a`, then `b`). So a limit keeps the clashes that matter most. `ClashRow::overlap` is the engine's `overlap` for a hard clash; it is `None`, and not serialized, for a clearance violation.
 - Parts (v0.5.0): a curtain wall or an assembled stair often has no shape of its own, because its parts are drawn. An entry of `elements()` without a mesh *stands for its parts*: the entries of `elements()` that an IFCRELAGGREGATES (4 RelatingObject, 5 RelatedObjects) relates to it and that have a mesh, and in place of a part without a mesh, that part's own parts, to any depth (a loop in the file ends the walk). This holds for `set_a` and `set_b` of `clash`, whose sizes count the parts, and for `highlight`, `focus` and `clash` of `render`. An element that has a mesh never stands for its parts. A room (an entry of `spatial()`) that has a mesh can be framed with `focus`, as before. An element without a mesh and without such parts counts for nothing, as before.
+- (v0.5.0) `details(id).bounds` of an entry without a mesh is the box of the parts that stand for it, and `details(id).parts` their number.
+- (v0.5.0) In JSON, metres are rounded to a micrometre and a zero has no sign, so that `0.3` is not written as `0.2999999999999998`: `bounds` (also those that the `query` tool adds to rows), `overlap`, `distance`, `point`, `elevation`, `size` and `thickness`. The Rust values are exact.
 - `render(spec)`:
-  - Items: every entry of `elements()` that has a mesh, in `elements()` order, coloured with `color_for_type(ifc_type)`, highlighted when its id is in the resolved `highlight` list. (v0.5.0) An element that is a box shape (see plumb-ifc) and is not highlighted is drawn see-through: it goes to `boxes` of `plumb_render::render_with_boxes`, in `elements()` order.
+  - Items: every entry of `elements()` that has a mesh, in `elements()` order, coloured with `color_for_type(ifc_type)`, highlighted when its id is in the resolved `highlight` list. (v0.5.0) An element that is a box shape (see plumb-ifc) and is not highlighted is drawn see-through: it goes to `boxes` of `plumb_render::render_with_boxes`, in `elements()` order. Without `focus` and `clash`, and when the model has scenery (see plumb-ifc) and anything else with a mesh, `RenderOptions::focus` is the union of the mesh AABBs of everything that is not scenery.
   - View names map to `View`. Width and height must be in 1..=4096. An unknown view, a size out of range or a reference that does not resolve -> `CoreError::Invalid`.
   - `focus`: when non-empty, `RenderOptions::focus` = the union of the mesh AABBs of the focused elements, or of the parts that stand for them (v0.5.0), inflated by 0.5 m. `Invalid` if none of them has a mesh.
   - `clash` (v0.5.0) draws a picture of two elements where they meet, instead of `highlight` and `focus`: `Invalid("give clash, or highlight and focus, not both")` when one of these is not empty. The first element (or the parts that stand for it) is highlighted in `HIGHLIGHT`, the second in `HIGHLIGHT_B` (`own_highlight`); one that is both is the first. An element of the two without geometry is `Invalid("element '<reference>' has no geometry")`. The picture is framed on the place where they meet: of all pairs of a mesh AABB of the first and one of the second, the pair with the largest overlap (the smallest extent of the intersection, as in plumb-clash) gives its intersection; when no pair intersects, the pair with the smallest distance gives the box between them (on each axis the common interval, or the gap). `RenderOptions::focus` is that box inflated by half of its largest extent, but at least by 1 m.

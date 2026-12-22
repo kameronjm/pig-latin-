@@ -154,6 +154,7 @@ fn a_model_without_box_shapes_has_the_json_of_v0_4_3() {
     let mut want = [
         "path",
         "source",
+        "project", // new in v0.5.0, for a file that names its project
         "schema",
         "entities",
         "elements",

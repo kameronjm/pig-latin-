@@ -18,12 +18,16 @@ but left every element with an opening without triangles, `cgal` took ten times 
 default kernel, OpenCASCADE, was stopped for lack of memory at 2.8 GB. Unlike IfcOpenShell, plumb
 does not cut openings out of walls and slabs.
 
-plumb leaves out a door or window that overlaps the wall it sits in; IfcOpenShell reports it. The
-last column counts those pairs separately. Wall time is the median of the runs. Memory is the
-largest resident set of the process.
+plumb leaves out pairs that belong together, and IfcOpenShell reports them: a door and the wall it
+sits in, a pipe and the fitting that the file joins it to, an element and its own parts. The last
+column counts those pairs separately, by what IfcOpenShell reads in the file. For the geometry job
+it says whether both programs find the same bounding box of the whole model; that takes one more
+run, which is not timed. Wall time is the median of the runs. Memory is the largest resident set of
+the process.
 """
 import argparse
 import json
+import math
 import os
 import platform
 import statistics
@@ -40,6 +44,43 @@ def elements(f):
     """What plumb calls elements: products that are not spatial elements, openings or ports."""
     return [p for p in f.by_type("IfcProduct")
             if not any(p.is_a(t) for t in ("IfcSpatialElement", "IfcFeatureElementSubtraction", "IfcPort"))]
+
+
+def together(f):
+    """Pairs of elements that belong together, by GlobalId: what the file fills, joins or aggregates."""
+    pairs = set()
+
+    def add(a, b):
+        if a is not None and b is not None and a != b:
+            pairs.add(tuple(sorted((a.GlobalId, b.GlobalId))))
+
+    host = {v.RelatedOpeningElement: v.RelatingBuildingElement for v in f.by_type("IfcRelVoidsElement")}
+    for r in f.by_type("IfcRelFillsElement"):
+        add(r.RelatedBuildingElement, host.get(r.RelatingOpeningElement))
+    owner = {}
+    for r in f.by_type("IfcRelConnectsPortToElement"):
+        owner.setdefault(r.RelatingPort, r.RelatedElement)
+    if f.schema != "IFC2X3":
+        for r in f.by_type("IfcRelNests"):
+            for port in r.RelatedObjects:
+                if port.is_a("IfcPort"):
+                    owner.setdefault(port, r.RelatingObject)
+    for r in f.by_type("IfcRelConnectsPorts"):
+        add(owner.get(r.RelatingPort), owner.get(r.RelatedPort))
+    for r in f.by_type("IfcRelConnectsElements"):
+        add(r.RelatingElement, r.RelatedElement)
+    parts = {}
+    for r in f.by_type("IfcRelAggregates"):
+        parts.setdefault(r.RelatingObject, []).extend(r.RelatedObjects)
+    for whole in parts:
+        level, seen = list(parts[whole]), {whole}
+        while level:
+            part = level.pop()
+            if part not in seen:
+                seen.add(part)
+                add(whole, part)
+                level.extend(parts.get(part, ()))
+    return pairs
 
 
 def ifcopenshell_job(job, path):
@@ -69,6 +110,17 @@ def ifcopenshell_job(job, path):
                 if not iterator.next():
                     break
         return {"shapes": shapes, "triangles": triangles}
+    if job == "bounds":
+        low, high = [math.inf] * 3, [-math.inf] * 3
+        if iterator.initialize():
+            while True:
+                verts = iterator.get().geometry.verts
+                for k in range(3):
+                    low[k] = min(low[k], min(verts[k::3], default=math.inf))
+                    high[k] = max(high[k], max(verts[k::3], default=-math.inf))
+                if not iterator.next():
+                    break
+        return {"min": low, "max": high} if low[0] <= high[0] else None
     tree = ifcopenshell.geom.tree(backend="opencascade.trianglebvh")
     tree.add_iterator(iterator)
     pairs = set()
@@ -76,10 +128,7 @@ def ifcopenshell_job(job, path):
         a, b = c.a.get_argument(0), c.b.get_argument(0)
         if a != b:
             pairs.add(tuple(sorted((a, b))))
-    host = {v.RelatedOpeningElement: v.RelatingBuildingElement for v in f.by_type("IfcRelVoidsElement")}
-    fills = {tuple(sorted((r.RelatedBuildingElement.GlobalId, host[r.RelatingOpeningElement].GlobalId)))
-             for r in f.by_type("IfcRelFillsElement") if r.RelatingOpeningElement in host}
-    return {"pairs": sorted(pairs), "in_own_opening": sorted(pairs & fills)}
+    return {"pairs": sorted(pairs), "together": sorted(pairs & together(f))}
 
 
 def plumb_job(job, plumb, path):
@@ -126,12 +175,20 @@ def compare(job, a, b):
     if job == "property":
         return f"the same {len(a['ids'])} elements" if a == b else f"{len(a['ids'])} and {len(b['ids'])} elements"
     if job == "geometry":
-        return f"{b['shapes']} shapes, {b['triangles']} triangles (IfcOpenShell)"
-    x, y, own = ({tuple(p) for p in s} for s in (a["pairs"], b["pairs"], b["in_own_opening"]))
+        return f"{same_box(a['bounds'], b['bounds'])}; {b['shapes']} shapes, {b['triangles']} triangles (IfcOpenShell)"
+    x, y, own = ({tuple(p) for p in s} for s in (a["pairs"], b["pairs"], b["together"]))
     line = f"{len(x)} and {len(y)} pairs, {len(x & y)} in both"
     if y - x:
-        line += f"; of the {len(y - x)} only IfcOpenShell has, {len((y - x) & own)} are doors and windows in their own wall"
+        line += f"; of the {len(y - x)} only IfcOpenShell has, {len((y - x) & own)} belong together"
     return line
+
+
+def same_box(p, i):
+    """Whether the two bounding boxes, in metres, agree to a millimetre."""
+    if p is None or i is None:
+        return "no shapes in either" if p is i else "only one of them has shapes"
+    gap = max(abs(x - y) for x, y in zip(p["min"] + p["max"], i["min"] + i["max"]))
+    return "the same bounding box to a millimetre" if gap < 0.001001 else f"bounding boxes differ by {gap * 1000:.1f} mm"
 
 
 def main():
@@ -166,6 +223,9 @@ def main():
                     "peak_mb": max(r[1] for r in runs),
                     "answer": plumb_answer(job, runs[-1][2]) if tool == "plumb" else json.loads(runs[-1][2]),
                 }
+            if job == "geometry":
+                worker = [sys.executable, "-I", os.path.abspath(__file__), "--worker", "bounds", model]
+                rows["ifcopenshell"]["answer"]["bounds"] = json.loads(measure(worker)[2])
             p, i = rows["plumb"], rows["ifcopenshell"]
             note = compare(job, p.pop("answer"), i.pop("answer"))
             print(f"| {os.path.basename(model)} ({size:.0f} MB) | {job} | {p['median_s']:.2f} s | {i['median_s']:.2f} s | "

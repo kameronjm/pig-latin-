@@ -87,7 +87,7 @@ fn storey(name: &str) -> Query {
 const NO_STOREYS: &str = "This model has no storeys, so a storey filter matches nothing.";
 
 #[test]
-fn without_storeys_the_hint_names_the_level_properties_and_the_levels() {
+fn without_storeys_the_levels_that_elements_name_stand_for_them() {
     let three = [
         element(100, "IFCWALL", None),
         element(200, "IFCBEAM", None),
@@ -114,12 +114,25 @@ fn without_storeys_the_hint_names_the_level_properties_and_the_levels() {
         property(460, "Constraints", "Base Level", "IFCLABEL('')", "#200"),
     ]
     .concat();
-    let hint = format!(
-        "{NO_STOREYS} The level is in the property 'Reference Level', 'Level' or 'Base Constraint'. Levels: 'Level 10', 'Level 2', 'Roof'."
-    );
+    let by_level = |levels: &str| {
+        format!(
+            "This model has no storeys; the level that an element names stands for its storey. Levels: {levels}."
+        )
+    };
     let mut session = open(&three);
-    assert_eq!(session.summary().hints, std::slice::from_ref(&hint));
-    assert_eq!(session.search_page(&storey("Level 2")).hints, [hint]);
+    assert_eq!(
+        session.summary().hints,
+        [by_level("'Level 10', 'Level 2', 'Roof'")]
+    );
+    let page = session.search_page(&storey("level 2"));
+    assert_eq!((page.count, page.hints), (1, vec![]));
+    assert_eq!(page.elements[0].id, 100);
+    assert_eq!(page.elements[0].storey.as_deref(), Some("Level 2"));
+    assert_eq!(session.search_page(&storey("level")).count, 2);
+    assert_eq!(
+        session.search_page(&storey("Cellar")).hints,
+        ["No level is called 'Cellar'. Levels in this model: 'Level 10', 'Level 2', 'Roof'."]
+    );
 
     let two = [
         element(100, "IFCWALL", None),
@@ -134,21 +147,13 @@ fn without_storeys_the_hint_names_the_level_properties_and_the_levels() {
         property(410, "Constraints", "Base Level", "IFCLABEL('L1')", "#200"),
     ]
     .concat();
-    assert_eq!(
-        open(&two).summary().hints,
-        [format!("{NO_STOREYS} The level is in the property 'Base Level' or 'Base Constraint'. Levels: 'L1'.")]
-    );
+    assert_eq!(open(&two).summary().hints, [by_level("'L1'")]);
     let one = [
         element(100, "IFCWALL", None),
         property(400, "Constraints", "Level", "IFCTEXT('L1')", "#100"),
     ]
     .concat();
-    assert_eq!(
-        open(&one).summary().hints,
-        [format!(
-            "{NO_STOREYS} The level is in the property 'Level'. Levels: 'L1'."
-        )]
-    );
+    assert_eq!(open(&one).summary().hints, [by_level("'L1'")]);
     assert_eq!(
         open(&element(100, "IFCWALL", None)).summary().hints,
         [NO_STOREYS]
@@ -350,14 +355,20 @@ fn an_element_without_a_shape_stands_for_its_parts_in_a_clash() {
         let pairs: Vec<(u64, u64)> = report.clashes.iter().map(|c| (c.a.id, c.b.id)).collect();
         (report.set_a, report.set_b, pairs, report.hints)
     };
-    // The plate and, two levels down, the member; the beam hits the plate.
+    // The plate and, two levels down, the member; the beam hits the plate. The report says that
+    // parts are checked.
+    let by_parts = |set: &str| {
+        vec![format!(
+            "1 element of set {set} has no shape of its own, so its 2 parts are checked."
+        )]
+    };
     assert_eq!(
         clash("IfcCurtainWall", "IfcBeam"),
-        (2, 1, vec![(200, 500)], vec![])
+        (2, 1, vec![(200, 500)], by_parts("A"))
     );
     assert_eq!(
         clash("IfcBeam", "IfcCurtainWall"),
-        (1, 2, vec![(500, 200)], vec![])
+        (1, 2, vec![(500, 200)], by_parts("B"))
     );
     // A wall with a shape of its own does not stand for its part.
     assert_eq!(clash("IfcWall", "IfcBeam"), (1, 1, vec![], vec![]));

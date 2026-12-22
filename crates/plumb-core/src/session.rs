@@ -3,14 +3,14 @@
 use crate::hints;
 use crate::{
     Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
-    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, View,
+    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, Size, View,
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
 use plumb_geom::{product_mesh, product_meshes, GeomOptions};
 use plumb_ifc::{ElementInfo, IfcIndex};
 use plumb_render::{RenderItem, RenderOptions};
-use plumb_step::{EntityId, StepFile, Value};
+use plumb_step::{EntityId, StepFile};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 
@@ -243,7 +243,20 @@ impl Session {
             .and_then(|e| e.str_at(3))
             .map(str::to_owned);
         let box_shape = self.index.is_box_shape(id);
-        let bounds = self.mesh(id).map(Mesh::aabb);
+        let scale = self.index.length_scale();
+        let mut materials = self.index.materials(self.editor.file(), id);
+        for thickness in materials.iter_mut().filter_map(|m| m.thickness.as_mut()) {
+            *thickness *= scale;
+        }
+        let size = self
+            .index
+            .overall_size(self.editor.file(), id)
+            .map(|(width, height)| Size {
+                width: width * scale,
+                height: height * scale,
+            });
+        let host = self.index.host(id).and_then(|host| self.row(host));
+        let (bounds, parts) = self.shown_bounds(id);
         Some(ElementDetails {
             row,
             description,
@@ -251,9 +264,24 @@ impl Session {
             tag,
             container,
             property_sets,
+            materials,
+            size,
+            host,
+            parts,
             bounds,
             box_shape,
         })
+    }
+
+    /// (v0.5.0) The box of the element's mesh and 0, or, for an element without one, the box of
+    /// the parts that stand for it and their number.
+    pub(crate) fn shown_bounds(&mut self, id: EntityId) -> (Option<Aabb>, usize) {
+        if let Some(mesh) = self.mesh(id) {
+            return (Some(mesh.aabb()), 0);
+        }
+        let parts = self.stand_in(&[id]);
+        let bounds = union_aabb(parts.iter().filter_map(|id| self.meshes.get(id)?.as_ref()));
+        (bounds, parts.len())
     }
 
     /// The mesh of an element, cached until the next edit; `None` if it has no geometry or fails.
@@ -287,6 +315,10 @@ impl Session {
                 .as_deref()
                 .map(|p| p.to_string_lossy().into_owned()),
             source: self.source.clone(),
+            project: self
+                .index
+                .project_name(self.editor.file())
+                .map(str::to_owned),
             schema: self.index.schema().to_string(),
             entities: self.editor.file().len(),
             elements: self.index.elements().len(),
@@ -298,23 +330,24 @@ impl Session {
             bounds,
             undo_depth: self.undo_depth(),
             redo_depth: self.redo_depth(),
-            hints: hints::summary_hints(self.source.is_some(), &self.index, self.editor.file()),
+            hints: hints::summary_hints(self.source.is_some(), &self.index),
         }
     }
 
     /// Runs a clash test described by `spec`.
     pub fn clash(&mut self, spec: &ClashSpec) -> ClashReport {
-        let set_a = self.clash_set(&spec.a);
-        let set_b = match &spec.b {
-            Some(query) => self.clash_set(query),
-            None => Vec::new(),
+        let (set_a, parts_a) = self.clash_set(&spec.a, "A");
+        let (set_b, parts_b) = match &spec.b {
+            Some(query) => self.clash_set(query, "B"),
+            None => (Vec::new(), None),
         };
+        // (v0.5.0) Elements that are checked by their parts are explained first.
+        let mut hints: Vec<String> = parts_a.into_iter().chain(parts_b).collect();
         let (size_a, size_b) = (set_a.len(), set_b.len());
         // A `b` query that matches nothing leaves an empty set B; the engine would then run a
         // single-set test, so no clashes are reported instead.
         if set_a.is_empty() || (spec.b.is_some() && set_b.is_empty()) {
             // (v0.5.0) Say why a set is empty: a wrong type name is not "all clear".
-            let mut hints = Vec::new();
             if set_a.is_empty() {
                 hints.extend(hints::set_hints(
                     &self.index,
@@ -345,6 +378,7 @@ impl Session {
         let mut members: Vec<EntityId> = set_a.iter().chain(set_b.iter()).copied().collect();
         members.sort_unstable();
         members.dedup();
+        let ignore_pairs = self.pairs_that_belong_together(&members);
         let mut found = {
             let engine =
                 ClashEngine::new(members.iter().filter_map(|&id| match self.meshes.get(&id) {
@@ -357,30 +391,23 @@ impl Session {
                 set_b,
                 tolerance: spec.tolerance,
                 clearance: spec.clearance,
-                ignore_pairs: self.index.fills_pairs().to_vec(),
+                ignore_pairs,
             };
             engine.run(&test)
         };
-        // (v0.5.0) Worst first: hard clashes by overlap, largest first, then clearance
-        // violations by distance, smallest first. Equal ones, to a micrometre, keep the engine's
-        // order (a, b).
-        found.sort_by(|x, y| {
-            use plumb_clash::ClashKind::{Clearance, Hard};
-            let micrometres = |metres: f64| (metres * 1e6).round();
-            match (x.kind, y.kind) {
-                (Hard, Hard) => micrometres(y.overlap).total_cmp(&micrometres(x.overlap)),
-                (Clearance, Clearance) => {
-                    micrometres(x.distance).total_cmp(&micrometres(y.distance))
-                }
-                (Hard, Clearance) => std::cmp::Ordering::Less,
-                (Clearance, Hard) => std::cmp::Ordering::Greater,
-            }
-        });
-
         // (v0.5.0) A clash with a box shape is a possible clash; the count covers every clash.
         let is_box_clash = |clash: &plumb_clash::Clash| {
             self.index.is_box_shape(clash.a) || self.index.is_box_shape(clash.b)
         };
+        // (v0.5.0) Worst first: hard clashes, then clearance violations; among each the certain
+        // ones first, because the boxes of two trees overlap by more metres than any pipe; then
+        // by overlap, largest first, or by distance, smallest first. Equal ones, to a micrometre,
+        // keep the engine's order (a, b).
+        found.sort_by_cached_key(|clash| {
+            let hard = clash.kind == plumb_clash::ClashKind::Hard;
+            let metres = if hard { -clash.overlap } else { clash.distance };
+            (!hard, is_box_clash(clash), (metres * 1e6).round() as i64)
+        });
         let total = found.len();
         let box_shapes = found.iter().filter(|clash| is_box_clash(clash)).count();
         let limit = spec.limit.unwrap_or(total);
@@ -406,7 +433,7 @@ impl Session {
             clashes,
             truncated: is_truncated(spec.limit, total),
             box_shapes,
-            hints: Vec::new(),
+            hints,
         }
     }
 
@@ -548,12 +575,22 @@ impl Session {
         let mut items = Vec::new();
         // (v0.5.0) An element that is only known as a box does not hide the others.
         let mut boxes = Vec::new();
+        // (v0.5.0) What to frame when nothing is asked for: not the boxes of trees, which stand
+        // far around the building and would make it small.
+        let (mut building, mut scenery) = (Aabb::empty(), false);
         let mut highlighted = 0usize;
         for info in self.index.elements() {
             if let Some(Some(mesh)) = self.meshes.get(&info.id) {
                 let is_highlight = highlight_set.contains(&info.id);
                 highlighted += usize::from(is_highlight);
                 let see_through = !is_highlight && self.index.is_box_shape(info.id);
+                if focus.is_none() {
+                    if self.index.is_scenery(self.editor.file(), info.id) {
+                        scenery = true;
+                    } else {
+                        building = building.union(&mesh.aabb());
+                    }
+                }
                 let layer = if see_through { &mut boxes } else { &mut items };
                 layer.push(RenderItem {
                     mesh,
@@ -571,7 +608,7 @@ impl Session {
             view,
             width,
             height,
-            focus,
+            focus: focus.or((scenery && !building.is_empty()).then_some(building)),
             dim_others,
             own_highlight: true,
             ..RenderOptions::default()
@@ -620,14 +657,126 @@ impl Session {
 
     /// The members of a clash set: the matches of `query`, each standing for itself or its parts
     /// (see `stand_in`).
-    fn clash_set(&mut self, query: &Query) -> Vec<EntityId> {
+    /// (v0.5.0) The second value says how many of the matches are checked by their parts, when
+    /// the query does not match these itself; `label` is the name of the set.
+    fn clash_set(&mut self, query: &Query, label: &str) -> (Vec<EntityId>, Option<String>) {
         let matches: Vec<EntityId> = self
             .index
             .search(self.editor.file(), query)
             .into_iter()
             .map(|info| info.id)
             .collect();
-        self.stand_in(&matches)
+        let set = self.stand_in(&matches);
+        let asked: FxHashSet<EntityId> = matches.iter().copied().collect();
+        if set.iter().all(|id| asked.contains(id)) {
+            return (set, None);
+        }
+        // Only now, because most sets have no such elements.
+        let mut replaced = 0;
+        let mut parts: FxHashSet<EntityId> = FxHashSet::default();
+        for id in matches {
+            if self.mesh(id).is_none() {
+                let own = self.stand_in(&[id]);
+                replaced += usize::from(!own.is_empty());
+                parts.extend(own);
+            }
+        }
+        (
+            set,
+            Some(hints::checked_by_parts(label, replaced, parts.len())),
+        )
+    }
+
+    /// (v0.5.0) The pairs that a clash test of `members` leaves out, because the two belong
+    /// together: a door and the wall it sits in; two elements that the file joins, such as a pipe
+    /// and its fitting; an element and its own parts. Where one of the first two has no shape of
+    /// its own, such as a curtain wall, its parts take its place.
+    fn pairs_that_belong_together(&mut self, members: &[EntityId]) -> Vec<(EntityId, EntityId)> {
+        let given: Vec<(EntityId, EntityId)> = self
+            .index
+            .fills_pairs()
+            .iter()
+            .chain(self.index.joined_pairs())
+            .copied()
+            .collect();
+        let mut out = Vec::with_capacity(given.len());
+        for (a, b) in given {
+            // Meshes are only made for an element that has parts, not for every wall and door.
+            let mut shown = |id: EntityId| {
+                if self.index.parts(id).is_empty() {
+                    vec![id]
+                } else {
+                    self.stand_in(&[id])
+                }
+            };
+            let (left, right) = (shown(a), shown(b));
+            out.extend(
+                left.iter()
+                    .flat_map(|&a| right.iter().map(move |&b| (a, b))),
+            );
+        }
+        for &whole in members {
+            let mut level: Vec<EntityId> = self.index.parts(whole).to_vec();
+            let mut seen: FxHashSet<EntityId> = level.iter().copied().collect();
+            while let Some(part) = level.pop() {
+                out.push((whole, part));
+                let deeper = self.index.parts(part).iter().copied();
+                level.extend(deeper.filter(|&id| seen.insert(id)));
+            }
+        }
+        out.extend(self.pairs_the_file_does_not_name(members));
+        out
+    }
+
+    /// (v0.5.0) Two kinds of pairs that belong together although the file does not say so, as in
+    /// much of what rvt-rs writes: a stair and the flights and landings inside of its bounding
+    /// box, and a door or a window without a host and what is built around its centre.
+    fn pairs_the_file_does_not_name(&self, members: &[EntityId]) -> Vec<(EntityId, EntityId)> {
+        const STAIRS: [&str; 2] = ["IfcStair", "IfcRamp"];
+        const FLIGHTS: [&str; 3] = ["IfcStairFlight", "IfcRampFlight", "IfcSlab"];
+        const DOORS: [&str; 2] = ["IfcDoor", "IfcWindow"];
+        const HOSTS: [&str; 4] = ["IfcWall", "IfcRoof", "IfcSlab", "IfcCurtainWall"];
+        /// Boxes that are equal in the drawing can differ by rounding.
+        const SLACK: f64 = 1e-3;
+        let of_type = |types: &[&str]| -> Vec<(EntityId, Aabb)> {
+            let is_one = |id: EntityId| {
+                let ty = self.index.element(id).map(|info| info.ifc_type.as_str());
+                ty.is_some_and(|ty| types.iter().any(|t| plumb_ifc::type_matches(t, ty)))
+            };
+            members
+                .iter()
+                .filter(|&&id| is_one(id))
+                .filter_map(|&id| Some((id, self.meshes.get(&id)?.as_ref()?.aabb())))
+                .collect()
+        };
+        let mut out = Vec::new();
+        let mut pair = |outer: Vec<(EntityId, Aabb)>, inner: Vec<(EntityId, Aabb)>| {
+            for (a, around) in outer {
+                let around = around.inflate(SLACK);
+                for (b, within) in &inner {
+                    if (0..3)
+                        .all(|k| around.min[k] <= within.min[k] && within.max[k] <= around.max[k])
+                    {
+                        out.push((a, *b));
+                    }
+                }
+            }
+        };
+        let mut stairs = of_type(&STAIRS);
+        stairs.retain(|(id, _)| self.index.parts(*id).is_empty());
+        if !stairs.is_empty() {
+            pair(stairs, of_type(&FLIGHTS));
+        }
+        let mut doors = of_type(&DOORS);
+        doors.retain(|(id, _)| self.index.host(*id).is_none());
+        if !doors.is_empty() {
+            let centres = doors.into_iter().map(|(id, bounds)| {
+                let c: [f64; 3] = std::array::from_fn(|k| 0.5 * (bounds.min[k] + bounds.max[k]));
+                (id, Aabb { min: c, max: c })
+            });
+            pair(of_type(&HOSTS), centres.collect());
+        }
+        out
     }
 
     /// (v0.5.0, see "Parts") The entries that stand for `ids` in a clash or a picture, sorted and
@@ -641,8 +790,6 @@ impl Session {
             .copied()
             .filter(|&id| self.is_element(id) && seen.insert(id))
             .collect();
-        // Built only when an element without a mesh needs its parts.
-        let mut parts: Option<FxHashMap<EntityId, Vec<EntityId>>> = None;
         let mut out = Vec::new();
         while !level.is_empty() {
             self.ensure_meshes(&level);
@@ -652,10 +799,9 @@ impl Session {
                     out.push(id);
                     continue;
                 }
-                let children = parts.get_or_insert_with(|| aggregate_children(self.editor.file()));
-                for child in children.get(&id).into_iter().flatten() {
-                    if self.is_element(*child) && seen.insert(*child) {
-                        next.push(*child);
+                for &child in self.index.parts(id) {
+                    if self.is_element(child) && seen.insert(child) {
+                        next.push(child);
                     }
                 }
             }
@@ -719,20 +865,6 @@ fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// (v0.5.0) The children of every IfcRelAggregates of `file`, by parent, in file order.
-fn aggregate_children(file: &StepFile) -> FxHashMap<EntityId, Vec<EntityId>> {
-    let mut out: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
-    for rel in file.iter().filter(|e| e.is("IFCRELAGGREGATES")) {
-        let (Some(parent), Some(Value::List(children))) = (rel.ref_at(4), rel.arg(5)) else {
-            continue;
-        };
-        out.entry(parent)
-            .or_default()
-            .extend(children.iter().filter_map(Value::as_ref_id));
-    }
-    out
-}
-
 /// The text after an ASCII case-insensitive `eid:` prefix, if `text` has one.
 fn strip_eid_prefix(text: &str) -> Option<&str> {
     let head = text.get(..4)?;
@@ -741,10 +873,7 @@ fn strip_eid_prefix(text: &str) -> Option<&str> {
 
 /// Builds the row of an index entry, with the name of its storey.
 fn make_row(index: &IfcIndex, info: &ElementInfo) -> ElementRow {
-    let storey = info
-        .storey
-        .and_then(|id| index.element(id))
-        .and_then(|entry| entry.name.clone());
+    let storey = index.storey_name(info).map(str::to_owned);
     ElementRow {
         id: info.id,
         global_id: info.global_id.clone(),

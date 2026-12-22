@@ -21,9 +21,9 @@ What is included
 
 Exit status
   0  success
-  1  a crate has no licence field and no licence file in its package
-     (the crate name is printed to stderr), cargo tree or cargo metadata fails,
-     or the input is malformed.
+  1  a crate ships no licence text (no licence file in its package, and it is
+     not listed in LICENCE_TEXT_EXEMPTIONS below; the crate names are printed to
+     stderr), cargo tree or cargo metadata fails, or the input is malformed.
 
 Output is deterministic: crates, licence texts and NOTICE files are sorted,
 and no timestamps are written.
@@ -39,6 +39,12 @@ import sys
 from collections import Counter, defaultdict
 
 ROOT_PACKAGE = "plumb-cli"
+
+# Crates that may ship without a licence text (v0.5.0). Key: the crate name.
+# Value: why the crate is allowed to go without one, in plain English. Every
+# crate linked into the binary must ship a licence file unless it is listed
+# here. The table is empty today: every crate in the binary ships one.
+LICENCE_TEXT_EXEMPTIONS = {}
 
 # File names (at the root of a crate's package directory) that count as
 # licence texts or NOTICE files. Matched case-insensitively.
@@ -299,7 +305,7 @@ def main():
             stray_all.append((name, version, stray))
 
         declared_file = pkg.get("license_file")
-        if not licence_field and not licence_files:
+        if not licence_files and name not in LICENCE_TEXT_EXEMPTIONS:
             problems.append("%s %s" % (name, version))
             continue
 
@@ -323,8 +329,9 @@ def main():
 
     if problems:
         for p in problems:
-            sys.stderr.write("third_party_notices.py: error: crate %s has no licence field "
-                             "and no licence file\n" % p)
+            sys.stderr.write("third_party_notices.py: error: crate %s ships no licence text "
+                             "(no licence file in its package); add it to "
+                             "LICENCE_TEXT_EXEMPTIONS with a reason if that is right\n" % p)
         sys.exit(1)
 
     rows.sort(key=lambda r: (r["name"], r["version"]))

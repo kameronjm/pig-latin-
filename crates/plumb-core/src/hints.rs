@@ -2,7 +2,7 @@
 //! is not read as "all clear". Contract: docs/ARCHITECTURE.md, "Hints".
 
 use plumb_ifc::{
-    canonical_type_name, is_spatial_type, type_matches, IfcIndex, PropValue, PropertyFilter, Query,
+    canonical_type_name, is_spatial_type, type_matches, IfcIndex, PropertyFilter, Query,
 };
 use plumb_step::StepFile;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -20,11 +20,8 @@ const REVIT_NO_ELEMENTS: &str = "No building elements were read from this Revit 
 /// Says that a file has no building elements.
 const NO_ELEMENTS: &str = "This file has no building elements.";
 
-/// The properties that may name the level of an element, in the order the hint lists them.
-const LEVEL_PROPERTIES: [&str; 4] = ["Reference Level", "Level", "Base Level", "Base Constraint"];
-
 /// The hints of a model summary, in the contract's order.
-pub(crate) fn summary_hints(revit: bool, index: &IfcIndex, file: &StepFile) -> Vec<String> {
+pub(crate) fn summary_hints(revit: bool, index: &IfcIndex) -> Vec<String> {
     let elements = index.elements().len();
     let mut out = Vec::new();
     if elements == 0 {
@@ -35,7 +32,7 @@ pub(crate) fn summary_hints(revit: bool, index: &IfcIndex, file: &StepFile) -> V
         };
         out.push(text.to_string());
     } else if index.storeys().is_empty() {
-        out.push(no_storeys(index, file));
+        out.push(no_storeys(index));
     }
     let box_shapes = index.box_shapes();
     if box_shapes > 0 {
@@ -46,46 +43,27 @@ pub(crate) fn summary_hints(revit: bool, index: &IfcIndex, file: &StepFile) -> V
     out
 }
 
-/// The hint of a storey filter in a model without storeys. When elements name their level in an
-/// occurrence set `Constraints`, it also says in which properties, and which levels there are.
-/// Only computed when it is due.
-fn no_storeys(index: &IfcIndex, file: &StepFile) -> String {
-    let mut found = [false; LEVEL_PROPERTIES.len()];
-    let mut levels: BTreeSet<String> = BTreeSet::new();
-    for info in index.elements() {
-        for set in index.property_sets(file, info.id) {
-            if set.from_type || set.name != "Constraints" {
-                continue;
-            }
-            for (name, value) in &set.properties {
-                let Some(at) = LEVEL_PROPERTIES.iter().position(|p| *p == name.as_str()) else {
-                    continue;
-                };
-                if let PropValue::Text(text) = value {
-                    if !text.is_empty() {
-                        found[at] = true;
-                        levels.insert(text.clone());
-                    }
-                }
-            }
-        }
+/// The hint of a model without storeys. When elements name their level, that stands for their
+/// storey (see `IfcIndex::level`), and the hint says so and lists the levels.
+fn no_storeys(index: &IfcIndex) -> String {
+    let levels = levels(index);
+    if levels.is_empty() {
+        return NO_STOREYS.to_string();
     }
-    let mut text = NO_STOREYS.to_string();
-    let names: Vec<&str> = LEVEL_PROPERTIES
+    format!(
+        "This model has no storeys; the level that an element names stands for its storey. Levels: {}.",
+        quoted(&levels)
+    )
+}
+
+/// The levels that the elements of a model without storeys name, each once, in `str` order.
+fn levels(index: &IfcIndex) -> Vec<&str> {
+    let names: BTreeSet<&str> = index
+        .elements()
         .iter()
-        .zip(found)
-        .filter(|(_, hit)| *hit)
-        .map(|(name, _)| *name)
+        .filter_map(|info| index.level(info.id))
         .collect();
-    if !names.is_empty() {
-        let levels: Vec<String> = levels.into_iter().collect();
-        text.push_str(&format!(
-            " The level is in the property {}. Levels: {}.",
-            or_list(&names),
-            quoted(&levels)
-        ));
-    }
-    text
+    names.into_iter().collect()
 }
 
 /// The hints of a query that matches no entry, in the contract's order. `search` is true for a
@@ -99,24 +77,7 @@ pub(crate) fn query_hints(
 ) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(wanted) = &query.storey {
-        let storeys = index.storeys();
-        if storeys.is_empty() {
-            out.push(no_storeys(index, file));
-        } else if !storeys
-            .iter()
-            .any(|s| s.name.as_deref().is_some_and(|n| contains_ci(n, wanted)))
-        {
-            let names: Vec<&str> = storeys
-                .iter()
-                .filter_map(|s| s.name.as_deref())
-                .filter(|n| !n.is_empty())
-                .collect();
-            let mut text = format!("No storey is called '{wanted}'.");
-            if !names.is_empty() {
-                text.push_str(&format!(" Storeys in this model: {}.", quoted(&names)));
-            }
-            out.push(text);
-        }
+        out.extend(storey_hint(index, wanted));
     }
     if !query.types.is_empty() {
         out.extend(type_hints(index, file, &query.types, search));
@@ -142,6 +103,30 @@ pub(crate) fn query_hints(
         }
     }
     out
+}
+
+/// Says that no storey, or in a model without storeys no level, has a name that contains `wanted`.
+fn storey_hint(index: &IfcIndex, wanted: &str) -> Option<String> {
+    let storeys = index.storeys();
+    let (kind, names): (&str, Vec<&str>) = if storeys.is_empty() {
+        ("level", levels(index))
+    } else {
+        let names = storeys.iter().filter_map(|s| s.name.as_deref());
+        ("storey", names.collect())
+    };
+    if storeys.is_empty() && names.is_empty() {
+        return Some(NO_STOREYS.to_string());
+    }
+    if names.iter().any(|name| contains_ci(name, wanted)) {
+        return None;
+    }
+    let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
+    let mut text = format!("No {kind} is called '{wanted}'.");
+    if !names.is_empty() {
+        let title = if kind == "level" { "Levels" } else { "Storeys" };
+        text.push_str(&format!(" {title} in this model: {}.", quoted(&names)));
+    }
+    Some(text)
 }
 
 /// The sentences about type names that match nothing listed. A name that the file has entities of
@@ -245,6 +230,24 @@ pub(crate) fn set_hints(
     vec![format!("No element of set {label} has geometry.")]
 }
 
+/// (v0.5.0) Says that elements of a clash set have no shape of their own and that their parts are
+/// checked instead, because the sizes of the sets and the names in the report are then those of
+/// the parts.
+pub(crate) fn checked_by_parts(label: &str, elements: usize, parts: usize) -> String {
+    let (count, whose) = match elements {
+        1 => ("1 element".to_string(), "has no shape of its own, so its"),
+        n => (
+            format!("{n} elements"),
+            "have no shape of their own, so their",
+        ),
+    };
+    let checked = match parts {
+        1 => "1 part is".to_string(),
+        n => format!("{n} parts are"),
+    };
+    format!("{count} of set {label} {whose} {checked} checked.")
+}
+
 /// The filter's rule for a storey name: a case-insensitive substring.
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
@@ -262,14 +265,4 @@ fn quoted<S: AsRef<str>>(names: &[S]) -> String {
         text.push_str(&format!(" and {} more", names.len() - MAX_NAMES));
     }
     text
-}
-
-/// Names in single quotes joined as an English alternative: `'a'`, `'a' or 'b'`, `'a', 'b' or 'c'`.
-fn or_list(names: &[&str]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
-    match quoted.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, init)) => format!("{} or {last}", init.join(", ")),
-        None => String::new(),
-    }
 }

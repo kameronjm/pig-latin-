@@ -110,6 +110,7 @@ storeys 3, columns 60, beams 93, slabs 3, walls 12, doors 3
 ducts 6, expected duct/beam clashes 9, entities 2085
 $ plumb info office.ifc
 file: office.ifc
+project: Synthetic building
 schema: IFC4
 entities: 2085
 elements: 177

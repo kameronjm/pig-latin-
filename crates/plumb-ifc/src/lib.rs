@@ -124,7 +124,7 @@ pub fn type_matches(query: &str, type_name: &str) -> bool {
         "IFCELEMENT" => {
             is_product_type(t) && !is_spatial_type(t) && !in_list(tables::ELEMENT_GROUP_EXCLUDED, t)
         }
-        "IFCPRODUCT" => is_product_type(t),
+        "IFCPRODUCT" | "IFCOBJECT" | "IFCOBJECTDEFINITION" | "IFCROOT" => is_product_type(t),
         "IFCSPATIALELEMENT" | "IFCSPATIALSTRUCTUREELEMENT" => is_spatial_type(t),
         _ => false,
     }
@@ -292,6 +292,15 @@ pub struct PropertySet {
     pub from_type: bool,
 }
 
+/// A material of an element (v0.5.0).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Material {
+    pub name: String,
+    /// Thickness of a layer, model units; not serialized for a material that is not a layer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
+}
+
 /// Serializes properties as an object (v0.5.0).
 fn as_object<S: serde::Serializer>(
     properties: &[(String, PropValue)],
@@ -318,6 +327,8 @@ pub struct Query {
     pub name: Option<String>,
     pub global_ids: Vec<String>,
     pub storey: Option<String>,
+    /// (v0.5.0) Part of the description.
+    pub description: Option<String>,
     pub property: Option<PropertyFilter>,
     pub limit: Option<usize>,
 }
@@ -346,6 +357,8 @@ struct QueryMirror {
     global_ids: Vec<String>,
     #[serde(default)]
     storey: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default)]
     property: Option<PropertyFilter>,
     #[serde(default)]
@@ -415,6 +428,7 @@ impl From<QueryMirror> for Query {
             name: mirror.name,
             global_ids: mirror.global_ids,
             storey: mirror.storey,
+            description: mirror.description,
             property: mirror.property,
             limit: mirror.limit,
         }
@@ -450,6 +464,10 @@ struct Links {
     containment: FxHashMap<EntityId, EntityId>,
     /// Child -> aggregating parent (first IfcRelAggregates wins).
     aggregates: FxHashMap<EntityId, EntityId>,
+    /// (v0.5.0) Parent -> its parts, over every IfcRelAggregates, in file order.
+    parts: FxHashMap<EntityId, Vec<EntityId>>,
+    /// (v0.5.0) Object or type object -> its material (first IfcRelAssociatesMaterial wins).
+    materials: FxHashMap<EntityId, EntityId>,
     /// Opening -> host element (first IfcRelVoidsElement wins).
     voids: FxHashMap<EntityId, EntityId>,
     /// Filler -> host, for fillers of openings that have a host (first wins).
@@ -469,7 +487,11 @@ pub struct IfcIndex {
     elements: Vec<ElementInfo>,
     spatial: Vec<ElementInfo>,
     fills: Vec<(EntityId, EntityId)>,
+    /// (v0.5.0) Pairs of elements that the file joins, each once, smaller id first, sorted.
+    joined: Vec<(EntityId, EntityId)>,
     storeys: Vec<StoreyInfo>,
+    /// (v0.5.0) In a model without storeys: the level that an element names in a property.
+    levels: FxHashMap<EntityId, String>,
     element_pos: FxHashMap<EntityId, usize>,
     spatial_pos: FxHashMap<EntityId, usize>,
     /// GlobalId -> (is spatial, index into that list); first in file order wins.
@@ -478,16 +500,26 @@ pub struct IfcIndex {
     box_ids: FxHashSet<EntityId>,
     /// (v0.5.0) Revit ElementId -> entry; elements() before spatial(), first in order wins.
     element_ids: FxHashMap<i64, EntityId>,
+    /// (v0.5.0) The first IfcProject.
+    project: Option<EntityId>,
     links: Links,
 }
+
+/// (v0.5.0) The occurrence property set in which rvt-rs keeps Revit's constraints, and the
+/// properties of it that name the level of an element, the most telling first.
+const CONSTRAINTS_SET: &str = "Constraints";
+pub const LEVEL_PROPERTIES: [&str; 4] =
+    ["Reference Level", "Level", "Base Level", "Base Constraint"];
 
 /// (v0.5.0) The occurrence property set rvt-rs writes for the geometry of each element.
 const RECORD_SET: &str = "RvtElementRecordGeometry";
 
-/// (v0.5.0) The `BodySource` texts that mark a bounding box (rvt-rs's `bounding_box_bodies`).
-const BOX_BODIES: [&str; 2] = [
+/// (v0.5.0) The `BodySource` texts that mark a bounding box: rvt-rs's `bounding_box_bodies`, and
+/// the box of a family instance that stands at an angle, such as a tree, turned to that angle.
+const BOX_BODIES: [&str; 3] = [
     "partition_element_record_bbox",
     "partition_beam_box_along_axis",
+    "partition_family_instance_turned_box",
 ];
 
 /// (v0.5.0) What one `RvtElementRecordGeometry` set says: whether its elements are bounding boxes,
@@ -614,6 +646,106 @@ fn resolve_container(
     None
 }
 
+/// (v0.5.0) What a file says about elements that are joined to each other: pipes and fittings by
+/// their ports, walls at a corner, a beam and its column.
+#[derive(Default)]
+struct Joints {
+    /// Port -> the element it belongs to.
+    ports: FxHashMap<EntityId, EntityId>,
+    /// The two ports of a joint, and the element that realizes it, such as a gasket.
+    port_pairs: Vec<(EntityId, EntityId, Option<EntityId>)>,
+    /// Elements that a relationship joins directly.
+    pairs: Vec<(EntityId, EntityId)>,
+}
+
+impl Joints {
+    /// Takes note of a relationship that joins elements; anything else is ignored.
+    fn read(&mut self, e: &Entity) {
+        if e.is("IFCRELNESTS") {
+            // Since IFC4 an element nests its ports. Other nested things are never a port of a
+            // joint, so they do no harm here.
+            if let Some(owner) = e.ref_at(4) {
+                for port in refs_of(e.arg(5)) {
+                    self.ports.entry(port).or_insert(owner);
+                }
+            }
+        } else if e.is("IFCRELCONNECTSPORTTOELEMENT") {
+            if let (Some(port), Some(owner)) = (e.ref_at(4), e.ref_at(5)) {
+                self.ports.entry(port).or_insert(owner);
+            }
+        } else if e.is("IFCRELCONNECTSPORTS") {
+            if let (Some(a), Some(b)) = (e.ref_at(4), e.ref_at(5)) {
+                self.port_pairs.push((a, b, e.ref_at(6)));
+            }
+        } else if e.is("IFCRELCONNECTSELEMENTS")
+            || e.is("IFCRELCONNECTSPATHELEMENTS")
+            || e.is("IFCRELCONNECTSWITHREALIZINGELEMENTS")
+        {
+            if let (Some(a), Some(b)) = (e.ref_at(5), e.ref_at(6)) {
+                self.pairs.push((a, b));
+                if e.is("IFCRELCONNECTSWITHREALIZINGELEMENTS") {
+                    for part in refs_of(e.arg(7)) {
+                        self.pairs.extend([(a, part), (b, part)]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every pair once, smaller id first, sorted. An element is not joined to itself.
+    fn pairs(self) -> Vec<(EntityId, EntityId)> {
+        let mut out = self.pairs;
+        for (a, b, realizing) in self.port_pairs {
+            let (a, b) = (self.ports.get(&a), self.ports.get(&b));
+            if let (Some(&a), Some(&b)) = (a, b) {
+                out.push((a, b));
+            }
+            for owner in [a, b].into_iter().flatten() {
+                out.extend(realizing.map(|part| (*owner, part)));
+            }
+        }
+        for pair in &mut out {
+            *pair = (pair.0.min(pair.1), pair.0.max(pair.1));
+        }
+        out.retain(|(a, b)| a != b);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// (v0.5.0) The level that an element names in its own set `Constraints`.
+fn named_level(file: &StepFile, links: &Links, id: EntityId) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for rel in links.defines_props.get(&id).into_iter().flatten() {
+        for set in refs_of(file.get(*rel).and_then(|rel| rel.arg(5))) {
+            let Some(set) = file.get(set) else {
+                continue;
+            };
+            if !set.is("IFCPROPERTYSET") || set.str_at(2) != Some(CONSTRAINTS_SET) {
+                continue;
+            }
+            for p in refs_of(set.arg(4)).into_iter().filter_map(|p| file.get(p)) {
+                let Some(rank) = LEVEL_PROPERTIES
+                    .iter()
+                    .position(|name| p.str_at(0) == Some(*name))
+                else {
+                    continue;
+                };
+                if best.as_ref().is_some_and(|(so_far, _)| *so_far <= rank) {
+                    continue;
+                }
+                if let Some((_, PropValue::Text(text))) = property_entry(p) {
+                    if !text.trim().is_empty() {
+                        best = Some((rank, text));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, text)| text)
+}
+
 /// First IfcBuildingStorey reached from `start` by following aggregation parents.
 fn storey_of(file: &StepFile, links: &Links, start: Option<EntityId>) -> Option<EntityId> {
     let mut current = start;
@@ -724,6 +856,51 @@ fn quantity_entry(q: &Entity) -> Option<(String, PropValue)> {
     Some((name, value))
 }
 
+/// (v0.5.0) Appends the materials that the IfcMaterialSelect entity `id` stands for. An entry
+/// without a name is left out, and so is what lies deeper than any schema allows.
+fn collect_materials(
+    file: &StepFile,
+    id: EntityId,
+    thickness: Option<f64>,
+    depth: usize,
+    out: &mut Vec<Material>,
+) {
+    let Some(e) = file.get(id) else {
+        return;
+    };
+    if depth > 4 {
+        return;
+    }
+    let mut follow = |refs: Vec<EntityId>, thickness: Option<f64>| {
+        for next in refs {
+            collect_materials(file, next, thickness, depth + 1, out);
+        }
+    };
+    match upper(&e.type_name).as_ref() {
+        "IFCMATERIALLAYERSETUSAGE"
+        | "IFCMATERIALPROFILESETUSAGE"
+        | "IFCMATERIALPROFILESETUSAGETAPERING"
+        | "IFCMATERIALLIST"
+        | "IFCMATERIALLAYERSET" => follow(refs_of(e.arg(0)), None),
+        "IFCMATERIALPROFILESET" | "IFCMATERIALCONSTITUENTSET" => follow(refs_of(e.arg(2)), None),
+        "IFCMATERIALLAYER" | "IFCMATERIALLAYERWITHOFFSETS" => {
+            follow(refs_of(e.arg(0)), e.f64_at(1));
+        }
+        "IFCMATERIALPROFILE" | "IFCMATERIALPROFILEWITHOFFSETS" | "IFCMATERIALCONSTITUENT" => {
+            follow(refs_of(e.arg(2)), None);
+        }
+        "IFCMATERIAL" => {
+            if let Some(name) = e.str_at(0).filter(|n| !n.trim().is_empty()) {
+                out.push(Material {
+                    name: name.to_owned(),
+                    thickness,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Case-insensitive (Unicode-aware) equality.
 fn eq_ci(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
@@ -748,19 +925,33 @@ fn value_matches(value: &PropValue, wanted: &str) -> bool {
     }
 }
 
-fn property_filter_matches(set: &PropertySet, filter: &PropertyFilter) -> bool {
-    if let Some(pset) = &filter.pset {
-        if !eq_ci(&set.name, pset) {
-            return false;
-        }
-    }
-    set.properties.iter().any(|(name, value)| {
-        eq_ci(name, &filter.name)
-            && filter
-                .value
-                .as_deref()
-                .is_none_or(|wanted| value_matches(value, wanted))
-    })
+/// Whether one of the sets of an element has a property that matches. (v0.5.0) A property that
+/// the element's own set of the same name has too is not looked at in the type's set: the
+/// element's value overrides that of its type.
+fn property_filter_matches(sets: &[PropertySet], filter: &PropertyFilter) -> bool {
+    sets.iter()
+        .filter(|set| {
+            filter
+                .pset
+                .as_ref()
+                .is_none_or(|pset| eq_ci(&set.name, pset))
+        })
+        .any(|set| {
+            let overridden = set.from_type
+                && sets.iter().any(|own| {
+                    !own.from_type
+                        && eq_ci(&own.name, &set.name)
+                        && own.properties.iter().any(|(n, _)| eq_ci(n, &filter.name))
+                });
+            !overridden
+                && set.properties.iter().any(|(name, value)| {
+                    eq_ci(name, &filter.name)
+                        && filter
+                            .value
+                            .as_deref()
+                            .is_none_or(|wanted| value_matches(value, wanted))
+                })
+        })
 }
 
 impl IfcIndex {
@@ -773,6 +964,9 @@ impl IfcIndex {
         let mut records: FxHashMap<EntityId, RecordSet> = FxHashMap::default();
         let mut box_objects: FxHashSet<EntityId> = FxHashSet::default();
         let mut rvt_ids: FxHashMap<EntityId, Vec<i64>> = FxHashMap::default();
+        let mut project: Option<EntityId> = None;
+        let mut joints = Joints::default();
+        let mut aggregated: FxHashSet<(EntityId, EntityId)> = FxHashSet::default();
         for e in file.iter() {
             if e.is("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
                 if let Some(structure) = e.ref_at(5) {
@@ -784,8 +978,19 @@ impl IfcIndex {
                 if let Some(parent) = e.ref_at(4) {
                     for child in refs_of(e.arg(5)) {
                         links.aggregates.entry(child).or_insert(parent);
+                        if aggregated.insert((parent, child)) {
+                            links.parts.entry(parent).or_default().push(child);
+                        }
                     }
                 }
+            } else if e.is("IFCRELASSOCIATESMATERIAL") {
+                if let Some(material) = e.ref_at(5) {
+                    for object in refs_of(e.arg(4)) {
+                        links.materials.entry(object).or_insert(material);
+                    }
+                }
+            } else if project.is_none() && e.is("IFCPROJECT") {
+                project = Some(e.id);
             } else if e.is("IFCRELVOIDSELEMENT") {
                 if let (Some(host), Some(opening)) = (e.ref_at(4), e.ref_at(5)) {
                     links.voids.entry(opening).or_insert(host);
@@ -816,6 +1021,8 @@ impl IfcIndex {
                         push_unique(links.defines_type.entry(object).or_default(), type_id);
                     }
                 }
+            } else {
+                joints.read(e);
             }
         }
 
@@ -919,6 +1126,15 @@ impl IfcIndex {
             (None, None) => Ordering::Equal,
         });
 
+        let levels = if storeys.is_empty() {
+            elements
+                .iter()
+                .filter_map(|info| Some((info.id, named_level(file, &links, info.id)?)))
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
+
         IfcIndex {
             schema: file.schema().unwrap_or_default(),
             length_scale: length_unit_scale(file),
@@ -926,12 +1142,15 @@ impl IfcIndex {
             elements,
             spatial,
             fills: fills_pairs,
+            joined: joints.pairs(),
             storeys,
+            levels,
             element_pos,
             spatial_pos,
             global_pos,
             box_ids,
             element_ids,
+            project,
             links,
         }
     }
@@ -996,9 +1215,74 @@ impl IfcIndex {
         self.box_ids.contains(&id)
     }
 
+    /// (v0.5.0) True for a tree, a person or a car that is only known as a box: a box shape of
+    /// type IfcBuildingElementProxy whose Revit category (the property `Category` of one of its
+    /// own sets) is Planting or Entourage.
+    pub fn is_scenery(&self, file: &StepFile, id: EntityId) -> bool {
+        self.is_box_shape(id)
+            && is_type(file, id, "IFCBUILDINGELEMENTPROXY")
+            && self.property_sets(file, id).iter().any(|set| {
+                !set.from_type && set.properties.iter().any(|(name, value)| {
+                name == "Category"
+                    && matches!(value, PropValue::Text(t) if t == "Planting" || t == "Entourage")
+            })
+            })
+    }
+
     /// (v0.5.0) How many of `elements()` are box shapes.
     pub fn box_shapes(&self) -> usize {
         self.box_ids.len()
+    }
+
+    /// (v0.5.0) The name of the project: Name of the first IfcProject, or else its LongName.
+    pub fn project_name<'f>(&self, file: &'f StepFile) -> Option<&'f str> {
+        let project = file.get(self.project?)?;
+        let text = |at| project.str_at(at).filter(|s| !s.trim().is_empty());
+        text(2).or_else(|| text(5))
+    }
+
+    /// (v0.5.0) What `id` aggregates (IfcRelAggregates), in file order, without repeats.
+    pub fn parts(&self, id: EntityId) -> &[EntityId] {
+        self.links.parts.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// (v0.5.0) The element whose opening `id` fills, such as the wall of a door: the host of its
+    /// first pair in `fills_pairs`.
+    pub fn host(&self, id: EntityId) -> Option<EntityId> {
+        self.links.fill_host.get(&id).copied()
+    }
+
+    /// (v0.5.0) The width and height that a door or a window states (OverallWidth and
+    /// OverallHeight), model units. `None` for anything else, and when one of them is missing.
+    pub fn overall_size(&self, file: &StepFile, id: EntityId) -> Option<(f64, f64)> {
+        const SIZED: [&str; 4] = [
+            "IFCDOOR",
+            "IFCWINDOW",
+            "IFCDOORSTANDARDCASE",
+            "IFCWINDOWSTANDARDCASE",
+        ];
+        let e = file.get(id)?;
+        if !SIZED.iter().any(|t| e.is(t)) {
+            return None;
+        }
+        let side = |at| e.f64_at(at).filter(|v| v.is_finite() && *v > 0.0);
+        Some((side(9)?, side(8)?))
+    }
+
+    /// (v0.5.0) The materials of `id`, or else those of its type object: the layers of a wall
+    /// from the first to the last, or the constituents, profiles or list entries, or the one
+    /// material.
+    pub fn materials(&self, file: &StepFile, id: EntityId) -> Vec<Material> {
+        let own = self.links.materials.get(&id);
+        let of_type = || {
+            let types = self.links.defines_type.get(&id)?;
+            types.iter().find_map(|t| self.links.materials.get(t))
+        };
+        let mut out = Vec::new();
+        if let Some(&material) = own.or_else(of_type) {
+            collect_materials(file, material, None, 0, &mut out);
+        }
+        out
     }
 
     /// Property sets (occurrence then type) of entity `id`.
@@ -1032,6 +1316,7 @@ impl IfcIndex {
         let mut candidates: Vec<&ElementInfo> =
             self.elements.iter().chain(self.spatial.iter()).collect();
         candidates.sort_by_key(|info| info.id);
+        let storeys = query.storey.as_deref().map(|name| self.on_storey(name));
         let mut out = Vec::new();
         for info in candidates {
             if let Some(limit) = query.limit {
@@ -1039,14 +1324,48 @@ impl IfcIndex {
                     break;
                 }
             }
-            if self.matches(file, info, query) {
+            if self.matches(file, info, query, storeys.as_deref()) {
                 out.push(info);
             }
         }
         out
     }
 
-    fn matches(&self, file: &StepFile, info: &ElementInfo, query: &Query) -> bool {
+    /// The name of an entry's storey, or, in a model without storeys, of its level (v0.5.0).
+    pub fn storey_name(&self, info: &ElementInfo) -> Option<&str> {
+        match info.storey {
+            Some(storey) => self.element(storey)?.name.as_deref(),
+            None => self.level(info.id),
+        }
+    }
+
+    /// The names of storeys, or of levels in a model without storeys, that a storey filter means:
+    /// exactly this name, or else every name that contains it (v0.5.0), so that `Level 1` does
+    /// not find `Level 10` too.
+    fn on_storey(&self, wanted: &str) -> Vec<String> {
+        let mut names: Vec<&str> = self
+            .storeys
+            .iter()
+            .filter_map(|s| s.name.as_deref())
+            .chain(self.levels.values().map(String::as_str))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let exact = names.iter().any(|name| eq_ci(name, wanted));
+        let rule = if exact { eq_ci } else { contains_ci };
+        names.retain(|name| rule(name, wanted));
+        names.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Whether an entry matches every condition of `query`; `storeys` are the names that its
+    /// storey filter means.
+    fn matches(
+        &self,
+        file: &StepFile,
+        info: &ElementInfo,
+        query: &Query,
+        storeys: Option<&[String]>,
+    ) -> bool {
         if !query.types.is_empty() && !query.types.iter().any(|t| type_matches(t, &info.ifc_type)) {
             return false;
         }
@@ -1059,23 +1378,38 @@ impl IfcIndex {
         if !query.global_ids.is_empty() && !query.global_ids.contains(&info.global_id) {
             return false;
         }
-        if let Some(storey_query) = &query.storey {
-            let storey_name = info
-                .storey
-                .and_then(|s| file.get(s))
-                .and_then(|e| e.str_at(2));
-            match storey_name {
-                Some(own) if contains_ci(own, storey_query) => {}
+        if let Some(storeys) = storeys {
+            let own = self.storey_name(info);
+            if !own.is_some_and(|own| storeys.iter().any(|s| s == own)) {
+                return false;
+            }
+        }
+        if let Some(text) = &query.description {
+            match file.get(info.id).and_then(|e| e.str_at(3)) {
+                Some(own) if contains_ci(own, text) => {}
                 _ => return false,
             }
         }
         if let Some(filter) = &query.property {
-            let sets = self.property_sets(file, info.id);
-            if !sets.iter().any(|set| property_filter_matches(set, filter)) {
+            if !property_filter_matches(&self.property_sets(file, info.id), filter) {
                 return false;
             }
         }
         true
+    }
+
+    /// (v0.5.0) In a model without storeys, the level that the element names in one of the
+    /// `LEVEL_PROPERTIES` of its own set `Constraints`; it stands for its storey. `None` in a
+    /// model that has storeys.
+    pub fn level(&self, id: EntityId) -> Option<&str> {
+        self.levels.get(&id).map(String::as_str)
+    }
+
+    /// (v0.5.0) Pairs of elements that the file joins to each other: by their ports, as a pipe
+    /// and a fitting, or by an IfcRelConnectsElements, as two walls at a corner. Each pair once,
+    /// smaller id first, sorted.
+    pub fn joined_pairs(&self) -> &[(EntityId, EntityId)] {
+        &self.joined
     }
 
     /// `(filler, host)` pairs, e.g. `(door, wall)`.

@@ -201,7 +201,11 @@ impl PlumbTools {
                 }
             }
             if with_bounds {
-                let bounds = self.session.mesh(row.id).map(|mesh| mesh.aabb());
+                let bounds = self
+                    .session
+                    .shown_bounds(row.id)
+                    .0
+                    .map(crate::rounded::aabb);
                 if let Some(object) = value.as_object_mut() {
                     let encoded = serde_json::to_value(bounds).unwrap_or(Value::Null);
                     object.insert("bounds".to_string(), encoded);
@@ -500,7 +504,11 @@ fn query_schema() -> Value {
             },
             "storey": {
                 "type": "string",
-                "description": "Text that the name of the element's storey contains. Case does not matter."
+                "description": "Name of the element's storey, or a part of it when no storey has exactly this name. Case does not matter."
+            },
+            "description": {
+                "type": "string",
+                "description": "Text that the element's description contains. Case does not matter."
             },
             "property": {
                 "type": "object",
@@ -543,7 +551,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "query".to_string(),
-            description: "Summarise the open model, look up one element in detail, or search for elements.".to_string(),
+            description: "Summarise the open model, look up one element in detail (type, storey, description, materials, size of a door or window and the wall it sits in, bounds, property sets), or search for elements. Property values are as in the file, in the model's own units; everything else is in metres.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "description": "Give nothing for the model summary, element for one element, or filter to search. Do not give both element and filter.",

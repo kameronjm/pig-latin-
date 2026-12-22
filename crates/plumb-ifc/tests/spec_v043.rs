@@ -91,6 +91,7 @@ fn the_json_form_round_trips() {
         name: None,
         global_ids: Vec::new(),
         storey: Some("Level 2".to_string()),
+        description: Some("check".to_string()),
         property: Some(PropertyFilter {
             pset: None,
             name: "IsExternal".to_string(),

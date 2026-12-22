@@ -6,6 +6,7 @@
 
 mod hints;
 mod loading;
+mod rounded;
 mod session;
 mod tools;
 mod write;
@@ -14,7 +15,7 @@ pub use loading::{LoadingTools, LOAD_WAIT};
 pub use plumb_clash::ClashKind;
 pub use plumb_edit::{Changeset, EditOp, PropertyValue};
 pub use plumb_ifc::{
-    ElementInfo, IfcIndex, PropValue, PropertyFilter, PropertySet, Query, StoreyInfo,
+    ElementInfo, IfcIndex, Material, PropValue, PropertyFilter, PropertySet, Query, StoreyInfo,
 };
 pub use plumb_math::{Aabb, Mesh};
 pub use plumb_render::{Image, View};
@@ -245,11 +246,39 @@ pub struct ElementDetails {
     pub container: Option<EntityId>,
     /// Property sets of the element.
     pub property_sets: Vec<PropertySet>,
-    /// AABB of the element's mesh, metres.
+    /// (v0.5.0) What it is made of, with the thickness of layers in metres; not serialized when
+    /// empty.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "rounded::materials"
+    )]
+    pub materials: Vec<Material>,
+    /// (v0.5.0) The width and height that a door or a window states; not serialized otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+    /// (v0.5.0) The element that it sits in, such as the wall of a door; not serialized when
+    /// there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<ElementRow>,
+    /// (v0.5.0) How many parts stand for an element without a shape of its own; not serialized
+    /// when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub parts: usize,
+    /// AABB of the element's mesh, metres, or (v0.5.0) of the parts that stand for it.
+    #[serde(serialize_with = "rounded::bounds")]
     pub bounds: Option<Aabb>,
     /// (v0.5.0) True for an element drawn as its bounding box; not serialized when false.
     #[serde(skip_serializing_if = "is_false")]
     pub box_shape: bool,
+}
+
+/// (v0.5.0) The width and height of a door or a window, metres.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Size {
+    #[serde(serialize_with = "rounded::metres")]
+    pub width: f64,
+    #[serde(serialize_with = "rounded::metres")]
+    pub height: f64,
 }
 
 /// Model overview: the output of `Session::summary`.
@@ -259,6 +288,9 @@ pub struct ModelSummary {
     pub path: Option<String>,
     /// The Revit file the model was read from; `None` for an IFC file (v0.4).
     pub source: Option<RevitSource>,
+    /// (v0.5.0) Name of the project; not serialized when the file has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// IFC schema name of the file.
     pub schema: String,
     /// Number of entities in the file.
@@ -273,10 +305,12 @@ pub struct ModelSummary {
     /// Metres per model unit.
     pub length_unit_scale: f64,
     /// Building storeys with their elevations, metres (v0.5.0; in model units until v0.4.3).
+    #[serde(serialize_with = "rounded::storeys")]
     pub storeys: Vec<StoreyInfo>,
     /// Element counts per canonical type name.
     pub counts_by_type: Vec<(String, usize)>,
     /// Union of the element mesh AABBs, metres.
+    #[serde(serialize_with = "rounded::bounds")]
     pub bounds: Option<Aabb>,
     /// Number of edits that can be undone.
     pub undo_depth: usize,
@@ -320,12 +354,17 @@ pub struct ClashRow {
     /// Hard clash or clearance violation.
     pub kind: ClashKind,
     /// Distance between the elements, metres.
+    #[serde(serialize_with = "rounded::metres")]
     pub distance: f64,
     /// (v0.5.0) How far the bounding boxes of a hard clash reach into each other, metres; `None`,
     /// and not serialized, for a clearance violation.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "rounded::maybe"
+    )]
     pub overlap: Option<f64>,
     /// Representative point of the clash, metres.
+    #[serde(serialize_with = "rounded::point")]
     pub point: [f64; 3],
     /// (v0.5.0) True when `a` or `b` is a box shape; not serialized when false.
     #[serde(skip_serializing_if = "is_false")]

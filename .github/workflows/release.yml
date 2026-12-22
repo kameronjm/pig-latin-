@@ -52,7 +52,9 @@ jobs:
               echo "error: the release $TAG is already published, so nothing is built or changed. A published release is never replaced; publish a fix under a new version." >&2
               exit 1
             fi
-          elif ! grep -qi 'not found' "$RUNNER_TEMP/gh-error.txt"; then
+          elif ! grep -Fxq 'release not found' "$RUNNER_TEMP/gh-error.txt"; then
+            # Only gh's "release not found" means there is no release yet. Any other
+            # failure (HTTP 404, a network error, ...) stops the run.
             cat "$RUNNER_TEMP/gh-error.txt" >&2
             exit 1
           fi
@@ -184,7 +186,7 @@ jobs:
               exit 1
             fi
             gh release upload "$TAG" dist/* --clobber
-          elif grep -qi 'not found' "$RUNNER_TEMP/gh-error.txt"; then
+          elif grep -Fxq 'release not found' "$RUNNER_TEMP/gh-error.txt"; then
             gh release create "$TAG" dist/* --draft --verify-tag --title "plumb $TAG" --generate-notes
           else
             cat "$RUNNER_TEMP/gh-error.txt" >&2
