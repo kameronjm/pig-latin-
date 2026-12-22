@@ -223,3 +223,72 @@ mod unix {
         assert!(!meta.is_file() && meta.rdev() != 0, "still a device");
     }
 }
+
+#[test]
+fn a_file_that_has_changed_since_it_was_opened_is_not_replaced() {
+    let dir = scratch("changed");
+    let path = dir.join("model.ifc");
+    building().save(&path).unwrap();
+    let mut session = Session::open(&path).unwrap();
+    let id = session.index().elements()[0].id;
+    let rename = |name: &str| EditOp::SetName {
+        id,
+        value: Some(name.into()),
+    };
+    session.apply(&[rename("first")]).unwrap();
+    // Its own save is no change.
+    session.save(&path).unwrap();
+    session.apply(&[rename("second")]).unwrap();
+    session.save(&path).unwrap();
+
+    // Another program writes the file: it stays, by whatever name it is saved.
+    let newer = "a newer export";
+    std::fs::write(&path, newer).unwrap();
+    session.apply(&[rename("third")]).unwrap();
+    for name in [
+        path.clone(),
+        dir.join("..")
+            .join("spec_v050-save-changed")
+            .join("model.ifc"),
+    ] {
+        let error = session.save(&name).expect_err("it has changed").to_string();
+        assert_eq!(
+            error,
+            format!(
+                "'{}' has changed since it was opened, and saving over it would lose those changes; save under another name",
+                name.display()
+            )
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    assert_eq!(names(&dir), ["model.ifc"]);
+
+    // Another name works, also one that exists; and so does this one when the file is gone.
+    session.save(dir.join("other.ifc")).unwrap();
+    session.save(dir.join("other.ifc")).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    session.save(&path).unwrap();
+    assert!(Session::open(&path).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_else_can_read_the_new_file_while_it_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("private");
+    let path = dir.join("model.ifc");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let modes = write_file(&path, |out| {
+        out.write_all(b"new")?;
+        out.flush()?;
+        names(&dir)
+            .into_iter()
+            .map(|name| Ok(std::fs::metadata(dir.join(name))?.permissions().mode() & 0o777))
+            .collect::<std::io::Result<Vec<u32>>>()
+    })
+    .unwrap();
+    assert_eq!(modes, [0o600, 0o600], "the new file and the old one");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

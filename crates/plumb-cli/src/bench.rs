@@ -17,7 +17,7 @@ use plumb_step::EntityId;
 use plumb_step::StepFile;
 use serde_json::json;
 
-use crate::output::print_json;
+use crate::output::{print_json, shown};
 
 /// Repetitions per stage when `--runs` is absent.
 const DEFAULT_RUNS: usize = 5;
@@ -132,7 +132,7 @@ pub fn run(file: &Path, runs: Option<usize>, json: bool) -> Result<u8> {
         }))?;
     } else {
         let mut out = crate::output::stdout();
-        writeln!(out, "file: {}", file.display())?;
+        writeln!(out, "file: {}", shown(file))?;
         writeln!(
             out,
             "bytes: {}, entities: {}, elements: {}, meshes: {}, clashes: {}",

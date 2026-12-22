@@ -110,14 +110,20 @@ fn an_unknown_storey_lists_the_storeys() {
         page.hints,
         ["No storey is called 'Ebene 1'. Storeys in this model: 'Level 1', 'Roof'."]
     );
-    // The name matches as the filter matches it: a part of it, in any case. Another filter makes
-    // the result empty (a storey is on itself), but the storey was not wrong.
+    // The name matches as the filter matches it: a part of it, in any case. The storey was not
+    // wrong, but only the storey itself is on it.
     let page = session.search_page(&Query {
         name: Some("zzz".into()),
         ..storey("level")
     });
     assert_eq!(page.count, 0);
-    assert_eq!(page.hints, ["No element has a name that contains 'zzz'."]);
+    assert_eq!(
+        page.hints,
+        [
+            "Nothing is on the storey 'Level 1'.",
+            "No element has a name that contains 'zzz'."
+        ]
+    );
     // Only unnamed storeys: there is nothing to list.
     assert_eq!(
         model(&[""]).search_page(&storey("x")).hints,
@@ -520,8 +526,7 @@ fn the_conditions_that_match_nothing_together_are_counted_alone() {
     });
     assert_eq!(page.hints.len(), 1, "{:?}", page.hints);
     assert!(page.hints[0].starts_with("No element is of type 'IfcDuct'."));
-    // One condition alone gives no such sentence; with a second one it does. The storey is one
-    // entry: itself, as the filter has it.
+    // One condition alone gives no such sentence. A storey that has only itself on it is told.
     let roof = base_with(
         "#1002=IFCBUILDINGSTOREY('0000000000000000001002',$,'Roof',$,$,$,$,$,.ELEMENT.,5.);\n",
     );
@@ -534,10 +539,7 @@ fn the_conditions_that_match_nothing_together_are_counted_alone() {
         types: vec!["IfcWall".into()],
         ..storey("Roof")
     });
-    assert_eq!(
-        page.hints,
-        ["No element matches all conditions together. Alone, the type matches 2 and the storey 1."]
-    );
+    assert_eq!(page.hints, ["Nothing is on the storey 'Roof'."]);
 }
 
 #[test]
@@ -831,4 +833,75 @@ fn a_clash_set_says_which_of_its_types_match_nothing() {
     assert!(
         empty.hints[1].starts_with("Set B: No element is of type 'IfcFoo'. Types in this model:")
     );
+}
+
+#[test]
+fn a_storey_with_nothing_on_it_is_told() {
+    let model = base_with(
+        "#1002=IFCBUILDINGSTOREY('0000000000000000001002',$,'Roof Line',$,$,$,$,$,.ELEMENT.,9.);\n",
+    );
+    let on = |storey: &str, types: &[&str]| Query {
+        storey: Some(storey.into()),
+        types: types.iter().map(|t| (*t).to_string()).collect(),
+        ..Query::default()
+    };
+    let page = model.search_page(&on("Roof Line", &["IfcWall"]));
+    assert_eq!((page.count, page.hints.len()), (0, 1), "{:?}", page.hints);
+    assert_eq!(page.hints[0], "Nothing is on the storey 'Roof Line'.");
+    // The filter alone finds the storey itself, and that is an answer.
+    let page = model.search_page(&on("roof", &[]));
+    assert_eq!((page.count, page.hints.len()), (1, 0), "{:?}", page.hints);
+    // A storey with elements, none of them of this type, is counted as before.
+    let page = model.search_page(&on("Level 1", &["IfcSpace"]));
+    assert_eq!(
+        page.hints,
+        ["No element matches all conditions together. Alone, the type matches 1 and the storey 4."]
+    );
+}
+
+#[test]
+fn a_name_given_twice_is_told_once() {
+    let model = base();
+    let page = model.search_page(&types(&["IfcWal", "IfcWal", "IfcFoo"]));
+    assert!(
+        page.hints[0].starts_with("No element is of type 'IfcWal', 'IfcFoo'. Types"),
+        "{:?}",
+        page.hints
+    );
+    let page = model.search_page(&Query {
+        global_ids: vec!["ZZZ".into(), "ZZZ".into()],
+        ..Query::default()
+    });
+    assert_eq!(page.hints, ["No element has the GlobalId 'ZZZ'."]);
+}
+
+#[test]
+fn a_misspelled_type_beside_a_storey_is_told() {
+    let mut model = base();
+    let report = model.clash(&ClashSpec {
+        a: types(&["IfcBuildingStorey", "IfcWal"]),
+        ..ClashSpec::default()
+    });
+    assert_eq!(report.hints.len(), 2, "{:?}", report.hints);
+    assert_eq!(report.hints[0], "Set A: No element is of type 'IfcWal'.");
+    assert_eq!(
+        report.hints[1],
+        "Set A has only spaces, storeys, buildings or sites, which are not checked for clashes."
+    );
+}
+
+#[test]
+fn a_form_with_empty_fields_is_the_same_as_none() {
+    let mut tools = PlumbTools::new(base());
+    let (all, _) = call(
+        &mut tools,
+        "query",
+        json!({ "filter": { "types": ["IfcWall"] } }),
+    );
+    let filled = json!({ "filter": {
+        "types": ["IfcWall"], "name": "", "global_ids": [], "storey": "", "description": ""
+    } });
+    let (same, failed) = call(&mut tools, "query", filled);
+    assert!(!failed, "{same}");
+    assert_eq!(all, same);
 }

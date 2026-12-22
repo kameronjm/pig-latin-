@@ -235,35 +235,6 @@ fn ifc_text_after_a_byte_order_mark_blank_lines_or_a_comment_opens() {
 }
 
 #[test]
-fn the_ifc_text_must_end_within_the_first_64_kib() {
-    // The marker ends at byte 65 536: it is found. One byte more of comment and it is not.
-    let dir = scratch("boundary");
-    let body = building(1);
-    // A comment of `len` x, with its delimiters and the newline: 5 bytes more than `len`.
-    let comment = |len: usize| format!("/*{}*/\n", "x".repeat(len));
-    let inside = format!("{}{body}", comment(65_524 - 5));
-    let beyond = format!("{}{body}", comment(65_525 - 5));
-    assert_eq!(&inside[65_524..65_536], "ISO-10303-21");
-    assert_eq!(&beyond[65_525..65_537], "ISO-10303-21");
-    let ok = dir.join("inside.ifc");
-    std::fs::write(&ok, &inside).unwrap();
-    let mut tools = LoadingTools::open(&ok);
-    assert_eq!(storeys(&json(&tools.call("query", json!({})))), 1);
-
-    let refused = dir.join("beyond.ifc");
-    std::fs::write(&refused, &beyond).unwrap();
-    let reply = tools.call("open", json!({ "path": refused }));
-    assert_eq!(
-        error(&reply),
-        format!(
-            "cannot open '{}': it is neither a Revit nor an IFC file",
-            refused.display()
-        )
-    );
-    assert_eq!(storeys(&json(&tools.call("query", json!({})))), 1);
-}
-
-#[test]
 fn a_revit_file_opens_under_any_name() {
     let dir = scratch("any-name");
     let fixture = Path::new(concat!(
@@ -277,31 +248,6 @@ fn a_revit_file_opens_under_any_name() {
     let mut tools = LoadingTools::empty();
     let reply = tools.call("open", json!({ "path": path }));
     assert_eq!(storeys(&json(&reply)), want, "{}", text(&reply));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_fifo_is_not_read_and_does_not_block_the_server() {
-    let dir = scratch("fifo");
-    let path = dir.join("pipe.ifc");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let target = path.clone();
-    std::thread::spawn(move || {
-        let mut tools = LoadingTools::empty().with_wait(Duration::from_millis(200));
-        let reply = tools.call("open", json!({ "path": target }));
-        let _ = tx.send((reply.is_error, text(&reply).to_string()));
-    });
-    // Had the server opened the FIFO to read it, this would never answer.
-    let (is_error, why) = rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the open call answers");
-    assert!(is_error);
-    assert!(why.contains("is still loading"), "{why}");
 }
 
 #[test]
@@ -420,18 +366,7 @@ fn a_directory_is_refused_and_keeps_the_model() {
 }
 
 #[test]
-fn ifc_text_ending_exactly_at_64_kib_is_accepted() {
-    let p = scratch("boundary-in").join("m.ifc");
-    let mut content = "x".repeat(65536 - 12);
-    content.push_str("ISO-10303-21");
-    std::fs::write(&p, &content).unwrap();
-    let mut tools = LoadingTools::empty();
-    let r = tools.call("open", json!({ "path": p }));
-    assert!(!text(&r).contains("neither"), "{}", text(&r));
-}
-
-#[test]
-fn ifc_text_one_byte_past_64_kib_is_refused_and_keeps_the_model() {
+fn ifc_text_after_other_text_is_refused_and_keeps_the_model() {
     let p = scratch("boundary-out").join("m.ifc");
     let (mut tools, _) = loaded(&p, &building(1));
     let mut content = "x".repeat(65536 - 11);
@@ -451,24 +386,94 @@ fn ifc_text_one_byte_past_64_kib_is_refused_and_keeps_the_model() {
 /// Windows has no FIFO in the file system.
 #[cfg(unix)]
 #[test]
-fn a_fifo_given_to_open_answers_at_once() {
-    let p = scratch("fifo-at-once").join("pipe.ifc");
+fn a_pipe_or_a_device_is_refused_and_the_open_model_stays() {
+    let dir = scratch("fifo");
+    let model = dir.join("m.ifc");
+    std::fs::write(&model, building(1)).unwrap();
+    let pipe = dir.join("pipe.ifc");
     let made = std::process::Command::new("mkfifo")
-        .arg(&p)
+        .arg(&pipe)
         .status()
         .expect("mkfifo runs");
     assert!(made.success());
     let (tx, rx) = std::sync::mpsc::channel();
-    let target = p.clone();
     std::thread::spawn(move || {
-        let mut tools = LoadingTools::empty().with_wait(Duration::from_millis(200));
-        let r = tools.call("open", json!({ "path": target }));
-        let _ = tx.send(text(&r).to_string());
+        let mut tools = LoadingTools::open(&model);
+        for path in [&pipe, Path::new("/dev/zero")] {
+            let reply = tools.call("open", json!({ "path": path }));
+            let after = query_storeys(&mut tools);
+            let said = (path.display().to_string(), error(&reply).to_string(), after);
+            tx.send(said).unwrap();
+        }
     });
-    let reply = rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the server must not block");
-    assert!(reply.contains("is still loading"), "{reply}");
+    // Had the server opened the pipe to read it, this would never answer.
+    for _ in 0..2 {
+        let (path, why, after) = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the open call answers");
+        assert_eq!(
+            why,
+            format!("cannot open '{path}': it is a pipe or a device, not a file")
+        );
+        assert_eq!(after, 1);
+    }
+}
+
+#[test]
+fn a_file_that_only_speaks_of_ifc_or_looks_like_revit_does_not_cost_the_model() {
+    let dir = scratch("speaks-of-ifc");
+    let model = dir.join("m.ifc");
+    std::fs::write(&model, building(1)).unwrap();
+    let mut tools = LoadingTools::open(&model);
+    // A Word or Excel file starts with the bytes of a Revit file, and has a directory too.
+    let mut office = plumb_rvt::CFB_MAGIC.to_vec();
+    office.resize(1024, 0);
+    office.extend("Workbook\0".encode_utf16().flat_map(u16::to_le_bytes));
+    office.resize(4096, 0);
+    for (name, bytes) in [
+        (
+            "notes.md",
+            b"An IFC file starts with ISO-10303-21;\n".to_vec(),
+        ),
+        ("quoted.txt", b"'ISO-10303-21;'\n".to_vec()),
+        ("after.txt", b"/* a comment */ x ISO-10303-21;\n".to_vec()),
+        ("sheet.xls", office),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let reply = tools.call("open", json!({ "path": path }));
+        assert_eq!(
+            error(&reply),
+            format!(
+                "cannot open '{}': it is neither a Revit nor an IFC file",
+                path.display()
+            )
+        );
+        assert_eq!(query_storeys(&mut tools), 1, "{name}");
+    }
+}
+
+#[test]
+fn whatever_the_parser_takes_before_the_mark_is_taken_by_open() {
+    let dir = scratch("before-the-mark");
+    for (name, before) in [
+        ("mark", "\u{feff}".to_string()),
+        ("space", " \r\n\t\n".to_string()),
+        ("comments", "/* a */\n/* b * / */ /**/".to_string()),
+        (
+            "licence",
+            format!("/* {} */\n", "all rights reserved ".repeat(6000)),
+        ),
+        ("spaces", " ".repeat(70_000)),
+        ("across", " ".repeat((64 << 10) - 5)),
+    ] {
+        let path = dir.join(format!("{name}.ifc"));
+        std::fs::write(&path, format!("{before}{}", building(1))).unwrap();
+        assert!(Session::open(&path).is_ok(), "{name}");
+        let mut tools = LoadingTools::empty();
+        let reply = tools.call("open", json!({ "path": path }));
+        assert_eq!(storeys(&json(&reply)), 1, "{name}");
+    }
 }
 
 #[test]

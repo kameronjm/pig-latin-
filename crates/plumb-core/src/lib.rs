@@ -8,6 +8,7 @@ mod hints;
 mod loading;
 mod rounded;
 mod session;
+mod stamp;
 mod tools;
 mod write;
 
@@ -112,10 +113,17 @@ pub(crate) fn link_chain_end(path: &std::path::Path) -> Result<std::path::PathBu
     Ok(current)
 }
 
-/// The refusal for `path` with `reason`, in the v0.4.2 message form.
+/// The refusal for `path` with `reason`, in the v0.4.2 message form. (v0.5.0) When the file behind
+/// the standard output is empty, the text says who may have emptied it.
 fn refusal(path: &std::path::Path, reason: &str) -> CoreError {
+    let empty = || std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+    let emptied = if is_stdout_path(path) && empty() {
+        " (the file is empty: with > the shell empties a file before plumb starts)"
+    } else {
+        ""
+    };
     CoreError::Invalid(format!(
-        "plumb never writes Revit files: '{}' {reason}, so nothing was written; write IFC instead",
+        "plumb never writes Revit files: '{}' {reason}, so nothing was written; write IFC instead{emptied}",
         path.display()
     ))
 }
@@ -156,15 +164,16 @@ fn is_revit_candidate(candidate: &str) -> bool {
 
 /// Rule 3 (v0.4.2): `file` is the end of the chain of `path`. Refused when it is an existing regular
 /// file whose first 8 bytes are `plumb_rvt::CFB_MAGIC`, or when it cannot be opened or read. A
-/// handle that is not a regular file is not read. The standard output may be open for writing only
-/// (v0.5.0): macOS then does not let it be read by its name, which says nothing about its contents.
+/// handle that is not a regular file is not read. (v0.5.0) macOS does not say which file the
+/// standard output is, and does not let it be read by its name when it is open for writing only.
+/// That says nothing about its contents, so there it passes.
 fn check_content(path: &std::path::Path, file: &std::path::Path) -> Result<(), CoreError> {
     if !std::fs::metadata(file).is_ok_and(|meta| meta.is_file()) {
         return Ok(());
     }
     let mut handle = match open_read_only(file) {
         Ok(handle) => handle,
-        Err(_) if is_stdout_path(path) => return Ok(()),
+        Err(_) if is_stdout_path(file) => return Ok(()),
         Err(e) => return Err(unreadable(path, e)),
     };
     if !handle

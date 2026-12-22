@@ -138,7 +138,7 @@ pub(crate) fn query_hints(
     let mut out: Vec<String> = query
         .storey
         .as_deref()
-        .and_then(|wanted| storey_hint(index, wanted))
+        .and_then(|wanted| storey_hint(&ask, wanted))
         .into_iter()
         .collect();
     out.extend(type_hints(&ask, &query.types));
@@ -188,8 +188,10 @@ pub(crate) fn query_hints(
     out
 }
 
-/// Says that no storey, or in a model without storeys no level, has a name that contains `wanted`.
-fn storey_hint(index: &IfcIndex, wanted: &str) -> Option<String> {
+/// Says that no storey, or in a model without storeys no level, has a name that contains `wanted`,
+/// or that the storeys that do have no elements.
+fn storey_hint(ask: &Ask, wanted: &str) -> Option<String> {
+    let index = ask.index;
     let storeys = index.storeys();
     let (kind, names): (&str, Vec<&str>) = if storeys.is_empty() {
         ("level", levels(index))
@@ -201,7 +203,18 @@ fn storey_hint(index: &IfcIndex, wanted: &str) -> Option<String> {
         return Some(NO_STOREYS.to_string());
     }
     if names.iter().any(|name| contains_ci(name, wanted)) {
-        return None;
+        let probe = Query {
+            storey: Some(wanted.to_string()),
+            ..Query::default()
+        };
+        // A storey is on itself, but it is not what the question is about.
+        let on_it = index.search(ask.file, &probe);
+        let bare = on_it
+            .iter()
+            .all(|info| storeys.iter().any(|storey| storey.id == info.id));
+        let names: BTreeSet<&str> = on_it.iter().filter_map(|s| s.name.as_deref()).collect();
+        let names: Vec<&str> = names.into_iter().collect();
+        return bare.then(|| format!("Nothing is on the {kind} {}.", quoted(&names)));
     }
     let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
     let mut text = format!("No {kind} is called '{wanted}'.");
@@ -266,9 +279,8 @@ fn type_hints(ask: &Ask, types: &[String]) -> Vec<String> {
 /// model even in a clash set, where it is not an element). A name that the file has entities of
 /// (openings, ports and the like) gets a sentence; the others are returned after the sentences.
 fn unknown_types<'a>(ask: &Ask, types: &'a [String]) -> (Vec<String>, Vec<&'a str>) {
-    let unknown: Vec<&str> = types
-        .iter()
-        .map(String::as_str)
+    let unknown: Vec<&str> = distinct(types)
+        .into_iter()
         .filter(|name| {
             let probe = Query {
                 types: vec![(*name).to_string()],
@@ -292,6 +304,13 @@ fn unknown_types<'a>(ask: &Ask, types: &'a [String]) -> (Vec<String>, Vec<&'a st
         }
     }
     (out, missing)
+}
+
+/// The names of a list, each once, in the order given.
+fn distinct(names: &[String]) -> Vec<&str> {
+    let mut seen = FxHashSet::default();
+    let names = names.iter().map(String::as_str);
+    names.filter(|name| seen.insert(*name)).collect()
 }
 
 /// The sentence for type names that the file has no entity of, with the types of the model.
@@ -354,10 +373,9 @@ fn global_id_hints(ask: &Ask, ids: &[String]) -> Vec<String> {
         .iter()
         .map(|info| info.global_id.as_str())
         .collect();
-    let missing: Vec<String> = ids
-        .iter()
-        .filter(|id| !found.contains(id.as_str()))
-        .cloned()
+    let missing: Vec<&str> = distinct(ids)
+        .into_iter()
+        .filter(|id| !found.contains(id))
         .collect();
     if missing.is_empty() {
         return Vec::new();
@@ -676,9 +694,11 @@ pub(crate) fn set_hints(
         return vec![format!("Set {label} is empty because its limit is 0.")];
     }
     if !matches.iter().any(|info| in_elements(info)) {
-        return vec![format!(
+        let mut hints = labelled(unmatched_hints(index, file, query, false));
+        hints.push(format!(
             "Set {label} has only spaces, storeys, buildings or sites, which are not checked for clashes."
-        )];
+        ));
+        return hints;
     }
     vec![format!("No element of set {label} has geometry.")]
 }

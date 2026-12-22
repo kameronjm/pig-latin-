@@ -80,8 +80,10 @@ pub fn split_types(flag: &str, list: &str) -> Result<Vec<String>> {
 
 /// Makes text from a model fit on one line of text output (v0.5.0): a line feed is printed as
 /// `\n`, a carriage return as `\r`, a tab as `\t`, and any other control character as `\u{H}`,
-/// where `H` is its hexadecimal code. Otherwise a name with a line feed in it would print as two
-/// lines. JSON output does not use this; JSON escapes these characters itself.
+/// where `H` is its hexadecimal code. The same goes for the two Unicode line separators, and for
+/// the marks that turn the direction of a text and so show it in another order. Otherwise a name
+/// with a line feed in it would print as two lines. JSON output does not use this; JSON escapes
+/// control characters itself.
 pub fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -89,11 +91,19 @@ pub fn escape_text(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32))
+            }
             c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
     out
+}
+
+/// A path as text output shows it: on one line, as `escape_text` makes it (v0.5.0).
+pub fn shown(path: &Path) -> String {
+    escape_text(&path.display().to_string())
 }
 
 /// Parses `[PSET.]NAME[=VALUE]`: the value starts after the first `=`, and the pset ends at the

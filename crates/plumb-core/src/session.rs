@@ -1,6 +1,7 @@
 //! `Session`: one open IFC model with its index, mesh cache, clash, render and edit history.
 
 use crate::hints;
+use crate::stamp::FileStamp;
 use crate::{
     Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
     ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, Size, View,
@@ -13,6 +14,7 @@ use plumb_render::{RenderItem, RenderOptions};
 use plumb_step::{EntityId, StepFile};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 /// Margin added around the focused elements, metres.
 const FOCUS_MARGIN: f64 = 0.5;
@@ -27,6 +29,8 @@ const DEFAULT_HEIGHT: u32 = 600;
 /// An open IFC model with its index, geometry cache, edit history and file path.
 pub struct Session {
     path: Option<PathBuf>,
+    /// (v0.5.0) The stamp of the file at `path` when it was read, or when a save last wrote it.
+    stamp: Mutex<Option<FileStamp>>,
     source: Option<RevitSource>,
     /// (v0.4.2) The bytes the session parsed: the STEP text of a Revit import, or the IFC input
     /// exactly as read. `None` for a session made by `from_file`.
@@ -54,9 +58,12 @@ impl Session {
     /// Revit name, the error is `CoreError::Revit(RvtError::Read(..))`.
     pub fn open(path: impl AsRef<Path>) -> Result<Session, CoreError> {
         let path = path.as_ref();
+        // Taken first, so that a change made while the file is read is seen.
+        let stamp = FileStamp::of(path);
         let bytes = std::fs::read(path)?;
         let mut session = Session::parse_input(bytes, Some(path))?;
         session.path = Some(path.to_path_buf());
+        session.stamp = Mutex::new(stamp);
         Ok(session)
     }
 
@@ -99,6 +106,7 @@ impl Session {
         Session {
             path: None,
             source: None,
+            stamp: Mutex::new(None),
             pristine: None,
             editor,
             index,
@@ -471,8 +479,30 @@ impl Session {
     /// An unedited session (`undo_depth() == 0`) that has pristine bytes writes them unchanged;
     /// otherwise the current file is written as `StepFile::write` writes it. The count is what
     /// was written, also for a target that is not a regular file (such as `/dev/null`). (v0.5.0)
-    /// The write goes through `write_file`, so a failure leaves the file that was there.
+    /// The write goes through `write_file`, so a failure leaves the file that was there. The file
+    /// that the session was opened from is not replaced when it has changed since: that is an
+    /// error, and nothing is written.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<u64, CoreError> {
+        let path = path.as_ref();
+        crate::check_write_target(path)?;
+        let own = self.path.as_deref().is_some_and(|own| same_file(own, path));
+        let mut stamp = self.stamp.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = FileStamp::of(path).filter(|_| own);
+        if now.is_some() && now != *stamp {
+            return Err(CoreError::Invalid(format!(
+                "'{}' has changed since it was opened, and saving over it would lose those changes; save under another name",
+                path.display()
+            )));
+        }
+        let written = self.write_model(path)?;
+        if own {
+            *stamp = FileStamp::of(path);
+        }
+        Ok(written)
+    }
+
+    /// Writes the model to `path`, as `save` says.
+    fn write_model(&self, path: &Path) -> Result<u64, CoreError> {
         crate::write_file(path, |out| match &self.pristine {
             Some(bytes) if self.undo_depth() == 0 => {
                 out.write_all(bytes)?;
@@ -928,4 +958,11 @@ impl<W: std::io::Write> std::io::Write for Counted<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Whether two paths lead to the same file: equal paths, or paths that the system resolves to the
+/// same one (v0.5.0).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).ok();
+    a == b || resolved(a).is_some_and(|a| Some(a) == resolved(b))
 }

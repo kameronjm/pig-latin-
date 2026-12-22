@@ -227,21 +227,25 @@ fn a_save_stopped_by_a_signal_keeps_the_text_written_so_far() {
     }
 }
 
-/// Only Linux: there the name of the standard output is a link to the file that it goes to. macOS
-/// does not say which file that is, and does not let it be read.
+/// Only Linux: there the name of the standard output is a link to the file that it goes to, also to
+/// one that may only be written. macOS does not say which file that is, and does not let it be read.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_revit_rules_come_first_for_the_standard_output() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let magic = [0xD0u8, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-    for (file, bytes) in [
-        ("model.rvt", b"not revit".to_vec()),
-        ("model.ifc", magic.to_vec()),
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::Permissions::from_mode;
+    for (file, bytes, allowed) in [
+        ("model.rvt", b"not revit".to_vec(), 0o600),
+        ("model.ifc", magic.to_vec(), 0o600),
+        ("model.ifc", magic.to_vec(), 0o200),
     ] {
         for name in NAMES {
             let dir = scratch("revit");
             let target = dir.join(file);
             std::fs::write(&target, &bytes).unwrap();
+            std::fs::set_permissions(&target, mode(allowed)).unwrap();
             let out = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&target)
@@ -251,6 +255,7 @@ fn the_revit_rules_come_first_for_the_standard_output() {
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(1), "{name} to {file}: {status}");
+            std::fs::set_permissions(&target, mode(0o600)).unwrap();
             let now = std::fs::read(&target).unwrap();
             assert!(
                 now.starts_with(&bytes),

@@ -2,6 +2,7 @@
 //! `ping` and `tools/list` at once, a call waits for a model that is still being opened, and the
 //! `open` tool opens another one.
 
+use crate::stamp::FileStamp;
 use crate::tools::{tool_defs, INSTRUCTIONS, SERVER_NAME, SERVER_VERSION};
 use crate::{CoreError, PlumbTools, Session};
 use plumb_mcp::{ToolDef, ToolHandler, ToolResult};
@@ -9,7 +10,7 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How long a tool call waits for the model before it reports that the model is still loading.
 pub const LOAD_WAIT: Duration = Duration::from_secs(50);
@@ -24,11 +25,9 @@ const NO_MODEL: &str =
     "no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file";
 /// How many bytes at the start of a file are read to tell a model from another file (v0.5.0).
 const HEAD: u64 = 64 << 10;
-/// The text that an IFC file has near its start, after any byte order mark or comment (v0.5.0).
+/// The text that an IFC file starts with, after any byte order mark, white space and comments
+/// (v0.5.0).
 const IFC_MARK: &[u8] = b"ISO-10303-21";
-
-/// The length and modification time of a file. `None` when the file cannot be looked at (v0.5.0).
-type FileStamp = Option<(u64, Option<SystemTime>)>;
 
 /// Where the load stands.
 enum State {
@@ -58,7 +57,7 @@ pub struct LoadingTools {
     reported: bool,
     /// The file of the load, and its stamp when the load started. `None` for `start`, which has
     /// no file, so its file never counts as changed (v0.5.0).
-    watched: Option<(PathBuf, FileStamp)>,
+    watched: Option<(PathBuf, Option<FileStamp>)>,
     state: State,
 }
 
@@ -78,7 +77,7 @@ impl LoadingTools {
     pub fn open(path: impl AsRef<Path>) -> LoadingTools {
         let path = path.as_ref().to_path_buf();
         let name = path.display().to_string();
-        let watched = Some((path.clone(), file_stamp(&path)));
+        let watched = Some((path.clone(), FileStamp::of(&path)));
         LoadingTools {
             watched,
             ..LoadingTools::start(name, move || Session::open(&path))
@@ -122,11 +121,10 @@ impl LoadingTools {
     }
 
     /// Whether the file of the load has another length or modification time now, or cannot be
-    /// looked at any more (v0.5.0). Both count: a file rewritten within one tick of a coarse clock
-    /// has the same time, but not the same length. Never true for `start`.
+    /// looked at any more (v0.5.0). Never true for `start`.
     fn file_changed(&self) -> bool {
         match &self.watched {
-            Some((path, stamp)) => file_stamp(path) != *stamp,
+            Some((path, stamp)) => FileStamp::of(path) != *stamp,
             None => false,
         }
     }
@@ -255,12 +253,6 @@ impl LoadingTools {
     }
 }
 
-/// The length and modification time of a file, or `None` when it cannot be looked at (v0.5.0).
-fn file_stamp(path: &Path) -> FileStamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
-}
-
 /// The arguments of `open`: the path, and whether edits that are not saved may be dropped.
 fn open_arguments(arguments: &Value) -> Result<(&str, bool), String> {
     let Some(object) = arguments.as_object() else {
@@ -286,22 +278,23 @@ fn open_arguments(arguments: &Value) -> Result<(&str, bool), String> {
     Ok((path, discard))
 }
 
-/// Checks the file that `open` was given, before the open model is dropped (v0.5.0). It must be
-/// readable, and a regular file must be a Revit file, or hold the IFC text in its first 64 KiB. A
-/// FIFO or a device is not read, because opening one can wait for ever; the loading thread finds
-/// out. The error is the reason, without the `cannot open` prefix.
+/// Checks the file that `open` was given, before the open model is dropped (v0.5.0). It must be a
+/// regular file that can be read, and start like a Revit or an IFC file. A FIFO or a device is
+/// refused without a look at it, because reading one can wait for ever, and the server's own input
+/// would lose what the client sends. The error is the reason, without the `cannot open` prefix.
 fn check_model_file(path: &Path) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
         return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory).to_string());
     }
+    const NO_FILE: &str = "it is a pipe or a device, not a file";
     if !meta.is_file() {
-        return Ok(());
+        return Err(NO_FILE.to_string());
     }
     let file = open_head(path).map_err(|e| e.to_string())?;
-    // The file may have become a FIFO since it was looked at: then it is not read either.
+    // The file may have become a FIFO since it was looked at.
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Ok(());
+        return Err(NO_FILE.to_string());
     }
     let mut head = Vec::new();
     file.take(HEAD)
@@ -310,11 +303,36 @@ fn check_model_file(path: &Path) -> Result<(), String> {
     if head.is_empty() {
         return Err("it is empty".to_string());
     }
-    let ifc = head.windows(IFC_MARK.len()).any(|w| w == IFC_MARK);
-    if ifc || plumb_rvt::is_revit(&head) {
+    let known = if plumb_rvt::is_revit(&head) {
+        // Word, Excel and Outlook files start with the same bytes. A file with a Revit name that
+        // has lost its directory is left to the reader, which says what is wrong with it.
+        crate::has_revit_name(path)
+            || plumb_rvt::has_revit_info(&std::fs::read(path).map_err(|e| e.to_string())?)
+    } else {
+        starts_as_ifc(&head)
+    };
+    if known {
         Ok(())
     } else {
         Err("it is neither a Revit nor an IFC file".to_string())
+    }
+}
+
+/// Whether a file that starts with `head` can be an IFC file (v0.5.0): `IFC_MARK` comes first,
+/// after any byte order mark, white space and comments, as the parser wants it. A comment that is
+/// longer than `head` may have it behind it.
+fn starts_as_ifc(head: &[u8]) -> bool {
+    let mut rest = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
+    loop {
+        rest = rest.trim_ascii_start();
+        let Some(comment) = rest.strip_prefix(b"/*") else {
+            let whole = head.len() as u64 == HEAD;
+            return rest.starts_with(IFC_MARK) || (whole && IFC_MARK.starts_with(rest));
+        };
+        match comment.windows(2).position(|pair| pair == b"*/") {
+            Some(end) => rest = &comment[end + 2..],
+            None => return true,
+        }
     }
 }
 

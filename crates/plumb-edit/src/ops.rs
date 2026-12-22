@@ -2,7 +2,7 @@
 //! Ops validate everything they can before they change anything; a failing batch is
 //! rolled back by the editor from the journal.
 
-use plumb_ifc::{canonical_type_name, is_product_type, type_matches};
+use plumb_ifc::{canonical_type_name, is_product_type, starts_with_text, type_matches};
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
@@ -476,10 +476,14 @@ impl<'a> Work<'a> {
             .iter()
             .flat_map(|&deleted| own_parts(&*self.file, deleted))
             .collect();
-        self.cascade(holders, &mut gone, first, &mut seeds)?;
-        let unused = orphans(&*self.file, holders, &gone, &seeds);
-        gone.extend(unused.iter().copied());
-        self.cascade(holders, &mut gone, unused, &mut Vec::new())?;
+        let mut going = first;
+        while !going.is_empty() {
+            self.cascade(holders, &mut gone, going, &mut seeds)?;
+            // What goes now can free something else, as a layer that is left empty its styles.
+            going = orphans(&*self.file, holders, &gone, &seeds);
+            gone.extend(going.iter().copied());
+            seeds.clear();
+        }
         let mut ids: Vec<EntityId> = gone.into_iter().collect();
         ids.sort_unstable();
         Ok(ids)
@@ -568,9 +572,10 @@ impl<'a> Work<'a> {
 
 /// What an entity refers to that is of no use without it, unless something else uses it too: the
 /// first candidates for removal when the entity goes (v0.5.0). For a product they are its
-/// placement (argument 5) and its representation (argument 6); for a relationship the property
-/// set, the use of a material, or the connection geometry that it gives to its elements; for a
-/// property set and for a styled item everything.
+/// placement (argument 5) and its representation (argument 6); for a type object its property
+/// sets (argument 5) and its shapes (argument 6); for a relationship the property set, the use of
+/// a material, or the connection geometry that it gives to its elements; for a layer its styles
+/// (argument 7); for a property set and for a styled item everything.
 fn own_parts(file: &StepFile, id: EntityId) -> Vec<EntityId> {
     let Some(entity) = file.get(id) else {
         return Vec::new();
@@ -580,6 +585,10 @@ fn own_parts(file: &StepFile, id: EntityId) -> Vec<EntityId> {
             .into_iter()
             .flatten()
             .collect()
+    } else if is_type_object(&entity.type_name) {
+        listed(entity, 5).chain(listed(entity, 6)).collect()
+    } else if entity.is("IFCPRESENTATIONLAYERWITHSTYLE") {
+        listed(entity, 7).collect()
     } else if is_property_set(entity) || entity.is("IFCSTYLEDITEM") {
         entity.refs()
     } else if entity.type_name.starts_with("IFCREL") {
@@ -595,6 +604,12 @@ fn own_parts(file: &StepFile, id: EntityId) -> Vec<EntityId> {
     } else {
         Vec::new()
     }
+}
+
+/// The references in the list at argument `index`.
+fn listed(entity: &Entity, index: usize) -> impl Iterator<Item = EntityId> + '_ {
+    let items = entity.list_at(index).unwrap_or_default();
+    items.iter().filter_map(Value::as_ref_id)
 }
 
 /// The openings of a deleted element: IFC has no opening without the element that it voids
@@ -680,8 +695,10 @@ fn kept(
         .iter()
         .copied()
         .filter(|&id| {
+            // A layer keeps its styles, but not what is on it.
+            let keeps = |holder: &Entity| !is_layer(holder) || listed(holder, 7).any(|s| s == id);
             holders.holding(file, id).any(|holder| {
-                !candidates.contains(&holder.id) && !gone.contains(&holder.id) && !is_layer(holder)
+                !candidates.contains(&holder.id) && !gone.contains(&holder.id) && keeps(holder)
             })
         })
         .collect();
@@ -732,7 +749,7 @@ fn is_material_usage(entity: &Entity) -> bool {
 
 /// True if the entity is rooted: its type can have a GlobalId and argument 0 is one.
 fn has_global_id(entity: &Entity) -> bool {
-    !never_rooted(&entity.type_name)
+    !starts_with_text(&entity.type_name)
         && entity
             .str_at(0)
             .is_some_and(|text| plumb_ifc::global_id_to_u128(text).is_some())
@@ -741,26 +758,6 @@ fn has_global_id(entity: &Entity) -> bool {
 /// Presentation layer assignments, which refer to items without keeping them (v0.5.0).
 fn is_layer(entity: &Entity) -> bool {
     entity.is("IFCPRESENTATIONLAYERASSIGNMENT") || entity.is("IFCPRESENTATIONLAYERWITHSTYLE")
-}
-
-/// True for types that can never have a GlobalId (v0.5.0): their argument 0 is a text but
-/// they are not rooted. Property values, quantities and materials.
-fn never_rooted(type_name: &str) -> bool {
-    let up = type_name.to_ascii_uppercase();
-    up.starts_with("IFCQUANTITY")
-        || up.starts_with("IFCMATERIAL")
-        || up.starts_with("IFCPHYSICAL")
-        || matches!(
-            up.as_str(),
-            "IFCPROPERTYSINGLEVALUE"
-                | "IFCPROPERTYENUMERATEDVALUE"
-                | "IFCPROPERTYBOUNDEDVALUE"
-                | "IFCPROPERTYLISTVALUE"
-                | "IFCPROPERTYTABLEVALUE"
-                | "IFCPROPERTYREFERENCEVALUE"
-                | "IFCCOMPLEXPROPERTY"
-                | "IFCPROPERTYENUMERATION"
-        )
 }
 
 /// The parts of a product's placement that a move rewrites.
@@ -816,7 +813,7 @@ fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, Edit
 fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
     let entity = file.get(id).ok_or(EditError::NotFound(id))?;
     // (v0.5.0) A text in argument 0 does not make these types rooted: refused even at 22 characters.
-    if never_rooted(&entity.type_name) {
+    if starts_with_text(&entity.type_name) {
         return Err(EditError::NotRooted(id));
     }
     match entity.str_at(0) {
@@ -835,19 +832,25 @@ fn has_object_type(type_name: &str) -> bool {
     is_product_type(type_name) || type_name.eq_ignore_ascii_case("IFCPROJECT")
 }
 
-/// True if an entity of this type has a tag (argument 7) (v0.5.0): an IfcElement, or a type object (a name ending in TYPE
-/// or STYLE, but not a relationship nor a process, event or resource type).
+/// True if an entity of this type has a tag (argument 7) (v0.5.0): an IfcElement, or a type
+/// object, but not a process, event or resource type.
 fn has_tag(type_name: &str) -> bool {
     let up = type_name.to_ascii_uppercase();
-    let element = type_matches("IfcElement", type_name);
-    let type_object = (up.ends_with("TYPE") || up.ends_with("STYLE"))
+    let untagged = matches!(
+        up.as_str(),
+        "IFCTASKTYPE" | "IFCEVENTTYPE" | "IFCPROCEDURETYPE"
+    ) || up.ends_with("RESOURCETYPE");
+    type_matches("IfcElement", type_name) || (is_type_object(type_name) && !untagged)
+}
+
+/// True for the types of type objects, such as IFCWALLTYPE and IFCDOORSTYLE (v0.5.0): the name
+/// ends in TYPE or STYLE. A relationship, and a style of the presentation, whose first argument is
+/// its name, are none.
+fn is_type_object(type_name: &str) -> bool {
+    let up = type_name.to_ascii_uppercase();
+    (up.ends_with("TYPE") || up.ends_with("STYLE"))
         && !up.starts_with("IFCREL")
-        && !matches!(
-            up.as_str(),
-            "IFCTASKTYPE" | "IFCEVENTTYPE" | "IFCPROCEDURETYPE"
-        )
-        && !up.ends_with("RESOURCETYPE");
-    element || type_object
+        && !starts_with_text(&up)
 }
 
 fn check_arg(file: &StepFile, id: EntityId, index: usize) -> Result<(), EditError> {

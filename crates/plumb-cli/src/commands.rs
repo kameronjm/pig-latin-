@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::output::{
     check_non_negative, describe_bounds, describe_element, describe_row, describe_value,
-    escape_text, file_goes_to, parse_prop, print_json, split_types, stdout,
+    escape_text, file_goes_to, parse_prop, print_json, shown, split_types, stdout,
 };
 
 /// Exit status of a successful command.
@@ -46,7 +46,7 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
         print_json(&summary)?;
         return Ok(OK);
     }
-    say!("file: {}", file.display());
+    say!("file: {}", shown(file));
     if let Some(source) = &summary.source {
         let version = source
             .version
@@ -433,7 +433,7 @@ pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
     }
     plumb_core::write_file(output, |out| out.write_all(&png))
         .with_context(|| format!("cannot write '{}'", output.display()))?;
-    say!("{}", output.display());
+    say!("{}", shown(output));
     Ok(OK)
 }
 
@@ -458,12 +458,12 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
         say!(
             "applied {} operation(s) to '{}': added {}, modified {}, removed {}",
             ops.len(),
-            file.display(),
+            shown(file),
             changeset.added.len(),
             changeset.modified.len(),
             changeset.removed.len()
         );
-        say!("wrote '{}' ({} entities)", output.display(), entities);
+        say!("wrote '{}' ({} entities)", shown(output), entities);
     }
     Ok(OK)
 }
@@ -520,7 +520,7 @@ pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
     } else {
         say!(
             "wrote '{}' ({} entities, {} elements)",
-            output.display(),
+            shown(output),
             entities,
             elements
         );
@@ -595,7 +595,7 @@ pub fn gen(output: &Path, args: GenArgs, json: bool) -> Result<u8> {
     if json {
         print_json(&gen_summary_json(&summary))?;
     } else {
-        say!("wrote '{}'", output.display());
+        say!("wrote '{}'", shown(output));
         say!(
             "storeys {}, columns {}, beams {}, slabs {}, walls {}, doors {}",
             summary.storeys,

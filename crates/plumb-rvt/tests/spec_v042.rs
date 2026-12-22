@@ -1066,3 +1066,33 @@ mod cfb_reach {
         }
     }
 }
+
+#[test]
+fn a_revit_file_is_told_from_an_office_file_by_its_directory() {
+    // Directory entries of 128 bytes: the name in UTF-16, and its length at byte 64 (v0.5.0).
+    let entry = |name: &str| {
+        let mut entry: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let len = entry.len() as u16 + 2;
+        entry.resize(128, 0);
+        entry[64..66].copy_from_slice(&len.to_le_bytes());
+        entry
+    };
+    let file = |names: &[&str], shift: usize| {
+        let mut bytes = plumb_rvt::CFB_MAGIC.to_vec();
+        bytes.resize(512 + shift, 0);
+        names.iter().for_each(|name| bytes.extend(entry(name)));
+        bytes
+    };
+    let names = ["Root Entry", "Formats", "BasicFileInfo"];
+    assert!(plumb_rvt::has_revit_info(&file(&names, 0)));
+    assert!(plumb_rvt::has_revit_info(&file(&names[2..], 512)));
+    assert!(!plumb_rvt::has_revit_info(&file(
+        &["Root Entry", "Workbook"],
+        0
+    )));
+    assert!(!plumb_rvt::has_revit_info(&file(&["BasicFileInfo2"], 0)));
+    assert!(!plumb_rvt::has_revit_info(&file(&["BasicFile"], 0)));
+    // A name inside of a stream is no entry.
+    assert!(!plumb_rvt::has_revit_info(&file(&names, 2)));
+    assert!(!plumb_rvt::has_revit_info(&[]));
+}

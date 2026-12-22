@@ -886,3 +886,49 @@ fn elements_of_every_product_type_are_listed() {
         .collect();
     assert_eq!(spatial, ["IfcMarinePart"]);
 }
+
+#[test]
+fn a_text_is_told_from_a_global_id_by_its_type() {
+    for name in [
+        "IfcSurfaceStyle",
+        "IFCPRODUCTDEFINITIONSHAPE",
+        "IfcColourRgb",
+        "IfcPropertySingleValue",
+        "IfcQuantityArea",
+        "ifcmaterial",
+        "IfcOrganization",
+        "IfcPresentationLayerWithStyle",
+    ] {
+        assert!(plumb_ifc::starts_with_text(name), "{name}");
+    }
+    for name in [
+        "IfcWall",
+        "IfcPropertySet",
+        "IfcRelAggregates",
+        "IfcProject",
+        "IfcWallType",
+        "IfcLocalPlacement",
+        "IfcFoo",
+    ] {
+        assert!(!plumb_ifc::starts_with_text(name), "{name}");
+    }
+}
+
+#[test]
+fn an_empty_text_in_a_json_query_means_none() {
+    // Programs that fill in a form often send every field.
+    let query: Query = serde_json::from_str(
+        r#"{"types": [], "name": "", "global_ids": [], "storey": "", "description": "",
+            "property": {"pset": "", "name": "Mark", "value": ""}}"#,
+    )
+    .unwrap();
+    let filter = query.property.clone().unwrap();
+    assert_eq!(filter.pset, None);
+    // An empty value is a value: "without a mark" is not "with any mark".
+    assert_eq!(filter.value.as_deref(), Some(""));
+    let rest = Query {
+        property: None,
+        ..query
+    };
+    assert_eq!(rest, Query::default());
+}

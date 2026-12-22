@@ -42,7 +42,7 @@ pub fn write_file<T>(
         Err(err) => return Err(err.into()),
     };
     let existing = permissions.is_some();
-    let (temp, file) = match create_temp(&dest) {
+    let (temp, file) = match create_temp(&dest, permissions.as_ref()) {
         Ok(made) => made,
         // Rule 7: a folder that forbids new files still allows writing an existing file in place.
         Err(err) if is_forbidden_folder(&err) && existing => return write_over(&dest, write),
@@ -194,8 +194,9 @@ fn write_through<T, W: Write>(
 
 /// Creates a new file in the directory of `dest` with a name no other file has, and returns its
 /// path and the open file: `.plumb-<process id>-<number>.tmp`. The name of `dest` is not part of
-/// it, because that may already be as long as a name can be.
-fn create_temp(dest: &Path) -> std::io::Result<(PathBuf, File)> {
+/// it, because that may already be as long as a name can be. On unix the new file is open to nobody
+/// who may not use the file that it replaces, whose `permissions` are given.
+fn create_temp(dest: &Path, permissions: Option<&Permissions>) -> std::io::Result<(PathBuf, File)> {
     if dest.file_name().is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -206,10 +207,19 @@ fn create_temp(dest: &Path) -> std::io::Result<(PathBuf, File)> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(permissions) = permissions {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = permissions;
     for _ in 0..TEMP_TRIES {
         let number = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(".plumb-{}-{number}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+        match options.open(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),

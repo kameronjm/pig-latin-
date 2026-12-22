@@ -436,3 +436,58 @@ fn the_main_help_states_the_exit_statuses() {
     );
     assert!(text.contains("3 when nothing was checked"), "{text}");
 }
+
+#[test]
+fn marks_that_split_or_turn_a_line_are_escaped() {
+    let dir = TempDir::new("last-marks");
+    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let text = std::fs::read_to_string(&model).unwrap();
+    // A line separator, and the marks that show the rest of the line from right to left.
+    let odd = text.replacen("'Level 1'", r"'A\X2\2028202E20662069\X0\B'", 1);
+    assert_ne!(odd, text);
+    std::fs::write(&model, odd).unwrap();
+    let file = arg(&model);
+    let out = plumb(["info", file.as_str()]);
+    assert_eq!(status_of(&out), 0, "{}", stderr_of(&out));
+    let said = stdout_of(&out);
+    assert!(
+        said.contains(r"A\u{2028}\u{202e}\u{2066}\u{2069}B"),
+        "{said}"
+    );
+    let marks = |c: char| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    assert!(!said.contains(marks), "{said:?}");
+}
+
+/// Windows does not allow a line feed in a file name.
+#[cfg(unix)]
+#[test]
+fn the_name_of_a_file_does_not_start_a_new_line() {
+    let dir = TempDir::new("last-path-lines");
+    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let odd = model.with_file_name("a\nelements: 999\u{1b}[2K.ifc");
+    std::fs::rename(&model, &odd).unwrap();
+    let file = arg(&odd);
+    let lines = |text: &str| text.lines().filter(|l| l.starts_with("elements: ")).count();
+    let out = plumb(["info", file.as_str()]);
+    assert_eq!(status_of(&out), 0, "{}", stderr_of(&out));
+    let said = stdout_of(&out);
+    assert_no_stray_control(&said);
+    assert_eq!(lines(&said), 1, "{said}");
+    assert!(said.contains(r"a\nelements: 999\u{1b}[2K.ifc"), "{said}");
+
+    let copy = arg(&odd.with_file_name("b\nelements: 999.ifc"));
+    for args in [
+        ["convert", file.as_str(), "-o", copy.as_str()],
+        ["render", file.as_str(), "-o", copy.as_str()],
+    ] {
+        let out = plumb(args);
+        assert_eq!(status_of(&out), 0, "{}", stderr_of(&out));
+        assert_eq!(stdout_of(&out).lines().count(), 1, "{}", stdout_of(&out));
+    }
+    let out = plumb([
+        "info",
+        arg(&odd.with_file_name("no\nsuch\nfile.ifc")).as_str(),
+    ]);
+    assert_eq!(status_of(&out), 1);
+    assert_eq!(stderr_of(&out).lines().count(), 1, "{}", stderr_of(&out));
+}

@@ -964,3 +964,84 @@ fn a_physical_simple_quantity_with_a_22_character_name_is_refused() {
     }]);
     assert!(matches!(set, Err(EditError::NotRooted(60))), "{set:?}");
 }
+
+/// A wall type #80 with the property set #82 of its own, the set #84 that the slab #50 has too, and
+/// the shape #81 that wall #60 uses through a mapped item.
+const TYPE: &str =
+    "#80=IFCWALLTYPE('0000000000000000000080',#2,'WT',$,$,(#82,#84),(#81),$,$,.STANDARD.);\n\
+#81=IFCREPRESENTATIONMAP(#86,#87);\n\
+#82=IFCPROPERTYSET('0000000000000000000082',#2,'Own',$,(#83));\n\
+#83=IFCPROPERTYSINGLEVALUE('Fire',$,IFCLABEL('90'),$);\n\
+#84=IFCPROPERTYSET('0000000000000000000084',#2,'Shared',$,(#85));\n\
+#85=IFCPROPERTYSINGLEVALUE('Cost',$,IFCREAL(1.),$);\n\
+#86=IFCAXIS2PLACEMENT3D(#93,$,$);\n\
+#87=IFCSHAPEREPRESENTATION(#90,'Body','GeometricSet',(#88));\n\
+#88=IFCGEOMETRICSET((#89));\n\
+#89=IFCCARTESIANPOINT((1.,1.,1.));\n\
+#60=IFCWALL('0000000000000000000060',#2,'W60',$,$,$,#61,$,$);\n\
+#61=IFCPRODUCTDEFINITIONSHAPE($,$,(#62));\n\
+#62=IFCSHAPEREPRESENTATION(#90,'Body','MappedRepresentation',(#63));\n\
+#63=IFCMAPPEDITEM(#81,#64);\n\
+#64=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#93,1.,$);\n\
+#70=IFCRELDEFINESBYTYPE('0000000000000000000070',#2,$,$,(#60),#80);\n\
+#71=IFCRELDEFINESBYPROPERTIES('0000000000000000000071',#2,$,$,(#50),#84);\n";
+
+#[test]
+fn a_type_goes_with_its_property_sets_and_shapes() {
+    let text = model(&[bare_slab(), TYPE]);
+    // The wall still draws the type's shape, and the slab has the shared set.
+    let (ed, changes) = delete_in(&text, 80);
+    assert_eq!(changes, removed_only(&[70, 80, 82, 83]));
+    assert!(dangling(ed.file()).is_empty());
+
+    // Whichever goes first, nothing of either is left.
+    let left: Vec<EntityId> = vec![1, 2, 50, 71, 84, 85, 90, 91, 92, 93];
+    for order in [[60, 80], [80, 60]] {
+        for batches in [
+            vec![order.to_vec()],
+            order.iter().map(|&id| vec![id]).collect(),
+        ] {
+            let mut ed = Editor::new(file(&text));
+            for batch in batches {
+                let ops: Vec<EditOp> = batch.into_iter().map(del).collect();
+                ed.apply(&ops).expect("the deletes succeed");
+            }
+            let mut ids: Vec<EntityId> = ed.file().iter().map(|e| e.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, left, "{order:?}");
+        }
+    }
+}
+
+#[test]
+fn the_styles_of_a_layer_go_with_it() {
+    let layers = "#50=IFCPRESENTATIONLAYERWITHSTYLE('L1',$,(#32),$,.T.,.F.,.F.,(#51,#53));\n\
+#51=IFCSURFACESTYLE('Only here',.BOTH.,(#52));\n\
+#52=IFCSURFACESTYLESHADING(#55,0.);\n\
+#53=IFCSURFACESTYLE('Of both',.BOTH.,(#54));\n\
+#54=IFCSURFACESTYLESHADING(#55,0.);\n\
+#55=IFCCOLOURRGB($,1.,0.,0.);\n\
+#56=IFCPRESENTATIONLAYERWITHSTYLE('L2',$,(#57),$,.T.,.F.,.F.,(#53));\n\
+#57=IFCGEOMETRICSET((#58));\n\
+#58=IFCCARTESIANPOINT((9.,9.,9.));\n";
+    let (ed, changes) = delete_in(&model(&[wall(), layers]), 10);
+    let mut expected = WALL_CHAIN.to_vec();
+    expected.extend([50, 51, 52]);
+    assert_eq!(changes, removed_only(&expected));
+    assert!(dangling(ed.file()).is_empty());
+}
+
+#[test]
+fn a_name_that_looks_like_a_global_id_protects_nothing() {
+    // 22 letters and digits, as in a GlobalId, but the name of a shape and of a style.
+    let named = wall().replace(
+        "#30=IFCPRODUCTDEFINITIONSHAPE($,",
+        "#30=IFCPRODUCTDEFINITIONSHAPE('2Wall_Body_Shape_Name1',",
+    );
+    let style = "#40=IFCSTYLEDITEM(#32,(#41),$);\n\
+#41=IFCSURFACESTYLE('0000000000000000000041',.BOTH.,());\n";
+    let (_, changes) = delete_in(&model(&[&named, style]), 10);
+    let mut expected = WALL_CHAIN.to_vec();
+    expected.extend([40, 41]);
+    assert_eq!(changes, removed_only(&expected));
+}

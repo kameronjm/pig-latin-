@@ -133,6 +133,14 @@ pub fn known_type_name(type_name: &str) -> Option<&'static str> {
     canonical_map().get(&*up).copied().or_else(product)
 }
 
+/// True for the types whose first argument is a text that is no GlobalId (v0.5.0), such as the
+/// name of a style. The text may have the length and the letters of a GlobalId all the same.
+pub fn starts_with_text(type_name: &str) -> bool {
+    schema::TEXT_FIRST
+        .binary_search(&&*upper(type_name))
+        .is_ok()
+}
+
 /// True for product types (spatial and opening types included), but not for ports.
 pub fn is_product_type(type_name: &str) -> bool {
     kind_of(type_name).is_some_and(|kind| kind != Kind::Port)
@@ -456,10 +464,16 @@ where
     })
 }
 
+/// A text of the JSON form that is not empty: an empty one means the same as none (v0.5.0).
+fn given(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
 impl From<PropertyFilterMirror> for PropertyFilter {
+    /// An empty value stays: it is a value like others, though none has it.
     fn from(mirror: PropertyFilterMirror) -> Self {
         Self {
-            pset: mirror.pset,
+            pset: given(mirror.pset),
             name: mirror.name,
             value: mirror.value,
         }
@@ -470,10 +484,10 @@ impl From<QueryMirror> for Query {
     fn from(mirror: QueryMirror) -> Self {
         Self {
             types: mirror.types,
-            name: mirror.name,
+            name: given(mirror.name),
             global_ids: mirror.global_ids,
-            storey: mirror.storey,
-            description: mirror.description,
+            storey: given(mirror.storey),
+            description: given(mirror.description),
             property: mirror.property,
             limit: mirror.limit,
         }

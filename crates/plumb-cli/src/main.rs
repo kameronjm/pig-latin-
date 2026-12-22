@@ -326,7 +326,8 @@ fn main() -> ExitCode {
         // quietly with status 0 (contract v0.3.3).
         Err(_) if output::stdout_closed() => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            // (v0.5.0) On one line, whatever the name of a file has in it.
+            eprintln!("error: {}", output::escape_text(&format!("{err:#}")));
             ExitCode::from(1)
         }
     }

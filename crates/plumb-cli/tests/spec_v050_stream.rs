@@ -92,3 +92,30 @@ fn render_keeps_the_stream_clean() {
     assert!(out.stdout == std::fs::read(&png).unwrap());
     assert_eq!(String::from_utf8(out.stderr).unwrap(), "/dev/stdout\n");
 }
+
+/// Only Linux: there the name of the standard output is a link to the file that it goes to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_revit_file_that_the_shell_has_emptied_is_told() {
+    let source = model("emptied");
+    let target = source.with_file_name("project.rvt");
+    let source = source.to_str().unwrap();
+    for (before, told) in [("", true), ("a project", false)] {
+        std::fs::write(&target, before).unwrap();
+        let out = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&target)
+            .unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_plumb"))
+            .args(["convert", source, "-o", "/dev/stdout"])
+            .stdout(out)
+            .output()
+            .unwrap();
+        assert_eq!(done.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(said.contains("plumb never writes Revit files"), "{said}");
+        let why = "(the file is empty: with > the shell empties a file before plumb starts)";
+        assert_eq!(said.contains(why), told, "{said}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
+    }
+}

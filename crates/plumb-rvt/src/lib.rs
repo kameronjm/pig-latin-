@@ -75,6 +75,23 @@ pub fn is_revit(bytes: &[u8]) -> bool {
     bytes.starts_with(&CFB_MAGIC)
 }
 
+/// True if the bytes of a compound file have a directory entry named BasicFileInfo, as those of
+/// every Revit file do (v0.5.0). Word, Excel and Outlook files and Windows installers are compound
+/// files too. An entry has 128 bytes and starts at a multiple of 128: its name in UTF-16, and at
+/// byte 64 the length of the name in bytes with the zero at its end.
+pub fn has_revit_info(bytes: &[u8]) -> bool {
+    const ENTRY: usize = 128;
+    let mut name: Vec<u8> = "BasicFileInfo\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let len = name.len() as u16;
+    name.resize(64, 0);
+    bytes.chunks_exact(ENTRY).any(|entry| {
+        entry.starts_with(&name[..usize::from(len)]) && entry[64..66] == len.to_le_bytes()
+    })
+}
+
 /// Reads a Revit file from its bytes into IFC4 STEP text. (v0.4.2) Steps 1 to 4 run under the
 /// panic guard; a panic in step 2 is the failure of step 2 (see `RevitSource`).
 pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
