@@ -225,7 +225,18 @@ impl PlumbTools {
             count: page.count,
             truncated: page.truncated,
             elements,
-            hints: page.hints,
+            hints: page.hints.into_iter().chain(self.partial_hint()).collect(),
+        })
+    }
+
+    /// (v0.5.0) The hint of a model that is not all there: "0 clashes" is no all-clear then. The
+    /// client has no stderr, where plumb-cli says it.
+    fn partial_hint(&self) -> Option<String> {
+        let partial = self.session.source().is_some_and(|source| source.partial);
+        partial.then(|| {
+            "Only a part of the Revit file could be read, so elements may be missing or wrong. \
+             The notes of its source say why: call query without arguments."
+                .to_string()
         })
     }
 
@@ -246,7 +257,9 @@ impl PlumbTools {
         if spec.limit.is_none() {
             spec.limit = Some(DEFAULT_CLASH_LIMIT);
         }
-        json_result(&self.session.clash(&spec))
+        let mut report = self.session.clash(&spec);
+        report.hints.extend(self.partial_hint());
+        json_result(&report)
     }
 
     /// `render`: a PNG image and a one-line summary.
@@ -325,12 +338,12 @@ impl PlumbTools {
             Ok(ops) => ops,
             Err(e) => return ToolResult::error(format!("invalid ops: {e}")),
         };
-        let fills = self.session.index().fills_pairs().to_vec();
+        let before = self.session.belongings();
         let changeset = match self.session.apply(&ops) {
             Ok(changeset) => changeset,
             Err(e) => return ToolResult::error(e.to_string()),
         };
-        let hints = self.session.left_behind(&fills);
+        let hints = self.session.left_behind(&before);
         // (v0.4.2) An empty changeset (a no-op transaction) previews nothing.
         let mut ids: Vec<EntityId> = if changeset_is_empty(&changeset) {
             Vec::new()
@@ -727,7 +740,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                                     "items": { "type": "number" },
                                     "minItems": 3,
                                     "maxItems": 3,
-                                    "description": "For move: translation [x, y, z] in metres, along the axes of the model."
+                                    "description": "For move: translation [x, y, z] in metres, along the axes of the model. What belongs to the element goes along (its openings with their doors and windows, its parts, ports and coverings; a storey takes what is on it), so do not move that as well. Nothing else moves."
                                 },
                                 "pset": {
                                     "type": "string",

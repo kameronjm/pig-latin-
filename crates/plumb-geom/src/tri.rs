@@ -36,6 +36,9 @@ pub fn triangulate_polygon(points: &[[f64; 2]]) -> Vec<[u32; 3]> {
     {
         return Vec::new();
     }
+    // Far from the origin the products of the coordinates themselves would lose the area.
+    let seen = points.iter().map(|p| [0, 1].map(|k| p[k] - points[0][k]));
+    let points = &seen.collect::<Vec<[f64; 2]>>()[..];
     let (mut lo_x, mut lo_y) = (f64::INFINITY, f64::INFINITY);
     let (mut hi_x, mut hi_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for p in points {
@@ -342,9 +345,11 @@ fn facing(pts: &[Vec3]) -> Option<(usize, bool)> {
     Some((k, nrm[k] < 0.0))
 }
 
-/// The points without their coordinate along axis `k`, so that they turn as seen against it.
-fn projected(pts: &[Vec3], k: usize) -> Vec<[f64; 2]> {
+/// The points as seen from `from`, without their coordinate along axis `k`, so that they turn as
+/// seen against it.
+fn projected(pts: &[Vec3], from: Vec3, k: usize) -> Vec<[f64; 2]> {
     pts.iter()
+        .map(|p| sub(*p, from))
         .map(|p| [p[(k + 1) % 3], p[(k + 2) % 3]])
         .collect()
 }
@@ -354,8 +359,10 @@ fn projected(pts: &[Vec3], k: usize) -> Vec<[f64; 2]> {
 /// lie apart from each other inside of the outer loop.
 pub(crate) fn face_with_holes(outer: &[Vec3], inner: &[Vec<Vec3>]) -> Option<Mesh> {
     let (k, against) = facing(outer)?;
-    let holes: Vec<Vec<[f64; 2]>> = inner.iter().map(|hole| projected(hole, k)).collect();
-    let mut triangles = triangulate_with_holes(&projected(outer, k), &holes)?;
+    let from = outer[0];
+    let holes = inner.iter().map(|hole| projected(hole, from, k));
+    let holes: Vec<Vec<[f64; 2]>> = holes.collect();
+    let mut triangles = triangulate_with_holes(&projected(outer, from, k), &holes)?;
     if against {
         triangles.iter_mut().for_each(|t| t.swap(1, 2));
     }
@@ -376,7 +383,7 @@ pub(crate) fn loop_triangles(pts: &[Vec3]) -> Vec<[u32; 3]> {
     let Some((k, against)) = facing(pts) else {
         return Vec::new();
     };
-    let mut tris = triangulate_polygon(&projected(pts, k));
+    let mut tris = triangulate_polygon(&projected(pts, pts[0], k));
     // They are counter-clockwise in the projection. The loop is clockwise there when its normal
     // points the other way; then all of them are turned round. The normal of a single triangle
     // would not tell: that of a thin one is nothing but the rounding of its corners.
@@ -386,10 +393,11 @@ pub(crate) fn loop_triangles(pts: &[Vec3]) -> Vec<[u32; 3]> {
     tris
 }
 
-/// Newell normal of a closed loop (not normalised).
+/// Newell normal of a closed loop (not normalised), whose corners are taken as seen from the first.
 fn newell(pts: &[Vec3]) -> Vec3 {
     let mut n = [0.0; 3];
-    for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+    let seen = pts.iter().map(|p| sub(*p, pts[0]));
+    for (a, b) in seen.clone().zip(seen.cycle().skip(1)) {
         n[0] += (a[1] - b[1]) * (a[2] + b[2]);
         n[1] += (a[2] - b[2]) * (a[0] + b[0]);
         n[2] += (a[0] - b[0]) * (a[1] + b[1]);

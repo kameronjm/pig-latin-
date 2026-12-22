@@ -67,6 +67,8 @@ pub(crate) struct Index {
     /// Whether the mesh is consistently oriented; computed the first time a containment
     /// test needs it (v0.5.0).
     oriented: OnceLock<bool>,
+    /// Whether the mesh has several parts; computed when `several_parts` is first asked (v0.5.0).
+    several: OnceLock<bool>,
 }
 
 impl Index {
@@ -98,12 +100,19 @@ impl Index {
             bvh,
             verts: used,
             oriented: OnceLock::new(),
+            several: OnceLock::new(),
         })
     }
 
     /// True if `mesh`, the mesh of this index, is consistently oriented. Computed once.
     fn consistent(&self, mesh: &Mesh) -> bool {
         *self.oriented.get_or_init(|| consistently_oriented(mesh))
+    }
+
+    /// True if `mesh`, the mesh of this index, has several parts, so that the surface of one can lie
+    /// inside of another. Computed once.
+    pub(crate) fn several_parts(&self, mesh: &Mesh) -> bool {
+        *self.several.get_or_init(|| several_parts(mesh))
     }
 }
 
@@ -131,14 +140,14 @@ fn weld_key(c: f64) -> u128 {
     }
 }
 
-/// True if, with vertices whose coordinates round to the same weld grid point taken as one,
-/// every edge used by the valid triangles that have three different corners is used as often in
-/// one direction as in the other (v0.5.0). Then the directions of the crossings of any ray from a
-/// point outside cancel. A mesh with a hole, or with single faces turned over, is not.
-fn consistently_oriented(mesh: &Mesh) -> bool {
+/// The edges of the valid triangles that have three different corners, with vertices whose
+/// coordinates round to the same weld grid point taken as one: lower id, higher id, true if the
+/// triangle uses the edge from the lower to the higher one, and the number of the triangle among
+/// these. Sorted, so that the triangles at an edge are next to each other.
+fn welded_edges(mesh: &Mesh) -> Vec<(u32, u32, bool, u32)> {
     let mut ids: HashMap<[u128; 3], u32> = HashMap::new();
-    // (lower id, higher id, true if the triangle uses the edge from lower to higher).
-    let mut edges: Vec<(u32, u32, bool)> = Vec::new();
+    let mut edges: Vec<(u32, u32, bool, u32)> = Vec::new();
+    let mut count = 0;
     for t in &mesh.triangles {
         let Some(v) = valid_corners(mesh, t) else {
             continue;
@@ -152,23 +161,46 @@ fn consistently_oriented(mesh: &Mesh) -> bool {
             continue;
         }
         for (u, x) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
-            edges.push((u.min(x), u.max(x), u < x));
+            edges.push((u.min(x), u.max(x), u < x, count));
         }
+        count += 1;
     }
     edges.sort_unstable();
-    let mut i = 0;
-    while i < edges.len() {
-        let (lo, hi, _) = edges[i];
-        let mut balance = 0i64;
-        while i < edges.len() && edges[i].0 == lo && edges[i].1 == hi {
-            balance += if edges[i].2 { 1 } else { -1 };
-            i += 1;
+    edges
+}
+
+/// True if every edge used by the valid triangles is used as often in one direction as in the other
+/// (v0.5.0). Then the directions of the crossings of any ray from a point outside cancel. A mesh
+/// with a hole, or with single faces turned over, is not.
+fn consistently_oriented(mesh: &Mesh) -> bool {
+    let edges = welded_edges(mesh);
+    let mut at_edge = edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1));
+    at_edge.all(|same| 2 * same.iter().filter(|e| e.2).count() == same.len())
+}
+
+/// True if the triangles are not all joined by common edges, or if more than two of them meet at one
+/// (v0.5.0).
+fn several_parts(mesh: &Mesh) -> bool {
+    let edges = welded_edges(mesh);
+    // The first triangle of the part that each one belongs to, as far as is known.
+    let mut first: Vec<u32> = (0..edges.len() as u32 / 3).collect();
+    fn root(first: &mut [u32], mut t: u32) -> u32 {
+        while first[t as usize] != t {
+            first[t as usize] = first[first[t as usize] as usize];
+            t = first[t as usize];
         }
-        if balance != 0 {
-            return false;
+        t
+    }
+    for same in edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        if same.len() > 2 {
+            return true;
+        }
+        for pair in same.windows(2) {
+            let (x, y) = (root(&mut first, pair[0].3), root(&mut first, pair[1].3));
+            first[x.max(y) as usize] = x.min(y);
         }
     }
-    true
+    (0..first.len()).filter(|&t| first[t] as usize == t).count() > 1
 }
 
 /// A mesh with its search structure, as the narrow phase sees it.

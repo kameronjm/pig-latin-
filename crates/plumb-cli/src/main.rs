@@ -56,8 +56,14 @@ const EDIT_HELP: &str = r#"Operations. The file holds a list of these; either al
   {"op":"delete","id":609}
 
 The id is the number after the # in the output of search and show. A null value clears a name,
-description, object type or tag. A property value is text, a number, true or false. A move is in
-metres, along the axes of the model, as in the bounds that show prints."#;
+description, object type or tag. A property value is text, a number, true or false.
+
+A move is in metres, along the axes of the model, as in the bounds that show prints. What belongs to
+the element goes along: its openings with their doors and windows, its parts, ports and coverings, and
+with a storey what is on it. A door or window takes its opening along. Nothing else moves.
+
+A delete takes the openings of the element along. The doors and windows in them stay, and so do its
+parts, and the opening of a door or window that is deleted; the output names what stays."#;
 
 /// The end of `plumb search --help` (v0.5.0).
 const SEARCH_HELP: &str = r#"Examples:
@@ -100,6 +106,12 @@ nothing was checked (set A is empty, or --b is given and set B is empty). Withou
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Reads a length (v0.5.0). `5cm` and `0,05` are what people write first, so the error says how.
+fn metres(text: &str) -> Result<f64, String> {
+    let wrong = |_| "a length is a number of metres, such as 0.05".to_string();
+    text.trim().parse().map_err(wrong)
 }
 
 /// The subcommands.
@@ -178,10 +190,10 @@ enum Command {
         b: Option<String>,
         /// Leave out clashes that are less than M metres deep (default 0). It does not apply to
         /// --clearance.
-        #[arg(long, value_name = "M")]
+        #[arg(long, value_name = "M", value_parser = metres, allow_negative_numbers = true)]
         tolerance: Option<f64>,
         /// Also report elements that do not touch but are closer than M metres.
-        #[arg(long, value_name = "M")]
+        #[arg(long, value_name = "M", value_parser = metres, allow_negative_numbers = true)]
         clearance: Option<f64>,
         /// List at most N clashes (default: all); the total is still of all of them.
         #[arg(long, value_name = "N")]
@@ -264,10 +276,10 @@ enum Command {
         #[arg(long = "bays-y", value_name = "N")]
         bays_y: Option<u32>,
         /// Grid spacing in metres.
-        #[arg(long = "bay-size", value_name = "M")]
+        #[arg(long = "bay-size", value_name = "M", value_parser = metres)]
         bay_size: Option<f64>,
         /// Storey height in metres.
-        #[arg(long = "storey-height", value_name = "M")]
+        #[arg(long = "storey-height", value_name = "M", value_parser = metres)]
         storey_height: Option<f64>,
         /// Duct segments per storey.
         #[arg(long, value_name = "N")]

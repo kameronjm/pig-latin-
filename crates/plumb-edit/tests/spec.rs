@@ -237,7 +237,7 @@ const MOVE_POINT: &str = "
 ";
 
 /// Wall #5 at origin (1,2,3) via #4. Child placement #62 is relative to #4
-/// (PlacementRelTo) with offset (0.5,0,0); slab #63 uses #62.
+/// (PlacementRelTo) with offset (0.5,0,0); slab #63, a part of the wall, uses #62.
 const CHILD: &str = "
 #1=IFCOWNERHISTORY($,$,$,$,$,$,$,$,$);
 #2=IFCCARTESIANPOINT((1.,2.,3.));
@@ -248,6 +248,7 @@ const CHILD: &str = "
 #61=IFCAXIS2PLACEMENT3D(#60,$,$);
 #62=IFCLOCALPLACEMENT(#4,#61);
 #63=IFCSLAB('1CHILD0000000000000000',#1,'Child',$,$,#62,$,$,$);
+#64=IFCRELAGGREGATES('1PART00000000000000000',#1,$,$,#5,(#63));
 ";
 
 /// Wall #73 located by a 2D axis placement at (1,2).

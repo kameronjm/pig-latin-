@@ -8,6 +8,7 @@
 
 mod holders;
 mod journal;
+mod moves;
 mod ops;
 
 use journal::{Image, Tx};

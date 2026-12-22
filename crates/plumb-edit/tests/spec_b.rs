@@ -143,13 +143,15 @@ fn owned_wall() -> String {
     )
 }
 
-/// Wall #20 plus child placement #30 (PlacementRelTo = #14) and door #33 placed by #30.
+/// Wall #20 plus child placement #30 (PlacementRelTo = #14) and door #33, a part of the wall,
+/// placed by #30.
 fn wall_with_child_placement() -> String {
     format!(
         "{}#30=IFCLOCALPLACEMENT(#14,#31);\n\
 #31=IFCAXIS2PLACEMENT3D(#32,#11,#12);\n\
 #32=IFCCARTESIANPOINT((2.,0.,0.));\n\
-#33=IFCDOOR('259ehi$w8BYy87dvani2xj',$,'Door',$,$,#30,$,$,$);\n",
+#33=IFCDOOR('259ehi$w8BYy87dvani2xj',$,'Door',$,$,#30,$,$,$);\n\
+#34=IFCRELAGGREGATES('1PART00000000000000000',$,$,$,#20,(#33));\n",
         one_wall()
     )
 }
@@ -1078,6 +1080,7 @@ fn move_child_placement_relative_to_parent_follows_the_parent() {
     ed.apply(&[mv(20, [1.0, 0.0, 0.0])]).expect("move");
     assert!(close(&product_coords(ed.file(), 20), &[1.0, 0.0, 0.0]));
     // The child's PlacementRelTo is still the parent #14, and the child placement itself is untouched.
+    assert_eq!(ent(ed.file(), 20).ref_at(5), Some(14));
     assert_eq!(ent(ed.file(), 30).ref_at(0), Some(14));
     assert_eq!(ent(ed.file(), 30), ent(&original, 30));
 }

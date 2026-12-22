@@ -230,6 +230,17 @@ fn read_head(file: &mut std::fs::File) -> std::io::Result<([u8; 8], usize)> {
     Ok((head, len))
 }
 
+/// (v0.5.0) An element that belongs to another one: see `Session::belongings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Belonging {
+    /// A door or window, or a part.
+    pub id: EntityId,
+    /// The element that it sits in, such as a wall, or that it is a part of.
+    pub to: EntityId,
+    /// The opening that a door or window is in; None for a part.
+    pub opening: Option<EntityId>,
+}
+
 /// One element as a flat row: the output of `Session::row`, `Session::search` and the clash report.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ElementRow {

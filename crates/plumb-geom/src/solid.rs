@@ -1,6 +1,6 @@
 //! The closed solids that an opening is made of, and how their planes divide space (v0.5.0).
 
-use crate::flat::{centroid, clip, split, Boxed, Plane, Tri, EPS, MIN_CROSS};
+use crate::flat::{centroid, clip, fan, split, Boxed, Piece, Plane, Tri, EPS, MIN_CROSS};
 use crate::rays::inside;
 use crate::weld::{is_closed, sides, triangles_of, Welder};
 use plumb_math::{add, cross, dot, length, normalize, scale, sub, Aabb, Mesh, Vec3};
@@ -177,15 +177,13 @@ impl Solid {
             .map(move |(t, face)| (t.map(corner), self.planes[*face]))
     }
 
-    /// Moves each face into the plane of a triangle in `near` that is parallel to it and within
-    /// SNAP of all its corners. The largest such triangle gives the plane, because the plane of a
-    /// thin one is not exact.
-    pub(crate) fn snap(&mut self, near: &[Boxed<Tri>]) {
+    /// Moves each face into the plane of a piece in `near` that is parallel to it and within SNAP
+    /// of all its corners. The piece of the largest triangle gives the plane, because the plane of
+    /// a thin one is not exact.
+    pub(crate) fn snap(&mut self, near: &[&Piece]) {
         let mut walls: Vec<(f64, Plane)> = near
             .iter()
-            .map(|b| (crate::flat::double_area(&b.shape), b))
-            .filter(|(size, _)| *size > MIN_CROSS)
-            .map(|(size, b)| (size, Plane::of(&b.shape)))
+            .filter_map(|piece| Some((length(piece.normal), piece.plane()?)))
             .collect();
         walls.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut corners: Vec<FxHashSet<u32>> = vec![FxHashSet::default(); self.planes.len()];
@@ -330,40 +328,40 @@ fn side_of(poly: &[Vec3], plane: &Plane) -> Side {
     }
 }
 
-/// The pieces of a triangle that lie outside of what the steps enclose, or None when that is all
-/// of it.
-pub(crate) fn outside(tri: &Tri, steps: &[Step]) -> Option<Vec<Tri>> {
-    let normal = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+/// What of a piece lies outside of what the steps enclose, or None when that is all of it.
+pub(crate) fn outside(piece: &Piece, steps: &[Step]) -> Option<Vec<Piece>> {
     let mut out = Vec::new();
     let mut gone = false;
-    let mut todo = vec![(Next::Step(0), tri.to_vec())];
-    while let Some((next, piece)) = todo.pop() {
+    let mut todo = vec![(Next::Step(0), piece.corners.clone())];
+    while let Some((next, part)) = todo.pop() {
         let step = match next {
             Next::Step(k) => &steps[k],
             Next::Inside => {
-                gone |= !crate::flat::fan(&piece).is_empty();
+                gone |= !fan(&part).is_empty();
                 continue;
             }
             Next::Outside => {
-                out.extend(crate::flat::fan(&piece));
+                if !fan(&part).is_empty() {
+                    out.push(Piece::new(part, piece.normal));
+                }
                 continue;
             }
         };
         let (mut high, mut low) = (f64::NEG_INFINITY, f64::INFINITY);
-        for &p in &piece {
+        for &p in &part {
             let value = step.plane.value(p);
             high = high.max(value);
             low = low.min(value);
         }
         if high <= EPS && low >= -EPS {
-            // The piece lies in the plane: what counts is the side that the body is on.
-            let body_behind = dot(normal, step.plane.n) > 0.0;
-            todo.push((if body_behind { step.back } else { step.front }, piece));
+            // The part lies in the plane: what counts is the side that the body is on.
+            let body_behind = dot(piece.normal, step.plane.n) > 0.0;
+            todo.push((if body_behind { step.back } else { step.front }, part));
         } else if high <= EPS {
-            todo.push((step.back, piece));
+            todo.push((step.back, part));
         } else if low >= -EPS {
-            todo.push((step.front, piece));
-        } else if let Some([front, back]) = split(&piece, &step.plane) {
+            todo.push((step.front, part));
+        } else if let Some([front, back]) = split(&part, &step.plane) {
             todo.push((step.front, front));
             todo.push((step.back, back));
         }

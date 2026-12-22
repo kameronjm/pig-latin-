@@ -50,30 +50,26 @@ pub(crate) fn double_area(t: &Tri) -> f64 {
     length(cross(sub(t[1], t[0]), sub(t[2], t[0])))
 }
 
-/// True if the plane of the triangle is of no use.
-pub(crate) fn is_sliver(t: &Tri) -> bool {
-    let size = double_area(t);
-    !size.is_finite() || size <= MIN_CROSS
-}
-
 /// True if the triangle is only a line or a point.
 pub(crate) fn is_line(t: &Tri) -> bool {
     let size = double_area(t);
     !size.is_finite() || size <= LINE_CROSS
 }
 
-/// The three planes through the edges of a triangle that lies in a plane with normal `n`. Each
-/// plane is turned so that the triangle's third corner is on its positive side, so that a point
-/// inside the triangle has a positive value for all three.
-pub(crate) fn edge_planes(t: &Tri, n: Vec3) -> [Plane; 3] {
-    [(0, 1, 2), (1, 2, 0), (2, 0, 1)].map(|(a, b, c)| {
-        let plane = Plane::through(t[a], cross(n, sub(t[b], t[a])));
-        if plane.value(t[c]) < 0.0 {
+/// The planes through the edges of a convex polygon that lies in a plane with normal `n`. Each
+/// plane is turned so that a point inside the polygon has a positive value.
+pub(crate) fn edge_planes(poly: &[Vec3], n: Vec3) -> Vec<Plane> {
+    let middle = centroid(poly);
+    let next = poly.iter().cycle().skip(1);
+    let edges = poly.iter().zip(next).map(|(&a, &b)| {
+        let plane = Plane::through(a, cross(n, sub(b, a)));
+        if plane.value(middle) < 0.0 {
             plane.flipped()
         } else {
             plane
         }
-    })
+    });
+    edges.collect()
 }
 
 /// The part of a convex polygon on the side that `side` picks: `side` 1 keeps the points with a
@@ -125,6 +121,39 @@ pub(crate) fn centroid(poly: &[Vec3]) -> Vec3 {
     }
     let k = poly.len().max(1) as f64;
     [sum[0] / k, sum[1] / k, sum[2] / k]
+}
+
+/// A flat convex piece of a surface. It keeps the normal of the triangle that it was cut from,
+/// whose length is twice the area of that: a thin piece has no direction of its own.
+pub(crate) struct Piece {
+    pub(crate) corners: Vec<Vec3>,
+    pub(crate) normal: Vec3,
+    pub(crate) bounds: Aabb,
+}
+
+impl Piece {
+    pub(crate) fn new(corners: Vec<Vec3>, normal: Vec3) -> Piece {
+        let bounds = Aabb::from_points(&corners);
+        Piece {
+            corners,
+            normal,
+            bounds,
+        }
+    }
+
+    pub(crate) fn of(t: &Tri) -> Piece {
+        Piece::new(t.to_vec(), cross(sub(t[1], t[0]), sub(t[2], t[0])))
+    }
+
+    /// Its plane, or None when the triangle was too thin to have one.
+    pub(crate) fn plane(&self) -> Option<Plane> {
+        let size = length(self.normal);
+        (size.is_finite() && size > MIN_CROSS).then(|| Plane::through(self.corners[0], self.normal))
+    }
+
+    pub(crate) fn tris(&self) -> Vec<Tri> {
+        fan(&self.corners)
+    }
 }
 
 /// Whether two boxes meet when one of them is grown by `around`.

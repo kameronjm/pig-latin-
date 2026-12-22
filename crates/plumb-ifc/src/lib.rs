@@ -576,6 +576,8 @@ pub struct IfcIndex {
     elements: Vec<ElementInfo>,
     spatial: Vec<ElementInfo>,
     fills: Vec<(EntityId, EntityId)>,
+    /// (v0.5.0) The opening of each pair of `fills`.
+    filled: Vec<EntityId>,
     /// (v0.5.0) Pairs of elements that the file joins, each once, smaller id first, sorted.
     joined: Vec<(EntityId, EntityId)>,
     storeys: Vec<StoreyInfo>,
@@ -1135,9 +1137,11 @@ impl IfcIndex {
         }
 
         let mut fills_pairs = Vec::new();
+        let mut filled = Vec::new();
         for (opening, filler) in fills {
             if let Some(&host) = links.voids.get(&opening) {
                 fills_pairs.push((filler, host));
+                filled.push(opening);
                 links.fill_host.entry(filler).or_insert(host);
             }
         }
@@ -1250,6 +1254,7 @@ impl IfcIndex {
             elements,
             spatial,
             fills: fills_pairs,
+            filled,
             joined: joints.pairs(),
             storeys,
             levels,
@@ -1554,6 +1559,11 @@ impl IfcIndex {
     /// `(filler, host)` pairs, e.g. `(door, wall)`.
     pub fn fills_pairs(&self) -> &[(EntityId, EntityId)] {
         &self.fills
+    }
+
+    /// (v0.5.0) The openings that the pairs of `fills_pairs` are about, in the same order.
+    pub fn filled_openings(&self) -> &[EntityId] {
+        &self.filled
     }
 
     /// Element counts per canonical type, count descending then name ascending.

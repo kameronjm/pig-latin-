@@ -6,6 +6,7 @@ use crate::util::{ent, is_absent, list, nonneg_length, seg_count, target, State}
 use crate::{GeomError, GeomOptions};
 use plumb_math::Mat4;
 use plumb_step::{EntityId, StepFile, Value};
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 /// Outer boundary of a profile, counter-clockwise, after its Position.
@@ -233,26 +234,53 @@ pub(crate) fn apply2(m: &Mat4, p: [f64; 2]) -> [f64; 2] {
     [q[0], q[1]]
 }
 
-/// Removes repeated points (consecutive within 1e-9 m, and a closing repeat) and orders the
-/// outline counter-clockwise.
+/// Removes repeated points (consecutive within 1e-9 m, and a closing repeat) and corners where the
+/// outline turns right back, since a spike without a width has no inside, and orders the outline
+/// counter-clockwise.
 pub(crate) fn clean_outline(pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    let near = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < MERGE_TOL;
-    let mut pts: Vec<[f64; 2]> = pts.into_iter().fold(Vec::new(), |mut out, p| {
-        if out.last().is_none_or(|q| !near(q, &p)) {
-            out.push(p);
+    let way = |a: [f64; 2], b: [f64; 2]| [b[0] - a[0], b[1] - a[1]];
+    let long = |v: [f64; 2]| v[0].hypot(v[1]);
+    let near = |a: [f64; 2], b: [f64; 2]| long(way(a, b)) < MERGE_TOL;
+    let turns_back = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        let (u, v) = (way(a, b), way(b, c));
+        let width = (u[0] * v[1] - u[1] * v[0]).abs() / long(u).max(long(v));
+        u[0] * v[0] + u[1] * v[1] < 0.0 && width < MERGE_TOL
+    };
+    let mut out: VecDeque<[f64; 2]> = VecDeque::with_capacity(pts.len());
+    // What a corner at the end does not change is left alone.
+    let settle = |out: &mut VecDeque<[f64; 2]>| loop {
+        let n = out.len();
+        if n >= 2 && near(out[n - 2], out[n - 1]) {
+            out.pop_back();
+        } else if n >= 3 && turns_back(out[n - 3], out[n - 2], out[n - 1]) {
+            out.remove(n - 2);
+        } else {
+            break;
         }
-        out
-    });
-    while pts.len() > 1 && near(&pts[0], &pts[pts.len() - 1]) {
-        pts.pop();
+    };
+    for p in pts {
+        out.push_back(p);
+        settle(&mut out);
     }
-    let area2: f64 = pts
-        .iter()
-        .zip(pts.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-        .sum();
+    // Where the end meets the beginning.
+    loop {
+        let n = out.len();
+        if n >= 2 && near(out[n - 1], out[0])
+            || n >= 3 && turns_back(out[n - 2], out[n - 1], out[0])
+        {
+            out.pop_back();
+        } else if n >= 3 && turns_back(out[n - 1], out[0], out[1]) {
+            out.pop_front();
+        } else {
+            break;
+        }
+    }
+    let mut out = Vec::from(out);
+    let seen = out.iter().map(|&p| way(out[0], p));
+    let next = seen.clone().cycle().skip(1);
+    let area2: f64 = seen.zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
     if area2 < 0.0 {
-        pts.reverse();
+        out.reverse();
     }
-    pts
+    out
 }

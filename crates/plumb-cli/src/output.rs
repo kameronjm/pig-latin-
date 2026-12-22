@@ -109,6 +109,11 @@ pub fn complain(text: &str) {
     let _ = writeln!(io::stderr().lock(), "error: {}", escape_text(text));
 }
 
+/// Prints a warning on stderr, on one line, where it is in the way of neither text nor JSON (v0.5.0).
+pub fn warn(text: &str) {
+    let _ = writeln!(io::stderr().lock(), "warning: {}", escape_text(text));
+}
+
 /// A path as text output shows it: on one line, as `escape_text` makes it (v0.5.0).
 pub fn shown(path: &Path) -> String {
     escape_text(&path.display().to_string())

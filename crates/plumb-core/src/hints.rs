@@ -9,6 +9,8 @@ use plumb_step::{EntityId, StepFile};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
+use crate::Belonging;
+
 /// Most names one hint lists; the rest are counted.
 const MAX_NAMES: usize = 20;
 
@@ -64,33 +66,79 @@ pub(crate) fn box_shapes(index: &IfcIndex) -> Option<String> {
     })
 }
 
-/// The hint of an edit that deleted what doors and windows sat in, while they are still there.
-pub(crate) fn left_behind(index: &IfcIndex, mut lost: Vec<EntityId>) -> Vec<String> {
-    /// Most elements that are named.
-    const NAMED: usize = 5;
-    lost.sort_unstable();
-    lost.dedup();
-    let named: Vec<String> = lost
-        .iter()
-        .take(NAMED)
-        .filter_map(|&id| index.element(id))
-        .map(|info| {
+/// The hints of an edit that left something behind: doors and windows without the element that they
+/// sat in, parts without their whole, and openings without the doors and windows that were in them.
+/// `before` is what belonged to what before the edit.
+pub(crate) fn left_behind(index: &IfcIndex, file: &StepFile, before: &[Belonging]) -> Vec<String> {
+    let there = |id: EntityId| index.element(id).is_some();
+    let filled: FxHashSet<EntityId> = index.filled_openings().iter().copied().collect();
+    let mut sat = BTreeSet::new();
+    let mut parts = BTreeSet::new();
+    let mut empty = BTreeSet::new();
+    for &Belonging { id, to, opening } in before {
+        match (there(id), there(to), opening) {
+            (true, false, Some(_)) => {
+                sat.insert(id);
+            }
+            (true, false, None) => {
+                parts.insert(id);
+            }
+            (false, true, Some(opening))
+                if !filled.contains(&opening) && file.get(opening).is_some() =>
+            {
+                empty.insert((opening, to));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (alone, one, several) in [
+        (sat, "it sat in", "they sat in"),
+        (parts, "it is a part of", "they are parts of"),
+    ] {
+        if !alone.is_empty() {
+            let what = if alone.len() == 1 { one } else { several };
+            let names = some(alone.iter().map(|&id| named(index, id)));
+            out.push(format!(
+                "Still there, without the element that {what}: {names}."
+            ));
+        }
+    }
+    if !empty.is_empty() {
+        let (openings, them) = match empty.len() {
+            1 => ("opening", "it"),
+            _ => ("openings", "them"),
+        };
+        let names = empty.iter();
+        let names = some(names.map(|&(opening, to)| format!("#{opening} in {}", named(index, to))));
+        out.push(format!(
+            "Still there, with nothing in {them}: the {openings} {names}. Delete the {openings} too to close {them}."
+        ));
+    }
+    out
+}
+
+/// An element as a hint names it.
+fn named(index: &IfcIndex, id: EntityId) -> String {
+    index.element(id).map_or_else(
+        || format!("#{id}"),
+        |info| {
             let name = info.name.as_deref().unwrap_or("-");
             format!("#{} {} '{}'", info.id, info.ifc_type, shortened(name))
-        })
-        .collect();
-    if named.is_empty() {
-        return Vec::new();
+        },
+    )
+}
+
+/// The first few names of a list, and how many more there are.
+fn some(names: impl ExactSizeIterator<Item = String>) -> String {
+    /// Most elements that are named.
+    const NAMED: usize = 5;
+    let more = names.len().saturating_sub(NAMED);
+    let named = names.take(NAMED).collect::<Vec<_>>().join(", ");
+    match more {
+        0 => named,
+        n => format!("{named} and {n} more"),
     }
-    let more = match lost.len() - named.len() {
-        0 => String::new(),
-        n => format!(" and {n} more"),
-    };
-    let they = if lost.len() == 1 { "it" } else { "they" };
-    vec![format!(
-        "Still there, without the element that {they} sat in: {}{more}.",
-        named.join(", ")
-    )]
 }
 
 /// The hint of a model without storeys. When elements name their level, that stands for their

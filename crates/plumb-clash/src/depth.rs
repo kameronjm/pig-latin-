@@ -10,7 +10,7 @@
 use crate::bvh::{Node, LEAF_SIZE};
 use crate::prep::{overlaps_eps, point_in, used_vertices, Prep};
 use crate::prim::{tri_finite, EPS};
-use crate::skin::skin_depth;
+use crate::skin::{skin_depth, to_surface};
 use plumb_math::{cross, dot, length, normalize, sub, Aabb, Mesh, Vec3};
 use std::collections::BTreeMap;
 
@@ -50,8 +50,9 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
         places,
         ..
     } = &mut hits;
-    add_inside(a, b, &common, points, places, in_a);
-    add_inside(b, a, &common, points, places, in_b);
+    let of_a = add_inside(a, b, &common, places, in_a);
+    let of_b = add_inside(b, a, &common, places, in_b);
+    points.extend(of_a.iter().chain(&of_b));
     if hits.points.is_empty() || !share_space(a, b, &hits) {
         // The surfaces only touch, be it all around, as a door in a hole of its size.
         return 0.0;
@@ -90,26 +91,42 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
     }
     let to_middle = middle(&rel);
     let centre = [0, 1, 2].map(|k| origin[k] + to_middle[k]);
-    skin_depth(a, b, centre, &hits.met, width).unwrap_or(width)
+    skin_depth(a, b, centre, &hits.met, &[of_a, of_b], width).unwrap_or(width)
 }
 
 /// Whether two solids whose surfaces meet have space in common, or only touch. Next to a place
 /// where two faces meet there are four corners between their planes, and next to a common part of
 /// two faces in one plane its two sides: one of them lies inside both solids when they share
 /// space. Which one does not depend on the way that the faces are turned, but it is most often the
-/// one behind both.
+/// one behind both. The point that is looked at is `PROBE` away from both planes, so it is far from
+/// the place where the faces are almost parallel: right beside it the solids share next to nothing.
+/// A ball as large as `PROBE` must fit there.
 fn share_space(a: &Prep<'_>, b: &Prep<'_>, hits: &Hits) -> bool {
-    let in_both = |place: Vec3, way: Vec3| {
-        let step = PROBE / length(way);
-        let q = [0, 1, 2].map(|k| place[k] - step * way[k]);
-        point_in(q, a) && point_in(q, b)
+    // Most of the points are outside of the solid with fewer triangles, which takes less time.
+    let (few, many) = if a.mesh.triangles.len() <= b.mesh.triangles.len() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let in_box =
+        |q: Vec3, p: &Prep<'_>| (0..3).all(|k| q[k] >= p.aabb.min[k] && q[k] <= p.aabb.max[k]);
+    let clear = |q: Vec3, p: &Prep<'_>| to_surface(q, p, 0.4 * PROBE) >= 0.5 * PROBE;
+    let in_both = |q: Vec3| {
+        in_box(q, few)
+            && in_box(q, many)
+            && point_in(q, few)
+            && point_in(q, many)
+            && clear(q, few)
+            && clear(q, many)
     };
     let every = hits.places.len().div_ceil(MAX_PLACES).max(1);
     hits.places.iter().step_by(every).any(|&(place, n, m)| {
         let ways = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
         ways.iter().any(|&(s, t)| {
+            // This way leads equally fast away from both planes: `off` for each step of 1.
             let way = [0, 1, 2].map(|k| s * n[k] + t * m[k]);
-            length(way) > 1e-6 && in_both(place, way)
+            let off = 1.0 + s * t * dot(n, m);
+            off > 1e-12 && in_both([0, 1, 2].map(|k| place[k] - PROBE / off * way[k]))
         })
     })
 }
@@ -358,16 +375,15 @@ fn middle(points: &[Vec3]) -> Vec3 {
     sum.map(|x| x / points.len().max(1) as f64)
 }
 
-/// Adds the vertices of `p` that lie inside `other` to `points`, and the triangles that have such a
+/// Returns the vertices of `p` that lie inside `other`, and adds the triangles that have such a
 /// corner to `tris`; they are faces of the common part, also when they meet no triangle of `other`.
 fn add_inside(
     p: &Prep<'_>,
     other: &Prep<'_>,
     common: &Aabb,
-    points: &mut Vec<Vec3>,
     places: &mut Vec<(Vec3, Vec3, Vec3)>,
     tris: &mut Vec<u32>,
-) {
+) -> Vec<Vec3> {
     let inside: Vec<u32> = used_vertices(p.ix)
         .iter()
         .copied()
@@ -378,9 +394,8 @@ fn add_inside(
         })
         .collect();
     if inside.is_empty() {
-        return;
+        return Vec::new();
     }
-    points.extend(inside.iter().map(|&v| p.mesh.positions[v as usize]));
     let mut nodes = vec![0];
     while let Some(n) = nodes.pop() {
         let node = &p.ix.bvh.nodes[n];
@@ -406,6 +421,8 @@ fn add_inside(
             }
         }
     }
+    let positions = inside.iter().map(|&v| p.mesh.positions[v as usize]);
+    positions.collect()
 }
 
 /// Corners of triangle `t` of `mesh`; `t` must index a valid triangle.

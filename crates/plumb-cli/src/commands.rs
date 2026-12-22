@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::output::{
     check_non_negative, describe_bounds, describe_element, describe_row, describe_value,
-    escape_text, file_goes_to, parse_prop, print_json, shown, split_types, stdout,
+    escape_text, file_goes_to, parse_prop, print_json, shown, split_types, stdout, warn,
 };
 
 /// Exit status of a successful command.
@@ -25,9 +25,22 @@ const CLASHES_FOUND: u8 = 2;
 /// set A is empty, or `--b` is given and set B is empty. "No clash" would mean nothing then.
 const NOTHING_CHECKED: u8 = 3;
 
-/// Opens an IFC file, adding the path to any error message.
-fn open(file: &Path) -> Result<Session> {
+/// Opens a model file, adding the path to any error message.
+fn read(file: &Path) -> Result<Session> {
     Session::open(file).with_context(|| format!("cannot open '{}'", file.display()))
+}
+
+/// Opens a model file for every command but `info`, which tells all about it. When a Revit file
+/// could only be read in part, a warning says so (v0.5.0): "0 clashes" is no all-clear then.
+fn open(file: &Path) -> Result<Session> {
+    let session = read(file)?;
+    if session.source().is_some_and(|source| source.partial) {
+        let name = file.display();
+        warn(&format!(
+            "only a part of '{name}' could be read, so elements may be missing or wrong; plumb info says why"
+        ));
+    }
+    Ok(session)
 }
 
 /// Writes a line of human-readable output on stdout.
@@ -40,7 +53,7 @@ macro_rules! say {
 
 /// `plumb info`: model summary.
 pub fn info(file: &Path, json: bool) -> Result<u8> {
-    let mut session = open(file)?;
+    let mut session = read(file)?;
     let summary = session.summary();
     if json {
         print_json(&summary)?;
@@ -444,9 +457,9 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
         .map_err(|why| anyhow!("cannot read ops file '{}': {why}", ops_path.display()))?;
     let ops: Vec<EditOp> = serde_json::from_str(&text)
         .with_context(|| format!("invalid ops JSON in '{}'", ops_path.display()))?;
-    let fills = session.index().fills_pairs().to_vec();
+    let before = session.belongings();
     let changeset = session.apply(&ops)?;
-    let hints = session.left_behind(&fills);
+    let hints = session.left_behind(&before);
     session
         .save(output)
         .with_context(|| format!("cannot write '{}'", output.display()))?;

@@ -6,21 +6,23 @@ use plumb_ifc::{canonical_type_name, is_product_type, starts_with_text, type_mat
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::holders::Holders;
 use crate::journal::{self, Tx};
+use crate::moves::Hangs;
 use crate::{EditError, EditOp, PropertyValue};
 
 /// Runs ops against a file while journaling them.
 pub(crate) struct Work<'a> {
-    file: &'a mut StepFile,
+    pub(crate) file: &'a mut StepFile,
     tx: Tx,
     counter: u64,
     /// Who refers to whom, from the first delete of the transaction on.
     holders: Option<Holders>,
     /// What the deletes of the transaction have removed so far (v0.5.0).
     gone: FxHashSet<EntityId>,
+    /// What belongs to what, and what hangs from where, from the first move on (v0.5.0).
+    pub(crate) hangs: Option<Hangs>,
 }
 
 impl<'a> Work<'a> {
@@ -31,6 +33,7 @@ impl<'a> Work<'a> {
             counter,
             holders: None,
             gone: FxHashSet::default(),
+            hangs: None,
         }
     }
 
@@ -62,7 +65,10 @@ impl<'a> Work<'a> {
                 value,
             } => self.set_property(*id, pset, name, value),
             EditOp::RemoveProperty { id, pset, name } => self.remove_property(*id, pset, name),
-            EditOp::Delete { id } => self.delete(*id),
+            EditOp::Delete { id } => {
+                self.hangs = None;
+                self.delete(*id)
+            }
         }
     }
 
@@ -90,7 +96,7 @@ impl<'a> Work<'a> {
     }
 
     /// Creates a new entity with the id `StepFile::add` would give it and returns that id.
-    fn alloc(&mut self, mut entity: Entity) -> Result<EntityId, EditError> {
+    pub(crate) fn alloc(&mut self, mut entity: Entity) -> Result<EntityId, EditError> {
         let id = self.fresh_id()?;
         self.tx.touch(&*self.file, id);
         entity.id = id;
@@ -111,7 +117,12 @@ impl<'a> Work<'a> {
     }
 
     /// Writes argument `index` of an existing entity.
-    fn set_arg(&mut self, id: EntityId, index: usize, value: Value) -> Result<(), EditError> {
+    pub(crate) fn set_arg(
+        &mut self,
+        id: EntityId,
+        index: usize,
+        value: Value,
+    ) -> Result<(), EditError> {
         check_arg(&*self.file, id, index)?;
         self.touch(id);
         if let Some(entity) = self.file.get_mut(id) {
@@ -185,121 +196,6 @@ impl<'a> Work<'a> {
             )));
         }
         self.set_text(id, index, value)
-    }
-
-    fn move_product(&mut self, id: EntityId, delta: [f64; 3]) -> Result<(), EditError> {
-        check_rooted(&*self.file, id)?;
-        if delta.iter().any(|d| !d.is_finite()) {
-            return Err(EditError::Invalid("delta must be finite".to_string()));
-        }
-        let chain = placement_chain(&*self.file, id)?;
-        if delta[2] != 0.0 && (chain.two_d || chain.coords.len() < 3) {
-            return Err(EditError::Invalid(format!(
-                "entity #{id} has a 2D placement, so it can only move in the plane of that one; \
-                 this move leads out of it"
-            )));
-        }
-        if delta == [0.0; 3] {
-            // (v0.4.2) A zero move changes nothing: no copy, no new entities, nothing journaled.
-            return Ok(());
-        }
-        // A 2D location gets a 2-coordinate point, even when the old point had 3 (malformed: an
-        // IFCAXIS2PLACEMENT2D needs a 2D location).
-        let dims = if chain.two_d { 2 } else { chain.coords.len() };
-        let moved: Vec<f64> = chain
-            .coords
-            .iter()
-            .take(dims)
-            .enumerate()
-            .map(|(axis, coord)| coord + delta[axis])
-            .collect();
-        if moved.iter().any(|coord| !coord.is_finite()) {
-            // (v0.5.0) Refused before anything changes, rather than written as 0.
-            return Err(EditError::Invalid(format!(
-                "moving #{id} by {delta:?} goes beyond the range of numbers"
-            )));
-        }
-        let shared = self.file.iter().any(|entity| {
-            entity.id != id
-                && entity.args.get(5).and_then(Value::as_ref_id) == Some(chain.placement)
-        });
-        let placement = if shared {
-            self.own_placement(id, chain.placement)?
-        } else {
-            chain.placement
-        };
-        let coords: Vec<Value> = moved.into_iter().map(Value::Real).collect();
-        let point = self.alloc(Entity::new(
-            0,
-            "IFCCARTESIANPOINT",
-            vec![Value::List(coords)],
-        ))?;
-        let mut axis_args = chain.axis_args;
-        if let Some(first) = axis_args.first_mut() {
-            *first = Value::Ref(point);
-        }
-        let axis = self.alloc(Entity::new(0, &chain.axis_type, axis_args))?;
-        self.set_arg(placement, 1, Value::Ref(axis))
-    }
-
-    /// Copy-on-write for a move: gives a product a placement of its own when `placement` is also
-    /// the one of a product that does not belong to it, and returns the one to change. What belongs
-    /// to the product (v0.5.0) follows it, if it is placed by the same placement or relative to it;
-    /// placements that other products use are copied for that, and stay as they were.
-    fn own_placement(&mut self, id: EntityId, placement: EntityId) -> Result<EntityId, EditError> {
-        let own = with_belongings(&*self.file, id);
-        let mut others: BTreeSet<EntityId> = BTreeSet::new();
-        // The placements between the shared one and those of the belongings, from the top down.
-        let mut mine: Vec<EntityId> = vec![placement];
-        for product in self.file.iter() {
-            let Some(first) = product.ref_at(5) else {
-                continue;
-            };
-            let chain = placements_from(&*self.file, first);
-            if !own.contains(&product.id) {
-                others.extend(chain);
-            } else if let Some(end) = chain.iter().position(|&p| p == placement) {
-                for &p in chain[..end].iter().rev() {
-                    if !mine.contains(&p) {
-                        mine.push(p);
-                    }
-                }
-            }
-        }
-        if !others.contains(&placement) {
-            return Ok(placement);
-        }
-        let mut now: BTreeMap<EntityId, EntityId> = BTreeMap::new();
-        for old in mine {
-            let mut args = self
-                .file
-                .get(old)
-                .map(|e| e.args.clone())
-                .unwrap_or_default();
-            let parent = args.first().and_then(Value::as_ref_id);
-            let moved = parent.and_then(|parent| now.get(&parent)).copied();
-            if let (Some(moved), Some(first)) = (moved, args.first_mut()) {
-                *first = Value::Ref(moved);
-            }
-            let new = if others.contains(&old) {
-                self.alloc(Entity::new(0, "IFCLOCALPLACEMENT", args))?
-            } else {
-                if let Some(moved) = moved {
-                    self.set_arg(old, 0, Value::Ref(moved))?;
-                }
-                old
-            };
-            now.insert(old, new);
-        }
-        for product in own {
-            let old = self.file.get(product).and_then(|e| e.ref_at(5));
-            if let Some((old, &new)) = old.and_then(|old| Some((old, now.get(&old)?))) {
-                if new != old {
-                    self.set_arg(product, 5, Value::Ref(new))?;
-                }
-            }
-        }
-        Ok(now.get(&placement).copied().unwrap_or(placement))
     }
 
     fn set_property(
@@ -829,105 +725,7 @@ fn is_layer(entity: &Entity) -> bool {
     entity.is("IFCPRESENTATIONLAYERASSIGNMENT") || entity.is("IFCPRESENTATIONLAYERWITHSTYLE")
 }
 
-/// The parts of a product's placement that a move rewrites.
-struct PlacementChain {
-    placement: EntityId,
-    axis_type: String,
-    axis_args: Vec<Value>,
-    two_d: bool,
-    coords: Vec<f64>,
-}
-
-fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, EditError> {
-    let no_placement = || EditError::NoPlacement(id);
-    let product = file.get(id).ok_or(EditError::NotFound(id))?;
-    let placement_id = product.ref_at(5).ok_or_else(no_placement)?;
-    let placement = file
-        .get(placement_id)
-        .filter(|entity| entity.is("IFCLOCALPLACEMENT"))
-        .ok_or_else(no_placement)?;
-    let axis_id = placement.ref_at(1).ok_or_else(no_placement)?;
-    let axis = file
-        .get(axis_id)
-        .filter(|entity| entity.is("IFCAXIS2PLACEMENT3D") || entity.is("IFCAXIS2PLACEMENT2D"))
-        .ok_or_else(no_placement)?;
-    let point_id = axis.ref_at(0).ok_or_else(no_placement)?;
-    let point = file
-        .get(point_id)
-        .filter(|entity| entity.is("IFCCARTESIANPOINT"))
-        .ok_or_else(no_placement)?;
-    let coords = point
-        .list_at(0)
-        .and_then(|items| {
-            items
-                .iter()
-                .map(Value::as_f64)
-                .collect::<Option<Vec<f64>>>()
-        })
-        .ok_or_else(no_placement)?;
-    if !(2..=3).contains(&coords.len()) {
-        return Err(no_placement());
-    }
-    Ok(PlacementChain {
-        placement: placement_id,
-        axis_type: axis.type_name.clone(),
-        axis_args: axis.args.clone(),
-        two_d: axis.is("IFCAXIS2PLACEMENT2D"),
-        coords,
-    })
-}
-
-/// A placement and those that it is relative to, one after the other.
-fn placements_from(file: &StepFile, first: EntityId) -> Vec<EntityId> {
-    let mut chain = Vec::new();
-    let mut next = Some(first);
-    while let Some(id) = next {
-        let Some(placement) = file.get(id).filter(|e| e.is("IFCLOCALPLACEMENT")) else {
-            break;
-        };
-        if chain.contains(&id) {
-            break;
-        }
-        chain.push(id);
-        next = placement.ref_at(0);
-    }
-    chain
-}
-
-/// A product and what belongs to it (v0.5.0): its openings and projections, what fills them, its
-/// parts, and what is in it when it is a storey or a space; and what belongs to those.
-fn with_belongings(file: &StepFile, id: EntityId) -> BTreeSet<EntityId> {
-    let mut parts: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
-    for relation in file.iter() {
-        let (whole, part) = match relation.type_name.as_str() {
-            "IFCRELVOIDSELEMENT"
-            | "IFCRELPROJECTSELEMENT"
-            | "IFCRELFILLSELEMENT"
-            | "IFCRELAGGREGATES"
-            | "IFCRELNESTS" => (4, 5),
-            "IFCRELCONTAINEDINSPATIALSTRUCTURE" => (5, 4),
-            _ => continue,
-        };
-        let Some(whole) = relation.ref_at(whole) else {
-            continue;
-        };
-        let list = parts.entry(whole).or_default();
-        list.extend(relation.ref_at(part));
-        if let Some(items) = relation.list_at(part) {
-            list.extend(items.iter().filter_map(Value::as_ref_id));
-        }
-    }
-    let mut own = BTreeSet::new();
-    let mut todo = vec![id];
-    while let Some(next) = todo.pop() {
-        if own.insert(next) {
-            todo.extend(parts.get(&next).into_iter().flatten());
-        }
-    }
-    own
-}
-
-fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
+pub(crate) fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
     let entity = file.get(id).ok_or(EditError::NotFound(id))?;
     // (v0.5.0) A text in argument 0 does not make these types rooted: refused even at 22 characters.
     if starts_with_text(&entity.type_name) {

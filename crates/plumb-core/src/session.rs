@@ -3,8 +3,9 @@
 use crate::hints;
 use crate::stamp::FileStamp;
 use crate::{
-    Aabb, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp, ElementDetails,
-    ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource, SearchPage, Size, View,
+    Aabb, Belonging, Changeset, ClashReport, ClashRow, ClashSpec, CoreError, EditOp,
+    ElementDetails, ElementRow, Image, Mesh, ModelSummary, Query, RenderSpec, RevitSource,
+    SearchPage, Size, View,
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
@@ -485,17 +486,34 @@ impl Session {
         })
     }
 
-    /// (v0.5.0) A sentence on the doors and windows that an edit has left behind: `fills` are the
-    /// pairs of a filler and its host before the edit. IFC lets them stay when their wall goes.
-    pub fn left_behind(&self, fills: &[(EntityId, EntityId)]) -> Vec<String> {
-        let lost: Vec<EntityId> = fills
-            .iter()
-            .filter(|(filler, host)| {
-                self.index.element(*filler).is_some() && self.index.element(*host).is_none()
+    /// (v0.5.0) What sits in the openings and what is a part of another element now, to be given to
+    /// `left_behind` after an edit.
+    pub fn belongings(&self) -> Vec<Belonging> {
+        let index = &self.index;
+        let openings = index.filled_openings().iter();
+        let fillers = index.fills_pairs().iter().zip(openings);
+        let fillers = fillers.map(|(&(id, to), &opening)| Belonging {
+            id,
+            to,
+            opening: Some(opening),
+        });
+        let parts = index.elements().iter().filter_map(|part| {
+            let to = index.whole(part.id)?;
+            index.element(to)?;
+            Some(Belonging {
+                id: part.id,
+                to,
+                opening: None,
             })
-            .map(|(filler, _)| *filler)
-            .collect();
-        hints::left_behind(&self.index, lost)
+        });
+        fillers.chain(parts).collect()
+    }
+
+    /// (v0.5.0) What an edit has left behind, in a sentence each: the doors and windows whose wall
+    /// is gone, the parts whose whole is, and the openings whose doors and windows are. `before` is
+    /// `belongings()` from before the edit. IFC lets all of them stay, and so does plumb.
+    pub fn left_behind(&self, before: &[Belonging]) -> Vec<String> {
+        hints::left_behind(&self.index, self.file(), before)
     }
 
     /// (v0.5.0) The hint of a model with elements that are drawn as their bounding box.

@@ -22,6 +22,8 @@ const LUMP: f64 = 0.25;
 /// A solid goes all the way through the other where so much of its thickness lies inside, and a ball
 /// is as thick as something when it fills this share of it.
 const FILLED: f64 = 0.8;
+/// Two solids end in the same place when the one reaches so much as far as the other.
+const AS_FAR: f64 = 0.95;
 /// Most triangles of each solid whose sides are looked at, and most places where one of them meets
 /// the other solid that are joined with each other.
 const MAX_TRIANGLES: usize = 128;
@@ -29,13 +31,15 @@ const MAX_JOINED: usize = 4;
 
 /// How thick the common part is where it is only a skin: the greatest depth at which the surface of
 /// one solid lies in the other, or its thickness at its thickest place. None when it is more than a
-/// skin: then its `width` is the depth of the clash. `centre` is the middle of its corners, and
-/// `met` says which triangle of `a` meets which one of `b`, and where.
+/// skin: then its `width` is the depth of the clash. `centre` is the middle of its corners, `met`
+/// says which triangle of `a` meets which one of `b`, and where, and `corners` are those of `a`
+/// inside `b` and those of `b` inside `a`.
 pub(crate) fn skin_depth(
     a: &Prep<'_>,
     b: &Prep<'_>,
     centre: Vec3,
     met: &[(u32, u32, Vec3)],
+    corners: &[Vec<Vec3>; 2],
     width: f64,
 ) -> Option<f64> {
     let lump = LUMP * width;
@@ -43,11 +47,12 @@ pub(crate) fn skin_depth(
         return None;
     }
     let common = a.aabb.intersection(&b.aabb);
-    let on_a = met.iter().map(|&(t, _, at)| (t, at));
-    let on_b = met.iter().map(|&(_, u, at)| (u, at));
-    let of_a = thickest(a, b, &common, &by_triangle(on_a), lump)?;
-    let of_b = thickest(b, a, &common, &by_triangle(on_b), lump)?;
-    let thick = of_a.max(of_b);
+    let on_a = by_triangle(met.iter().map(|&(t, _, at)| (t, at)));
+    let on_b = by_triangle(met.iter().map(|&(_, u, at)| (u, at)));
+    let of_a = thickest(a, b, &common, &on_a, lump)?;
+    let of_b = thickest(b, a, &common, &on_b, lump)?;
+    let thick = deepest(a, b, &corners[0], &on_a, of_a.max(of_b), lump)?;
+    let thick = deepest(b, a, &corners[1], &on_b, thick, lump)?;
     (thick > PROBE).then_some(thick)
 }
 
@@ -57,20 +62,29 @@ fn in_lump(a: &Prep<'_>, b: &Prep<'_>, at: Vec3, lump: f64) -> bool {
     holds(a) && holds(b)
 }
 
-/// The first places on each triangle.
+/// The places on each triangle: all of them, or some that are far apart.
 fn by_triangle(places: impl Iterator<Item = (u32, Vec3)>) -> BTreeMap<u32, Vec<Vec3>> {
     let mut out: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
     for (t, at) in places {
-        let list = out.entry(t).or_default();
-        if list.len() < MAX_JOINED {
-            list.push(at);
+        out.entry(t).or_default().push(at);
+    }
+    for list in out.values_mut().filter(|list| list.len() > MAX_JOINED) {
+        let mut some = vec![list[0]];
+        while some.len() < MAX_JOINED {
+            let away = |q: &Vec3| {
+                let far = some.iter().map(|p| length(sub(*q, *p)));
+                far.fold(f64::INFINITY, f64::min)
+            };
+            let farthest = list.iter().max_by(|p, q| away(p).total_cmp(&away(q)));
+            some.extend(farthest.copied());
         }
+        *list = some;
     }
     out
 }
 
-/// How thick the common part is at the places on the surface of `p` that are looked at, or None
-/// when one of them shows that it is more than a skin. On each triangle these are the corners inside
+/// How thick the common part is at places on some of the triangles of `p` near it, or None when one
+/// of them shows that it is more than a skin. On each triangle these are the corners inside
 /// `other`, the middles of the parts of its sides that are inside, and the middles between two
 /// places where it meets the surface of `other`.
 fn thickest(
@@ -123,6 +137,42 @@ fn thickest(
     (thick < lump).then_some(thick)
 }
 
+/// The greatest depth at which the surface of `p` lies in `other`, if that is more than `known`. Of
+/// thousands of triangles `thickest` looks only at some, and could miss a small part that reaches
+/// deep. Here all `corners` inside `other` are measured, and the middles between the places where a
+/// triangle meets its surface; that takes little time, because most of them are soon known to be
+/// no deeper than what was found before.
+fn deepest(
+    p: &Prep<'_>,
+    other: &Prep<'_>,
+    corners: &[Vec3],
+    met: &BTreeMap<u32, Vec<Vec3>>,
+    known: f64,
+    lump: f64,
+) -> Option<f64> {
+    let mut thick = known;
+    for &q in corners {
+        thick = thick.max(to_surface(q, other, thick));
+    }
+    for (&t, places) in met {
+        for (k, &q) in places.iter().enumerate() {
+            for &r in &places[k + 1..] {
+                let at = lerp(q, r, 0.5);
+                let far = to_surface(at, other, thick);
+                if far > thick && point_in(at, other) {
+                    let v = p.corners(t);
+                    let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+                    thick = far;
+                    if length(n) > EPS * EPS {
+                        thick = behind(p, other, at, normalize(n), thick)?;
+                    }
+                }
+            }
+        }
+    }
+    (thick < lump).then_some(thick)
+}
+
 /// The size of a ball in the common part behind a place on the surface of `p`, whose normal there is
 /// `n`, or `known` when it is not larger than that. None where `p` goes all the way through `other`.
 fn behind(p: &Prep<'_>, other: &Prep<'_>, at: Vec3, n: Vec3, known: f64) -> Option<f64> {
@@ -132,23 +182,19 @@ fn behind(p: &Prep<'_>, other: &Prep<'_>, at: Vec3, n: Vec3, known: f64) -> Opti
     let Some(sign) = [-1.0, 1.0].into_iter().find(|&s| inside(start(s))) else {
         return Some(known);
     };
-    let step = |far: f64| [0, 1, 2].map(|k| at[k] + sign * far * n[k]);
-    let first = |solid: &Prep<'_>, far: f64| {
-        let met = crossings(start(sign), step(far), solid, true);
-        met.first().map(|s| PROBE + s * (far - PROBE))
-    };
+    let way = n.map(|x| sign * x);
     // `p` ends somewhere behind the place. Beyond the end of `other` only a little is of interest.
     let reach = 1.0 + length(p.aabb.size());
-    let end = first(other, reach).unwrap_or(reach);
-    let own = first(p, reach.min(end / FILLED));
+    let end = end_of(other, start(sign), way, reach).unwrap_or(reach) + PROBE;
+    let own = end_of(p, start(sign), way, reach.min(end / FILLED)).map(|far| far + PROBE);
     let thick = own.unwrap_or(end).min(end);
-    let through = own.is_some_and(|own| thick >= FILLED * own);
-    if !through && thick <= known {
+    let filled = own.is_some_and(|own| thick >= FILLED * own);
+    if !filled && thick <= known {
         return Some(known);
     }
-    let middle = step(0.5 * thick);
+    let middle = [0, 1, 2].map(|k| at[k] + 0.5 * thick * way[k]);
     let enough = 0.5
-        * if through {
+        * if filled {
             known.min(FILLED * thick)
         } else {
             known
@@ -159,10 +205,43 @@ fn behind(p: &Prep<'_>, other: &Prep<'_>, at: Vec3, n: Vec3, known: f64) -> Opti
             ball = ball.min(2.0 * to_surface(middle, solid, enough));
         }
     }
-    if through && ball >= FILLED * thick {
+    if filled && ball >= FILLED * thick && goes_through(p, other, middle, n) {
         return None;
     }
     Some(ball.max(known))
+}
+
+/// Whether `p` goes on, or ends as well, where `other` ends on two opposite sides of a point inside
+/// both, seen across `n`. A flange that crosses another one does; a lug that sticks in a wall ends
+/// inside of it.
+fn goes_through(p: &Prep<'_>, other: &Prep<'_>, from: Vec3, n: Vec3) -> bool {
+    let least = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
+    let mut axis = [0.0; 3];
+    axis[least] = 1.0;
+    let u = normalize(cross(n, axis));
+    let v = cross(n, u);
+    let reach = 1.0 + length(p.aabb.size());
+    let ends_first = |way: Vec3| {
+        let own = end_of(p, from, way, reach).unwrap_or(reach);
+        end_of(other, from, way, own / AS_FAR).is_some()
+    };
+    [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0)]
+        .iter()
+        .any(|&(s, t)| {
+            let way = normalize([0, 1, 2].map(|k| s * u[k] + t * v[k]));
+            ends_first(way) && ends_first(way.map(|x| -x))
+        })
+}
+
+/// How far it is from a point inside a solid to where the solid ends, along a unit vector, or None
+/// when that is more than `far`. What comes first may be the surface of one of its parts inside of
+/// another.
+fn end_of(solid: &Prep<'_>, from: Vec3, way: Vec3, far: f64) -> Option<f64> {
+    let at = |s: f64| [0, 1, 2].map(|k| from[k] + s * way[k]);
+    let several = solid.ix.several_parts(solid.mesh);
+    let met = crossings(from, at(far), solid, !several);
+    let mut met = met.iter().map(|share| share * far);
+    met.find(|&s| !several || !point_in(at(s + PROBE), solid))
 }
 
 /// The triangles of a mesh whose boxes reach the box, in the order of the hierarchy.
@@ -247,9 +326,17 @@ fn crossings(p: Vec3, q: Vec3, solid: &Prep<'_>, first: bool) -> Vec<f64> {
     out
 }
 
-/// The distance from a point to the surface of a solid. One that is not more than `enough` need not
-/// be the least.
-fn to_surface(q: Vec3, solid: &Prep<'_>, enough: f64) -> f64 {
+/// Whether a place on a triangle with the normal `n` is on the outside of the solid. Where an element
+/// consists of several parts, the surface of one can lie inside of another, or two can touch.
+fn is_outer(at: Vec3, n: Vec3, solid: &Prep<'_>) -> bool {
+    let beside = |sign: f64| [0, 1, 2].map(|k| at[k] + sign * PROBE * n[k]);
+    !(point_in(beside(1.0), solid) && point_in(beside(-1.0), solid))
+}
+
+/// The distance from a point to the outer surface of a solid. One that is not more than `enough`
+/// need not be the least.
+pub(crate) fn to_surface(q: Vec3, solid: &Prep<'_>, enough: f64) -> f64 {
+    let several = solid.ix.several_parts(solid.mesh);
     let away =
         |b: &Aabb| length([0, 1, 2].map(|k| (b.min[k] - q[k]).max(q[k] - b.max[k]).max(0.0)));
     let nodes = &solid.ix.bvh.nodes;
@@ -268,7 +355,11 @@ fn to_surface(q: Vec3, solid: &Prep<'_>, enough: f64) -> f64 {
                 let v = solid.corners(t);
                 let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
                 if length(n) > EPS * EPS {
-                    best = best.min(point_tri(q, &v, normalize(n)).1);
+                    let n = normalize(n);
+                    let (at, far) = point_tri(q, &v, n);
+                    if far < best && (!several || is_outer(at, n, solid)) {
+                        best = far;
+                    }
                 }
             }
             continue;

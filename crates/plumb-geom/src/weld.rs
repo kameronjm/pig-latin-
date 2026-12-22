@@ -1,6 +1,6 @@
 //! Joins loose triangles into a mesh whose sides fit together (v0.5.0).
 
-use crate::flat::{is_line, Tri};
+use crate::flat::{double_area, is_line, Tri};
 use crate::tri::loop_triangles;
 use plumb_math::{cross, dot, length, sub, Mesh, Vec3};
 use rustc_hash::FxHashMap;
@@ -52,7 +52,7 @@ pub(crate) fn to_mesh(tris: &[Tri], closed: bool) -> Mesh {
     let points = welder.points;
     let mut triangles = split_at_corners(&points, triangles, 2.0 * WELD);
     fill_cracks(&points, &mut triangles, false);
-    let loose = loose_sides(&triangles);
+    let mut loose = loose_sides(&triangles);
     if !loose.is_empty() {
         // Corners of open sides that are almost the same point become one.
         let mut wide = Welder::within(WIDE_WELD);
@@ -67,9 +67,15 @@ pub(crate) fn to_mesh(tris: &[Tri], closed: bool) -> Mesh {
         }
         let distinct = |t: &[u32; 3]| t[0] != t[1] && t[1] != t[2] && t[0] != t[2];
         let moved = triangles.iter().map(|t| t.map(|i| same[i as usize]));
-        let moved: Vec<[u32; 3]> = moved.filter(distinct).collect();
-        triangles = split_at_corners(&points, moved, 2.0 * WIDE_WELD);
-        fill_cracks(&points, &mut triangles, closed);
+        triangles = moved.filter(distinct).collect();
+        // A hole that is not flat can keep a part of it, which the next round closes.
+        let mut before = usize::MAX;
+        while !loose.is_empty() && loose.len() < before {
+            before = loose.len();
+            triangles = split_at_corners(&points, triangles, 2.0 * WIDE_WELD);
+            fill_cracks(&points, &mut triangles, closed);
+            loose = loose_sides(&triangles);
+        }
     }
     Mesh {
         positions: points,
@@ -130,7 +136,7 @@ fn fill_cracks(points: &[Vec3], triangles: &mut Vec<[u32; 3]>, any: bool) {
         let patch: Vec<[u32; 3]> = ring[1..]
             .windows(2)
             .map(|w| [ring[0], w[0], w[1]])
-            .filter(|t| !is_line(&corners(t)))
+            .filter(|t| double_area(&corners(t)) > 0.0)
             .collect();
         let thin = |t: &[u32; 3]| {
             let [a, b, c] = corners(t);
