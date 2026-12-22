@@ -243,6 +243,27 @@ fn overlapping_openings() {
 }
 
 #[test]
+fn pockets_of_one_depth_each_inside_the_next_leave_the_faces_of_the_largest() {
+    let body = grid_box([0.0; 3], [4.0, 4.0, 1.0], 1);
+    let pocket = |k: usize| {
+        let half = 0.1 + 0.02 * k as f64;
+        let (lo, hi) = (2.0 - half, 2.0 + half);
+        grid_box([lo, lo, 0.2], [hi, hi, 0.8], 1)
+    };
+    let growing: Vec<Mesh> = (0..60).map(pocket).collect();
+    let shrinking: Vec<Mesh> = growing.iter().rev().cloned().collect();
+    // Some of the small ones before the large ones, and others after them.
+    let mixed: Vec<Mesh> = (0..60).map(|k| pocket(k * 37 % 60)).collect();
+    // The largest is 2 * (0.1 + 0.02 * 59) = 2.56 wide and 0.6 high, and inside of the body: 16 -
+    // 2.56 * 2.56 * 0.6.
+    for openings in [&growing, &shrinking, &mixed] {
+        let out = cut_openings(&body, openings);
+        assert_volume(&out, 16.0 - 2.56 * 2.56 * 0.6);
+        assert_eq!(out.triangles.len(), 12 + 12, "two boxes, one in the other");
+    }
+}
+
+#[test]
 fn opening_cuts_body_in_two() {
     let body = grid_box([0.0; 3], [4.0, 1.0, 1.0], 1);
     let open = grid_box([1.5, -1.0, -1.0], [2.5, 2.0, 2.0], 1);

@@ -31,10 +31,14 @@ pub fn cut_openings(body: &Mesh, openings: &[Mesh]) -> Mesh {
     let shift = origin.map_or([0.0; 3], |p| {
         p.map(|x| if x.abs() > FAR { x.round() } else { 0.0 })
     });
-    let solids: Vec<Solid> = openings.iter().flat_map(|o| solids(o, shift)).collect();
+    let mut solids: Vec<Solid> = openings.iter().flat_map(|o| solids(o, shift)).collect();
     if solids.is_empty() {
         return body.clone();
     }
+    // The largest first: one that lies in another then finds nothing left to cut. The other way
+    // round, each would add its ring of faces around those of the ones before.
+    let size = |solid: &Solid| solid.bounds.size().iter().product::<f64>();
+    solids.sort_by(|a, b| size(b).total_cmp(&size(a)));
     let (tris, closed) = leveled(triangles_of(body, shift));
     let mut pieces: Vec<Piece> = tris.iter().map(Piece::of).collect();
     let mut changed = false;
