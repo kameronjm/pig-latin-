@@ -548,3 +548,58 @@ fn a_part_that_cannot_go_along_out_of_its_plane_refuses_the_move() {
     assert_at(ed.file(), 10, [1.0, 3.0, 0.0]);
     assert_at(ed.file(), 60, [2.0, 3.0, 0.0]);
 }
+
+#[test]
+fn a_batch_of_moves_and_deletes_does_what_they_do_one_after_the_other() {
+    let go = |id, delta| EditOp::Move { id, delta };
+    let ops = [
+        go(10, [1.0, 0.0, 0.0]),
+        go(11, [0.0, 1.0, 0.0]),
+        go(10, [0.0, 0.0, 5.0]),
+        // Door #65 goes; its opening #60 stays, and still belongs to wall 10.
+        EditOp::Delete { id: 65 },
+        go(10, [0.5, 0.0, 0.0]),
+        // Opening #72 goes, so that only the pipe hangs from the first placement.
+        EditOp::Delete { id: 72 },
+        go(11, [0.0, 0.0, -1.0]),
+        go(80, [0.0, 2.0, 0.0]),
+    ];
+    let mut together = Editor::new(shared_walls());
+    together.apply(&ops).expect("the batch applies");
+    let mut alone = Editor::new(shared_walls());
+    for op in &ops {
+        alone
+            .apply(std::slice::from_ref(op))
+            .expect("the operation applies");
+    }
+    for ed in [&together, &alone] {
+        // Wall 10 with its openings: (1.5, 0, 5) further. Wall 11: (0, 1, -1) further.
+        assert_at(ed.file(), 10, [11.5, 20.0, 5.0]);
+        assert_at(ed.file(), 60, [12.5, 20.0, 5.0]);
+        assert_at(ed.file(), 70, [11.5, 20.0, 5.0]);
+        assert_at(ed.file(), 11, [10.0, 21.0, -1.0]);
+        assert_at(ed.file(), 80, [10.0, 22.0, 4.0]);
+        assert!(ed.file().get(65).is_none() && ed.file().get(72).is_none());
+    }
+    // Neither has made a placement that the other did not need.
+    assert_eq!(placements(together.file()), placements(alone.file()));
+    let before = shared_walls();
+    assert!(together.undo().is_some());
+    assert_eq!(together.file(), &before);
+}
+
+#[test]
+fn a_placement_that_only_one_wall_is_left_with_is_not_copied_again() {
+    // Walls 10 and 11 share #100. The first that moves gets a copy, the other has the old one for
+    // itself then, also when both move in one transaction.
+    let mut ed = Editor::new(wall_with_parts());
+    let before = placements(ed.file());
+    let go = |id, delta| EditOp::Move { id, delta };
+    ed.apply(&[go(10, [1.0, 0.0, 0.0]), go(11, [0.0, 1.0, 0.0])])
+        .expect("both move");
+    assert_eq!(placements(ed.file()), before + 1);
+    assert_at(ed.file(), 10, [11.0, 20.0, 0.0]);
+    assert_at(ed.file(), 200, [12.0, 20.0, 0.0]);
+    assert_at(ed.file(), 11, [10.0, 21.0, 0.0]);
+    assert_at(ed.file(), 290, [10.0, 20.0, 0.0]);
+}

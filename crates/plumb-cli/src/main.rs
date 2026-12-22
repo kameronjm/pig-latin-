@@ -89,8 +89,11 @@ two walls at a corner, or a floor and its finish. Many files do not say which wa
 The worst clash comes first, those with an element that is only known as a box last; equal ones are
 in the order of their numbers. "overlap" (shown as "Hard overlap") is how deep the clash is: the
 narrowest width of what the two elements have in common. For a pipe through a wall that is the
-thickness of the wall or of the pipe, whichever is less. The "at" point is the middle of the box
-that their bounding boxes have in common.
+thickness of the wall or of the pipe, whichever is less; for a pipe in a hole that is a little too
+narrow, the thickness of the ring that they share. The "at" point is the middle of the box that
+their bounding boxes have in common.
+
+In the JSON, a clash of the "kind" "clearance" has a "distance" and no "overlap".
 
 With --fail-on-clash the exit status is 2 when clashes are found, and 3 when none is found and
 nothing was checked (set A is empty, or --b is given and set B is empty). Without it, it is 0."#;

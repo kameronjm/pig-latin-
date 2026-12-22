@@ -69,14 +69,16 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 | 2015 to 2022 | 42 | 88,416 | 84% |
 | 2023 to 2027 | 30 | 106,063 | under 1% |
 
+**Damaged files.** A Revit file that lost a part, for example in a download that broke off, often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums. If one is damaged, `info` says which, and the commands that work with the model warn that only a part of the file could be read.
+
 **What is not read or done**
 
 - Family files (`.rfa`) open, but most of them look empty.
 - Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
-- Projects of Revit 2022 and older come without storeys. There the level that each element names stands for its storey.
+- Projects of Revit 2022 and older, and a few newer ones, come without storeys. There the level that each element names stands for its storey.
 - A wall that ends at a sloping roof in Revit can stick out through that roof: rvt-rs often reads it at its full height.
 - Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin on each side, so two ducts that only just touch can be missed.
-- A clash check says that two elements meet and how deep the clash is. It does not measure the common volume.
+- A clash check says that two elements meet and how deep the clash is. It does not measure the common volume. When the surface of an element has a gap in the file, plumb cannot tell its inside from its outside. Then it gives the depth that the boxes around the two elements have in common: often more than the real one, never less.
 
 Compare what matters with Revit itself before you act on it.
 
@@ -136,7 +138,7 @@ Positions, sizes and distances are in metres, in what plumb prints and in what y
 
 ### search and show
 
-`--type` takes an IFC type, or several separated by commas. `--name` and `--description` look for a part of the text. `--storey` takes the name of a storey, or a part of it when no storey has exactly that name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`; with nothing after the `=`, as in `FireRating=`, it finds the elements that have no value for it. Upper and lower case count as the same.
+`--type` takes an IFC type, or several separated by commas. `--name` and `--description` look for a part of the text. `--storey` takes the name of a storey, or a part of it when no storey has exactly that name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`; with nothing after the `=`, as in `FireRating=`, it finds the elements that have no value for it. `--guid` takes a GlobalId. Except there, upper and lower case count as the same.
 
 ```console
 $ plumb search office.ifc --type IfcDuctSegment --storey "Level 1"
@@ -179,7 +181,7 @@ Elements that belong together are not checked against each other: a door or a wi
 
 Openings are cut out of walls and floors, so a pipe that passes through a sleeve or a shaft is no clash.
 
-`overlap` says how deep the clash is: the narrowest width of what the two elements have in common. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out every overlap below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm, whatever the tolerance is.
+`overlap` says how deep the clash is: the narrowest width of what the two elements have in common. A pipe in a sleeve that is a millimetre too narrow has only a thin ring in common with the wall; there it is the thickness of that ring, one millimetre. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out every overlap below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm, whatever the tolerance is.
 
 For a script, `--fail-on-clash` gives exit status 2 when there is a clash, and 3 when there is none because nothing was checked, for example after a typing mistake in a type.
 
@@ -223,9 +225,9 @@ set A: 6 element(s); set B: 93 element(s)
 clashes: 6 (showing 0)
 ```
 
-A move is in metres, along the axes of the model. The duct went up by half a metre, clear of its three beams.
+A move is in metres, along the axes of the model. The duct went up by half a metre, clear of its three beams. What belongs to an element goes along: the openings of a wall with the doors in them, the parts of an assembly, everything on a storey. A door takes its opening along. Nothing else moves.
 
-`delete` takes along what only the deleted element used: its shape, its openings, its property sets. A door stays when its wall is deleted, and plumb names it.
+`delete` takes along what only the deleted element used: its shape, its openings, its property sets. The doors of a deleted wall stay, and so does the opening of a deleted door. plumb names what stays.
 
 A misspelled operation, key or id stops the edit before anything is written:
 
@@ -264,11 +266,17 @@ No command writes to a Revit file, or to a file with a Revit name. Any other fil
 | `render` | Get a picture of the model, of single elements, or of a clash |
 | `edit` | Apply edits, undo, redo, and save as IFC. Each edit returns a picture of what changed |
 
-Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. A save does not replace a file that another program has changed since plumb read it. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.
+Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. A save does not replace a file that another program has changed since plumb read it. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys, a file that is only partly read.
 
 ### bench
 
 `plumb bench <file>` measures each step several times and prints the medians: reading a Revit file, parsing IFC, the index, the geometry, a clash check, a picture and writing.
+
+## How well Claude does with it
+
+A small Claude model got 16 tasks on Autodesk's sample house, saved as IFC: count the external walls, rename a door type, find the slabs that a column runs into, and so on. It did each of them three times with plumb's command line, and three times with Python and IfcOpenShell. A script checked the answers, and all 96 were right.
+
+The two clash tasks took 10 to 21 seconds with plumb, and from 41 seconds to over 5 minutes with Python, where Claude has to write a script for the check. The other 14 were quicker with Python, 12 seconds on average against 16: Claude knows IfcOpenShell already, and has to read plumb's help first. The `.rvt` file itself opens only with plumb.
 
 ## Speed
 

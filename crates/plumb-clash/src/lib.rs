@@ -43,8 +43,9 @@ pub struct Clash {
     /// 0.0 for hard clashes.
     pub distance: f64,
     /// (v0.5.0) How deep a hard clash is: the narrowest width of the common part of the two
-    /// meshes, never more than the smallest side of the common box and 0 when they only touch;
-    /// 0.0 for a clearance violation.
+    /// meshes, or the thickness of a common part that is only a skin, such as the ring of a pipe
+    /// in a hole that is a little too narrow. Never more than the smallest side of the common
+    /// box, and 0 when they only touch; 0.0 for a clearance violation.
     pub overlap: f64,
     /// Hard: AABB-intersection centre. Clearance: midpoint of the closest points.
     pub point: Vec3,
