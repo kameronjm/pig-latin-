@@ -69,13 +69,13 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 | 2015 to 2022 | 42 | 88,416 | 84% |
 | 2023 to 2027 | 30 | 106,063 | under 1% |
 
-**Damaged files.** A Revit file that was cut off, for example by a download that broke off, does not open, and plumb says that it is not complete. One that is damaged somewhere in the middle often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
+**Damaged files.** A Revit file that was cut off, for example by a download that broke off, normally does not open, and plumb says that it is not complete. One that is damaged somewhere in the middle often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
 
 **What is not read or done**
 
 - Family files (`.rfa`) open, but most of them look empty.
 - Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
-- Projects of Revit 2022 and older, and a few newer ones, come without storeys. There the level that each element names stands for its storey.
+- Projects of Revit 2022 and older, and a few newer ones, come without storeys. There the level that an element names, if it names one, stands for its storey.
 - A wall that ends at a sloping roof in Revit can stick out through that roof: rvt-rs often reads it at its full height.
 - Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin on each side, so two ducts that only just touch can be missed.
 - A clash check says that two elements meet and how deep the clash is. It does not measure the common volume. When the surface of an element has a gap in the file, plumb cannot tell its inside from its outside. Then it gives the depth that the boxes around the two elements have in common: often more than the real one, never less.

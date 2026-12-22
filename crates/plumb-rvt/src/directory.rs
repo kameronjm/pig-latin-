@@ -229,9 +229,9 @@ fn check(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(notes)
 }
 
-/// (v0.5.0) How long the file should be at least, when it was cut off: it ends before the last sector
-/// that its FAT has in use, or inside of the FAT. None when it does not, and when the FAT makes no
-/// sense: then the file is damaged in another way.
+/// (v0.5.0) How long the file should be at least, when it was cut off: it ends before the end of the
+/// last sector that its FAT has in use, or inside of the FAT. None when it does not, and when the
+/// FAT makes no sense: then the file is damaged in another way.
 pub(crate) fn length_of_whole(bytes: &[u8]) -> Option<usize> {
     let header = bytes.get(..HEADER_LEN)?;
     let shift = u32::from(le_u16(header, 0x1E)?);
@@ -265,6 +265,13 @@ pub(crate) fn length_of_whole(bytes: &[u8]) -> Option<usize> {
         fat.extend((0..per_fat - 1).filter_map(word));
         difat = word(per_fat - 1).unwrap_or(END_OF_CHAIN);
     }
+    // How many sectors the FAT has. When the file ends inside of the DIFAT, only the header tells.
+    let listed = if inside {
+        usize::try_from(le_u32(header, 0x2C)?).ok()?
+    } else {
+        fat.len()
+    };
+    let range = listed.max(fat.len()).checked_mul(per_fat)?;
     // Which sectors other ones go on with. In a FAT that makes sense, no two go on with the same.
     let mut next: Vec<usize> = Vec::new();
     for (nth, &sector) in fat
@@ -289,8 +296,8 @@ pub(crate) fn length_of_whole(bytes: &[u8]) -> Option<usize> {
     let twice = next.windows(2).any(|pair| pair[0] == pair[1]);
     let highest = last.max(next.last().copied().unwrap_or(0));
     let end = last.checked_add(2)?.checked_mul(sector_len)?;
-    let short = inside || bytes.len() <= end - sector_len;
-    (short && !twice && highest < fat.len() * per_fat).then_some(end)
+    let short = inside || bytes.len() < end;
+    (short && !twice && highest < range).then_some(end)
 }
 
 /// The sectors of a file as the check reads them: a sector is in the file when its number is
@@ -680,10 +687,9 @@ mod tests {
         // Sector 4 is in use, so the file should have the header and 5 sectors.
         let mut b = in_use(&[3, 4]);
         assert_eq!(length_of_whole(&b), Some(3072));
-        // When it ends inside of that sector, it can still be opened.
-        for (length, whole) in [(2559, Some(3072)), (2560, Some(3072)), (2561, None)] {
+        for length in [2559, 2560, 2561, 3071] {
             b.resize(length, 0);
-            assert_eq!(length_of_whole(&b), whole, "{length}");
+            assert_eq!(length_of_whole(&b), Some(3072), "{length}");
         }
         // Free sectors at the end are not missed.
         b.resize(3072, 0);
@@ -717,6 +723,22 @@ mod tests {
         // Another one follows, sector 8, which is not there either.
         put(&mut b, 2044, &8u32.to_le_bytes());
         assert_eq!(length_of_whole(&b), Some(10 * 512));
+    }
+
+    #[test]
+    fn only_the_header_tells_how_long_a_fat_is_whose_list_is_cut_off() {
+        // One sector of the FAT lists 128, so with sector 130 it has two of them or more. The other
+        // one would be named in that sector, which is not there.
+        let mut b = sound();
+        put(&mut b, 0x44, &130u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+        put(&mut b, 0x2C, &2u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(132 * 512));
+        // What the header says does not count when the list is there.
+        put(&mut b, 0x44, &END.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+        put(&mut b, 516, &130u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
     }
 
     #[test]
@@ -768,6 +790,8 @@ mod tests {
         for i in 0..3 {
             put(&mut b, 4096 + 4 * i, &END.to_le_bytes());
         }
+        assert_eq!(length_of_whole(&b), Some(4 * 4096));
+        b.resize(4 * 4096 - 1, 0);
         assert_eq!(length_of_whole(&b), Some(4 * 4096));
         b.push(0);
         assert_eq!(length_of_whole(&b), None);

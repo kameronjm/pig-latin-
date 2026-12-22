@@ -1012,6 +1012,33 @@ fn a_partition_that_ends_behind_a_whole_member_is_told() {
     assert_eq!(told(&partition), lost_hole(&partition, 4));
 }
 
+/// The same file with the last sector of its directory at the end: it changes places with the last
+/// sector of the file, which is one of a stream.
+fn with_directory_at_the_end(file: Vec<u8>) -> Vec<u8> {
+    let word = |file: &[u8], at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    // The FAT is sector 0, at 512, and the directory starts at sector 1.
+    let mut old = 1;
+    while word(&file, 512 + 4 * old) != END {
+        old = word(&file, 512 + 4 * old) as usize;
+    }
+    let new = file.len() / 512 - 2;
+    let other = |sector: u32| match sector as usize {
+        s if s == old => new as u32,
+        s if s == new => old as u32,
+        _ => sector,
+    };
+    let mut out = file.clone();
+    for (from, to) in [(old, new), (new, old)] {
+        out[512 * (to + 1)..][..512].copy_from_slice(&file[512 * (from + 1)..][..512]);
+        out[512 + 4 * to..][..4].copy_from_slice(&file[512 + 4 * from..][..4]);
+    }
+    for at in (0..128).map(|sector| 512 + 4 * sector) {
+        let next = other(word(&out, at));
+        out[at..at + 4].copy_from_slice(&next.to_le_bytes());
+    }
+    out
+}
+
 #[test]
 fn a_file_that_was_cut_off_is_not_opened_and_the_error_says_so() {
     let whole = revit(vec![("1", marked().concat())]);
@@ -1027,8 +1054,19 @@ fn a_file_that_was_cut_off_is_not_opened_and_the_error_says_so() {
         assert!(text.starts_with(&start), "{cut}: {text}");
         assert!(text.ends_with(')'), "{cut}: {text}");
     }
+    // The last byte is missing, and the last sector is one of the directory.
+    let mut whole = with_directory_at_the_end(whole);
+    import_bytes(whole.clone()).expect("the file imports");
+    whole.pop();
+    let text = import_bytes(whole.clone()).unwrap_err().to_string();
+    let expected = format!(
+        "it has {} bytes, but should have {length} or more;",
+        length - 1
+    );
+    assert!(text.contains(&expected), "{text}");
     // One that is as long as it should be is damaged in another way.
     let mut damaged = whole.clone();
+    damaged.push(0);
     damaged[512..1024].fill(0);
     let text = import_bytes(damaged).unwrap_err().to_string();
     assert!(!text.contains("not complete"), "{text}");
