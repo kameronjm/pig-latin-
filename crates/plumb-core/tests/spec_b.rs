@@ -576,14 +576,14 @@ fn summary_counts_by_type_are_exact_and_sorted() {
 
 #[test]
 fn mesh_bounds_shift_by_delta_after_move_in_millimetres() {
-    // Move by [1000, -500, 250] model units (mm) = [1.0, -0.5, 0.25] m. Cached mesh must be dropped.
+    // (v0.5.0) The delta is in metres, whatever the unit of the file. Cached mesh must be dropped.
     let (mut s, _) = open_model(&base());
     let id = find(&s, "IfcColumn", "C-L1-1-1").id;
     let before = s.mesh(id).expect("mesh before").aabb();
     assert_box(Some(before), [5.8, 5.8, 0.0], [6.2, 6.2, 2.75]);
     s.apply(&[EditOp::Move {
         id,
-        delta: [1000.0, -500.0, 250.0],
+        delta: [1.0, -0.5, 0.25],
     }])
     .expect("move");
     let after = s.mesh(id).expect("mesh after").aabb();

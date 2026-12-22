@@ -507,7 +507,7 @@ fn the_conditions_that_match_nothing_together_are_counted_alone() {
     };
     assert_eq!(
         session.search_page(&all).hints,
-        ["No element matches all conditions together. Alone, the type matches 2, the name 1, the GlobalId 1, the storey 4, the description 1 and the property 0."]
+        ["No element matches all conditions together. Alone, the type matches 2, the name 1, the GlobalId 1, the storey 3, the description 1 and the property 0."]
     );
     let without_value = Query {
         property: property(None, "LoadBearing", None).property,
@@ -526,7 +526,7 @@ fn the_conditions_that_match_nothing_together_are_counted_alone() {
     });
     assert_eq!(page.hints.len(), 1, "{:?}", page.hints);
     assert!(page.hints[0].starts_with("No element is of type 'IfcDuct'."));
-    // One condition alone gives no such sentence. A storey that has only itself on it is told.
+    // One condition alone gives no such sentence. A storey with nothing on it is told.
     let roof = base_with(
         "#1002=IFCBUILDINGSTOREY('0000000000000000001002',$,'Roof',$,$,$,$,$,.ELEMENT.,5.);\n",
     );
@@ -534,7 +534,10 @@ fn the_conditions_that_match_nothing_together_are_counted_alone() {
         storey: Some(name.into()),
         ..Query::default()
     };
-    assert!(roof.search_page(&storey("Roof")).hints.is_empty());
+    assert_eq!(
+        roof.search_page(&storey("Roof")).hints,
+        ["Nothing is on the storey 'Roof'."]
+    );
     let page = roof.search_page(&Query {
         types: vec!["IfcWall".into()],
         ..storey("Roof")
@@ -848,14 +851,16 @@ fn a_storey_with_nothing_on_it_is_told() {
     let page = model.search_page(&on("Roof Line", &["IfcWall"]));
     assert_eq!((page.count, page.hints.len()), (0, 1), "{:?}", page.hints);
     assert_eq!(page.hints[0], "Nothing is on the storey 'Roof Line'.");
-    // The filter alone finds the storey itself, and that is an answer.
+    // The storey itself is not on it, so the filter alone finds nothing either. It names the storey
+    // as the file does.
     let page = model.search_page(&on("roof", &[]));
-    assert_eq!((page.count, page.hints.len()), (1, 0), "{:?}", page.hints);
+    assert_eq!(page.count, 0);
+    assert_eq!(page.hints, ["Nothing is on the storey 'Roof Line'."]);
     // A storey with elements, none of them of this type, is counted as before.
     let page = model.search_page(&on("Level 1", &["IfcSpace"]));
     assert_eq!(
         page.hints,
-        ["No element matches all conditions together. Alone, the type matches 1 and the storey 4."]
+        ["No element matches all conditions together. Alone, the type matches 1 and the storey 3."]
     );
 }
 

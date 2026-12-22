@@ -14,14 +14,53 @@ use journal::{Image, Tx};
 use ops::Work;
 use plumb_step::{EntityId, StepFile};
 
-/// A property value as written by `SetProperty`.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// A property value as written by `SetProperty`. In JSON it is the plain value; what is none of
+/// these, and a whole number that does not fit, is an error that says what is allowed (v0.5.0).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(untagged)]
 pub enum PropertyValue {
     Bool(bool),
     Int(i64),
     Real(f64),
     Text(String),
+}
+
+impl<'de> serde::Deserialize<'de> for PropertyValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Plain;
+        impl serde::de::Visitor<'_> for Plain {
+            type Value = PropertyValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("text, a number, true or false as the value of a property")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<PropertyValue, E> {
+                Ok(PropertyValue::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<PropertyValue, E> {
+                Ok(PropertyValue::Int(value))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<PropertyValue, E> {
+                i64::try_from(value).map(PropertyValue::Int).map_err(|_| {
+                    E::custom(format!(
+                        "{value} is too large for a whole number; give it as text"
+                    ))
+                })
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<PropertyValue, E> {
+                Ok(PropertyValue::Real(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<PropertyValue, E> {
+                Ok(PropertyValue::Text(value.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Plain)
+    }
 }
 
 /// One edit operation; JSON form uses an `op` tag in snake_case.
@@ -197,7 +236,9 @@ impl Changeset {
 pub enum EditError {
     #[error("entity #{0} not found")]
     NotFound(EntityId),
-    #[error("entity #{0} has no GlobalId")]
+    #[error(
+        "entity #{0} has no GlobalId, so it is no element; search prints the numbers of elements"
+    )]
     NotRooted(EntityId),
     /// (v0.4.2) Argument 0 is a String whose length in characters is not 22.
     #[error("entity #{0} has a GlobalId of {1} characters; an IFC GlobalId has 22")]

@@ -467,7 +467,7 @@ fn edit_move_changes_preview_and_element_bounds() {
         .unwrap();
     let result = tools.call(
         "edit",
-        json!({"ops": [{"op": "move", "id": id, "delta": [1000.0, 0.0, 0.0]}]}),
+        json!({"ops": [{"op": "move", "id": id, "delta": [1.0, 0.0, 0.0]}]}),
     );
     assert!(!result.is_error);
     let after = json_of(&tools.call("query", json!({"element": format!("#{id}")})))["bounds"]

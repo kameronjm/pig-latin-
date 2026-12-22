@@ -52,6 +52,8 @@ enum Kind {
 struct ProductType {
     name: &'static str,
     parents: &'static [&'static str],
+    /// The same in IFC2X3.
+    old_parents: &'static [&'static str],
     kind: Kind,
 }
 
@@ -60,6 +62,7 @@ fn product_types() -> &'static FxHashMap<String, ProductType> {
     static MAP: OnceLock<FxHashMap<String, ProductType>> = OnceLock::new();
     MAP.get_or_init(|| {
         let parents: FxHashMap<&str, &[&str]> = schema::PRODUCTS.iter().copied().collect();
+        let old: FxHashMap<&str, &[&str]> = schema::OLD_PARENTS.iter().copied().collect();
         let is_a = |name: &str, group: &str| {
             let mut todo = vec![name];
             while let Some(name) = todo.pop() {
@@ -84,6 +87,7 @@ fn product_types() -> &'static FxHashMap<String, ProductType> {
             let row = ProductType {
                 name,
                 parents,
+                old_parents: old.get(name).copied().unwrap_or(parents),
                 kind,
             };
             (name.to_ascii_uppercase(), row)
@@ -156,9 +160,15 @@ pub fn is_opening_type(type_name: &str) -> bool {
     kind_of(type_name) == Some(Kind::Opening)
 }
 
-/// True if `query` equals `type_name` or names a type that it is derived from, in any version of
-/// the schema (v0.5.0), or a group of types.
+/// True if `query` equals `type_name` or names a type that it is derived from in IFC4 or IFC4X3
+/// (v0.5.0), or a group of types.
 pub fn type_matches(query: &str, type_name: &str) -> bool {
+    type_matches_in(false, query, type_name)
+}
+
+/// `type_matches` for a file of IFC2X3 when `old` is true (v0.5.0), which derives some types from
+/// others than the later versions do: there a reinforcing bar is a building element.
+fn type_matches_in(old: bool, query: &str, type_name: &str) -> bool {
     if query.eq_ignore_ascii_case(type_name) {
         return true;
     }
@@ -166,7 +176,7 @@ pub fn type_matches(query: &str, type_name: &str) -> bool {
         "IFCPRODUCT" | "IFCOBJECT" | "IFCOBJECTDEFINITION" | "IFCROOT" => {
             is_product_type(type_name)
         }
-        "IFCSPATIALELEMENT" | "IFCSPATIALSTRUCTUREELEMENT" => is_spatial_type(type_name),
+        "IFCSPATIALELEMENT" => is_spatial_type(type_name),
         _ => {
             // Up from the type to all those that it is derived from.
             let mut todo = vec![type_name];
@@ -175,7 +185,11 @@ pub fn type_matches(query: &str, type_name: &str) -> bool {
                     return true;
                 }
                 if let Some(product) = product_types().get(&*upper(name)) {
-                    todo.extend(product.parents);
+                    todo.extend(if old {
+                        product.old_parents
+                    } else {
+                        product.parents
+                    });
                 }
             }
             false
@@ -470,7 +484,7 @@ fn given(text: Option<String>) -> Option<String> {
 }
 
 impl From<PropertyFilterMirror> for PropertyFilter {
-    /// An empty value stays: it is a value like others, though none has it.
+    /// An empty value stays: it asks for the elements without a value.
     fn from(mirror: PropertyFilterMirror) -> Self {
         Self {
             pset: given(mirror.pset),
@@ -481,16 +495,30 @@ impl From<PropertyFilterMirror> for PropertyFilter {
 }
 
 impl From<QueryMirror> for Query {
+    /// Blank entries of the lists mean nothing, and a property without a name is none when it says
+    /// nothing else either.
     fn from(mirror: QueryMirror) -> Self {
+        let listed = |mut list: Vec<String>| {
+            list.retain(|text| !text.trim().is_empty());
+            list
+        };
         Self {
-            types: mirror.types,
+            types: listed(mirror.types),
             name: given(mirror.name),
-            global_ids: mirror.global_ids,
+            global_ids: listed(mirror.global_ids),
             storey: given(mirror.storey),
             description: given(mirror.description),
-            property: mirror.property,
+            property: mirror.property.filter(|filter| !filter.is_blank()),
             limit: mirror.limit,
         }
+    }
+}
+
+impl PropertyFilter {
+    /// Whether it says nothing at all, as in a form that nobody filled in.
+    fn is_blank(&self) -> bool {
+        let empty = |text: &Option<String>| text.as_deref().unwrap_or("").is_empty();
+        self.name.is_empty() && empty(&self.pset) && empty(&self.value)
     }
 }
 
@@ -872,6 +900,8 @@ fn single_value(value: Option<&Value>) -> PropValue {
     match value.map(untyped) {
         None | Some(Value::Null) | Some(Value::Derived) => PropValue::Null,
         Some(Value::Integer(i)) => PropValue::Int(*i),
+        // JSON has no number for what is out of range: the text says so in both outputs.
+        Some(Value::Real(x)) if !x.is_finite() => PropValue::Text(x.to_string()),
         Some(Value::Real(x)) => PropValue::Real(*x),
         Some(Value::String(s)) => PropValue::Text(s.clone()),
         Some(Value::Enum(s)) => match s.as_str() {
@@ -995,16 +1025,18 @@ fn value_matches(value: &PropValue, wanted: &str) -> bool {
 
 /// Whether one of the sets of an element has a property that matches. (v0.5.0) A property that
 /// the element's own set of the same name has too is not looked at in the type's set: the
-/// element's value overrides that of its type.
+/// element's value overrides that of its type. An empty value asks for the elements that do not
+/// have the property, or have it without a value.
 fn property_filter_matches(sets: &[PropertySet], filter: &PropertyFilter) -> bool {
-    sets.iter()
+    let mut values = sets
+        .iter()
         .filter(|set| {
             filter
                 .pset
                 .as_ref()
                 .is_none_or(|pset| eq_ci(&set.name, pset))
         })
-        .any(|set| {
+        .filter(|set| {
             let overridden = set.from_type
                 && sets.iter().any(|own| {
                     !own.from_type
@@ -1012,14 +1044,19 @@ fn property_filter_matches(sets: &[PropertySet], filter: &PropertyFilter) -> boo
                         && own.properties.iter().any(|(n, _)| eq_ci(n, &filter.name))
                 });
             !overridden
-                && set.properties.iter().any(|(name, value)| {
-                    eq_ci(name, &filter.name)
-                        && filter
-                            .value
-                            .as_deref()
-                            .is_none_or(|wanted| value_matches(value, wanted))
-                })
         })
+        .flat_map(|set| &set.properties)
+        .filter(|(name, _)| eq_ci(name, &filter.name))
+        .map(|(_, value)| value);
+    match filter.value.as_deref() {
+        None => values.next().is_some(),
+        Some("") => values.all(|value| match value {
+            PropValue::Null => true,
+            PropValue::Text(text) => text.trim().is_empty(),
+            _ => false,
+        }),
+        Some(wanted) => values.any(|value| value_matches(value, wanted)),
+    }
 }
 
 impl IfcIndex {
@@ -1312,6 +1349,11 @@ impl IfcIndex {
         text(2).or_else(|| text(5))
     }
 
+    /// (v0.5.0) What aggregates `id` (IfcRelAggregates): the whole that it is a part of.
+    pub fn whole(&self, id: EntityId) -> Option<EntityId> {
+        self.links.aggregates.get(&id).copied()
+    }
+
     /// (v0.5.0) What `id` aggregates (IfcRelAggregates), in file order, without repeats.
     pub fn parts(&self, id: EntityId) -> &[EntityId] {
         self.links.parts.get(&id).map_or(&[], Vec::as_slice)
@@ -1405,12 +1447,12 @@ impl IfcIndex {
         candidates.sort_by_key(|info| info.id);
         if !query.types.is_empty() {
             // Each type of the model is looked up once.
+            let old = upper(&self.schema).starts_with("IFC2X");
             let mut meant: FxHashMap<&str, bool> = FxHashMap::default();
             candidates.retain(|info| {
                 let own = info.ifc_type.as_str();
-                *meant
-                    .entry(own)
-                    .or_insert_with(|| query.types.iter().any(|t| type_matches(t, own)))
+                let is_meant = || query.types.iter().any(|t| type_matches_in(old, t, own));
+                *meant.entry(own).or_insert_with(is_meant)
             });
         }
         let storeys = query.storey.as_deref().map(|name| self.on_storey(name));
@@ -1473,7 +1515,10 @@ impl IfcIndex {
             return false;
         }
         if let Some(storeys) = storeys {
-            let own = self.storey_name(info);
+            // A storey is not on itself.
+            let own = self
+                .storey_name(info)
+                .filter(|_| info.storey != Some(info.id));
             if !own.is_some_and(|own| storeys.iter().any(|s| s == own)) {
                 return false;
             }

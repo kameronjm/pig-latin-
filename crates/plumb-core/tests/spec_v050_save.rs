@@ -245,17 +245,24 @@ fn a_file_that_has_changed_since_it_was_opened_is_not_replaced() {
     let newer = "a newer export";
     std::fs::write(&path, newer).unwrap();
     session.apply(&[rename("third")]).unwrap();
-    for name in [
+    let mut names_of_it = vec![
         path.clone(),
         dir.join("..")
             .join("spec_v050-save-changed")
             .join("model.ifc"),
-    ] {
+    ];
+    if cfg!(unix) {
+        // A second name of the same file.
+        let link = scratch("changed-link").join("link.ifc");
+        std::fs::hard_link(&path, &link).unwrap();
+        names_of_it.push(link);
+    }
+    for name in names_of_it {
         let error = session.save(&name).expect_err("it has changed").to_string();
         assert_eq!(
             error,
             format!(
-                "'{}' has changed since it was opened, and saving over it would lose those changes; save under another name",
+                "another program has changed '{}' since plumb read or wrote it, and saving over it would lose that; save under another name",
                 name.display()
             )
         );

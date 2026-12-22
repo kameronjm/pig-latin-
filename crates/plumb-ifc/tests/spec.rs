@@ -1996,18 +1996,15 @@ fn search_global_ids_match_exactly_and_unknown_ids_match_nothing() {
 }
 
 #[test]
-fn search_storey_filter_matches_the_storey_name_and_includes_the_storey_itself() {
+fn search_storey_filter_matches_the_storey_name_but_not_the_storey_itself() {
     let (file, index) = office();
     let by = |s: &str| Query {
         storey: Some(s.to_string()),
         ..Default::default()
     };
-    // Storey 12 is its own storey; space 14 and the elements in storey 12 follow.
-    assert_eq!(
-        hits(&file, &index, &by("level 1")),
-        vec![12, 14, 20, 22, 23]
-    );
-    assert_eq!(hits(&file, &index, &by("LEVEL 2")), vec![13, 21, 24]);
+    // Space 14 and the elements in storey 12, without the storey (v0.5.0).
+    assert_eq!(hits(&file, &index, &by("level 1")), vec![14, 20, 22, 23]);
+    assert_eq!(hits(&file, &index, &by("LEVEL 2")), vec![21, 24]);
     // Site and building have no storey, so they never match a storey filter.
     assert!(!hits(&file, &index, &by("main")).contains(&11));
 }

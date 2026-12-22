@@ -127,7 +127,15 @@ fn takes_keys(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// (v0.5.0) The keys of a `Query` that `query` takes only inside `filter`.
-const FILTER_KEYS: [&str; 6] = ["types", "name", "global_ids", "storey", "property", "limit"];
+const FILTER_KEYS: [&str; 7] = [
+    "types",
+    "name",
+    "global_ids",
+    "storey",
+    "description",
+    "property",
+    "limit",
+];
 
 /// (v0.4.3) Joins words as an English list: `a`, `a and b`, `a, b and c`.
 fn phrase_list(words: &[&str]) -> String {
@@ -300,7 +308,7 @@ impl PlumbTools {
             return match outcome {
                 Some(changeset) => {
                     let ids = self.changed_elements(&changeset);
-                    self.edit_result(&changeset, ids, preview)
+                    self.edit_result(&changeset, ids, preview, Vec::new())
                 }
                 None => ToolResult::error(empty_message),
             };
@@ -317,10 +325,12 @@ impl PlumbTools {
             Ok(ops) => ops,
             Err(e) => return ToolResult::error(format!("invalid ops: {e}")),
         };
+        let fills = self.session.index().fills_pairs().to_vec();
         let changeset = match self.session.apply(&ops) {
             Ok(changeset) => changeset,
             Err(e) => return ToolResult::error(e.to_string()),
         };
+        let hints = self.session.left_behind(&fills);
         // (v0.4.2) An empty changeset (a no-op transaction) previews nothing.
         let mut ids: Vec<EntityId> = if changeset_is_empty(&changeset) {
             Vec::new()
@@ -332,7 +342,7 @@ impl PlumbTools {
         };
         ids.sort_unstable();
         ids.dedup();
-        self.edit_result(&changeset, ids, preview)
+        self.edit_result(&changeset, ids, preview, hints)
     }
 
     /// Writes the model to a file and reports the size written.
@@ -340,6 +350,12 @@ impl PlumbTools {
         let Some(path) = path_value.as_str() else {
             return ToolResult::error("save must be a file path string");
         };
+        if crate::is_stdout_path(path) {
+            // (v0.5.0) The model would end up between the answers.
+            return ToolResult::error(
+                "save needs the path of a file: the standard output carries the answers of this server",
+            );
+        }
         // (v0.4.2) `bytes` is the number of bytes written, as `Session::save` counts them.
         match self.session.save(path) {
             Ok(bytes) => {
@@ -357,12 +373,14 @@ impl PlumbTools {
         changeset: &Changeset,
         preview_ids: Vec<EntityId>,
         preview: bool,
+        hints: Vec<String>,
     ) -> ToolResult {
         self.changed |= !changeset_is_empty(changeset);
         let reply = EditReply {
             changeset,
             undo_depth: self.session.undo_depth(),
             redo_depth: self.session.redo_depth(),
+            hints,
         };
         let mut content = Vec::new();
         match serde_json::to_string(&reply) {
@@ -433,6 +451,9 @@ struct EditReply<'a> {
     changeset: &'a Changeset,
     undo_depth: usize,
     redo_depth: usize,
+    /// (v0.5.0) What the edit left behind; not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hints: Vec<String>,
 }
 
 /// Reply of `edit` with save.
@@ -524,7 +545,7 @@ fn query_schema() -> Value {
                     },
                     "value": {
                         "type": "string",
-                        "description": "Value as text: the whole text, a number, \"true\" or \"false\". Omit it to find every element that has the property."
+                        "description": "Value as text: the whole text, a number, \"true\" or \"false\". Omit it to find every element that has the property. An empty text finds the elements that have no value for it."
                     }
                 },
                 "required": ["name"]
@@ -576,7 +597,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "clash".to_string(),
-            description: "Find hard clashes and clearance violations between two sets of elements in the open model. Clashes are listed worst first: hard clashes by overlap, the largest first, then clearance violations by distance, the closest first. The overlap of a hard clash is how deep it is: the narrowest width, in metres, of what the two elements have in common (0 for elements that only touch). At tolerance 0, elements that only touch are reported too; 0.01 leaves most of those out. Elements that belong together are not checked against each other, such as a door and its wall, a pipe and its fitting, joined walls, or an element and its parts. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
+            description: "Find hard clashes and clearance violations between two sets of elements in the open model. Clashes are listed worst first: hard clashes by overlap, the largest first, then clearance violations by distance, the closest first. The overlap of a hard clash is how deep it is: the narrowest width, in metres, of what the two elements have in common (0 for elements that only touch). At tolerance 0, elements that only touch are reported too; 0.01 leaves those out. Elements that belong together are not checked against each other: a door and its wall, an element and its parts, and what the file itself joins, such as a pipe and its fitting or two walls at a corner. A clash with an element whose box_shape is true is a possible clash, not a certain one, because that element is drawn as its bounding box.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "description": "Clash test: set a, optional set b, tolerance and clearance in metres, and a result limit.",
@@ -591,7 +612,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                         "type": "number",
                         "minimum": 0,
                         "default": 0,
-                        "description": "Leave out clashes that are less than this many metres deep."
+                        "description": "Leave out hard clashes that are less than this many metres deep. It does not apply to clearance violations."
                     },
                     "clearance": {
                         "type": "number",
@@ -706,7 +727,7 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                                     "items": { "type": "number" },
                                     "minItems": 3,
                                     "maxItems": 3,
-                                    "description": "For move: translation [x, y, z] in the model's length unit (the summary's length_unit_scale is its size in metres), along the axes of the element's parent."
+                                    "description": "For move: translation [x, y, z] in metres, along the axes of the model."
                                 },
                                 "pset": {
                                     "type": "string",

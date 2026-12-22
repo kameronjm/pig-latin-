@@ -93,11 +93,6 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
         say!("  {} {count}", escape_text(ty));
     }
     say!("bounds: {}", describe_bounds(summary.bounds));
-    say!(
-        "undo depth: {}, redo depth: {}",
-        summary.undo_depth,
-        summary.redo_depth
-    );
     Ok(OK)
 }
 
@@ -134,12 +129,14 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     for list in &args.types {
         types.extend(split_types("--type", list)?);
     }
+    // (v0.5.0) An empty text is no condition, as in the JSON form of a filter.
+    let given = |text: Option<String>| text.filter(|text| !text.is_empty());
     let query = Query {
         types,
-        name: args.name,
+        name: given(args.name),
         global_ids: args.guids,
-        storey: args.storey,
-        description: args.description,
+        storey: given(args.storey),
+        description: given(args.description),
         property,
         limit: args.limit,
     };
@@ -447,13 +444,17 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
         .map_err(|why| anyhow!("cannot read ops file '{}': {why}", ops_path.display()))?;
     let ops: Vec<EditOp> = serde_json::from_str(&text)
         .with_context(|| format!("invalid ops JSON in '{}'", ops_path.display()))?;
+    let fills = session.index().fills_pairs().to_vec();
     let changeset = session.apply(&ops)?;
+    let hints = session.left_behind(&fills);
     session
         .save(output)
         .with_context(|| format!("cannot write '{}'", output.display()))?;
     let entities = session.file().len();
     if json {
-        print_json(&json!({ "changeset": changeset, "entities": entities }))?;
+        let mut told = json!({ "changeset": changeset, "entities": entities });
+        add_hints(&mut told, &hints);
+        print_json(&told)?;
     } else {
         say!(
             "applied {} operation(s) to '{}': added {}, modified {}, removed {}",
@@ -464,8 +465,18 @@ pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u
             changeset.removed.len()
         );
         say!("wrote '{}' ({} entities)", shown(output), entities);
+        for hint in &hints {
+            say!("hint: {}", escape_text(hint));
+        }
     }
     Ok(OK)
+}
+
+/// Puts hints into a JSON document, when there are any (v0.5.0).
+fn add_hints(document: &mut serde_json::Value, hints: &[String]) {
+    if !hints.is_empty() {
+        document["hints"] = json!(hints);
+    }
 }
 
 /// Decodes an ops file (v0.5.0): UTF-8 with or without a byte order mark, or UTF-16 that starts
@@ -510,13 +521,16 @@ pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
         .with_context(|| format!("cannot write '{}'", output.display()))?;
     let entities = session.file().len();
     let elements = session.index().elements().len();
+    let hints: Vec<String> = session.box_shape_hint().into_iter().collect();
     if json {
-        print_json(&json!({
+        let mut told = json!({
             "source": session.source(),
             "entities": entities,
             "elements": elements,
             "bytes": bytes,
-        }))?;
+        });
+        add_hints(&mut told, &hints);
+        print_json(&told)?;
     } else {
         say!(
             "wrote '{}' ({} entities, {} elements)",
@@ -524,6 +538,9 @@ pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
             entities,
             elements
         );
+        for hint in &hints {
+            say!("hint: {}", escape_text(hint));
+        }
     }
     Ok(OK)
 }

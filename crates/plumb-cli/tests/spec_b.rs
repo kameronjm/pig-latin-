@@ -460,8 +460,8 @@ fn search_storey_filter_returns_only_that_storey() {
     let m = write_model(&dir, "m.ifc", &small_opts());
     let per_storey = (element_total(&m.summary) / m.summary.storeys) as u64;
     let v = search(&m.path, &["--storey", "Level 2"]);
-    // The storey entry itself matches too: a storey's own storey is itself.
-    assert_eq!(count(&v), per_storey + 1);
+    // (v0.5.0) The storey itself is not on it.
+    assert_eq!(count(&v), per_storey);
     for row in v["elements"].as_array().expect("elements") {
         assert_eq!(row["storey"].as_str(), Some("Level 2"));
     }

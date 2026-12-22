@@ -442,11 +442,57 @@ impl Session {
         self.render_detailed(spec).map(|rendered| rendered.image)
     }
 
-    /// Applies edit operations atomically and returns the changeset.
+    /// Applies edit operations atomically and returns the changeset. (v0.5.0) Here the `delta` of a
+    /// move is in metres along the axes of the model, as everything else that plumb takes and gives;
+    /// plumb-edit has it in the file's unit along the axes of the element's parent.
     pub fn apply(&mut self, ops: &[EditOp]) -> Result<Changeset, CoreError> {
-        let changeset = self.editor.apply(ops)?;
+        let ops: Vec<EditOp> = ops.iter().map(|op| self.in_file_terms(op)).collect();
+        let changeset = self.editor.apply(&ops)?;
         self.rebuild();
         Ok(changeset)
+    }
+
+    /// An operation as plumb-edit takes it: a move in the file's unit, along the axes of the
+    /// placement that the element's own is relative to.
+    fn in_file_terms(&self, op: &EditOp) -> EditOp {
+        let EditOp::Move { id, delta } = op else {
+            return op.clone();
+        };
+        let file = self.file();
+        let parent = file
+            .get(*id)
+            .and_then(|element| file.get(element.ref_at(5)?)?.ref_at(0));
+        let turned = parent
+            .and_then(|parent| {
+                plumb_geom::placement_transform(file, parent, &self.geom_options()).ok()
+            })
+            .and_then(|place| place.inverse())
+            .map_or(*delta, |back| back.transform_vector(*delta));
+        // What a turn leaves of a zero is no move.
+        let rounding = 1e-12 * plumb_math::length(*delta);
+        let scale = self.index.length_scale();
+        EditOp::Move {
+            id: *id,
+            delta: turned.map(|x| if x.abs() <= rounding { 0.0 } else { x / scale }),
+        }
+    }
+
+    /// (v0.5.0) A sentence on the doors and windows that an edit has left behind: `fills` are the
+    /// pairs of a filler and its host before the edit. IFC lets them stay when their wall goes.
+    pub fn left_behind(&self, fills: &[(EntityId, EntityId)]) -> Vec<String> {
+        let lost: Vec<EntityId> = fills
+            .iter()
+            .filter(|(filler, host)| {
+                self.index.element(*filler).is_some() && self.index.element(*host).is_none()
+            })
+            .map(|(filler, _)| *filler)
+            .collect();
+        hints::left_behind(&self.index, lost)
+    }
+
+    /// (v0.5.0) The hint of a model with elements that are drawn as their bounding box.
+    pub fn box_shape_hint(&self) -> Option<String> {
+        hints::box_shapes(&self.index)
     }
 
     /// Undoes the last edit; `None` if there is nothing to undo.
@@ -490,7 +536,7 @@ impl Session {
         let now = FileStamp::of(path).filter(|_| own);
         if now.is_some() && now != *stamp {
             return Err(CoreError::Invalid(format!(
-                "'{}' has changed since it was opened, and saving over it would lose those changes; save under another name",
+                "another program has changed '{}' since plumb read or wrote it, and saving over it would lose that; save under another name",
                 path.display()
             )));
         }
@@ -594,6 +640,13 @@ impl Session {
 
         let element_ids: Vec<EntityId> = self.index.elements().iter().map(|info| info.id).collect();
         self.ensure_meshes(&element_ids);
+        // (v0.5.0) Otherwise the whole model would be drawn pale, with nothing marked in it.
+        let shown = |id: &EntityId| self.meshes.get(id).is_some_and(Option::is_some);
+        if !highlight_refs.is_empty() && !highlight_set.iter().any(shown) {
+            return Err(CoreError::Invalid(
+                "none of the highlighted elements has geometry".to_string(),
+            ));
+        }
         let mut items = Vec::new();
         // (v0.5.0) An element that is only known as a box does not hide the others.
         let mut boxes = Vec::new();
@@ -716,18 +769,26 @@ impl Session {
     }
 
     /// (v0.5.0) The pairs that a clash test of `members` leaves out, because the two belong
-    /// together: a door and the wall it sits in; two elements that the file joins, such as a pipe
-    /// and its fitting; an element and its own parts. Where one of the first two has no shape of
-    /// its own, such as a curtain wall, its parts take its place.
+    /// together: a door and the wall it sits in, with all parts of that wall, such as its layers or
+    /// the panels of a curtain wall; two elements that the file joins, such as a pipe and its
+    /// fitting; an element and its own parts. Where one of two that are joined has no shape of its
+    /// own its parts take its place.
     fn pairs_that_belong_together(&mut self, members: &[EntityId]) -> Vec<(EntityId, EntityId)> {
-        let given: Vec<(EntityId, EntityId)> = self
-            .index
-            .fills_pairs()
-            .iter()
-            .chain(self.index.joined_pairs())
-            .copied()
-            .collect();
+        let given: Vec<(EntityId, EntityId)> = self.index.joined_pairs().to_vec();
         let mut out = Vec::with_capacity(given.len());
+        for &(filler, host) in self.index.fills_pairs() {
+            // The opening can be in a layer: then the wall is what the layer is a part of.
+            let mut top = host;
+            let mut above: FxHashSet<EntityId> = FxHashSet::from_iter([host]);
+            while let Some(whole) = self.index.whole(top).filter(|&id| self.is_element(id)) {
+                if !above.insert(whole) {
+                    break;
+                }
+                top = whole;
+            }
+            out.push((filler, top));
+            out.extend(self.all_parts(top).into_iter().map(|part| (filler, part)));
+        }
         for (a, b) in given {
             // Meshes are only made for an element that has parts, not for every wall and door.
             let mut shown = |id: EntityId| {
@@ -744,15 +805,22 @@ impl Session {
             );
         }
         for &whole in members {
-            let mut level: Vec<EntityId> = self.index.parts(whole).to_vec();
-            let mut seen: FxHashSet<EntityId> = level.iter().copied().collect();
-            while let Some(part) = level.pop() {
-                out.push((whole, part));
-                let deeper = self.index.parts(part).iter().copied();
-                level.extend(deeper.filter(|&id| seen.insert(id)));
-            }
+            out.extend(self.all_parts(whole).into_iter().map(|part| (whole, part)));
         }
         out.extend(self.pairs_the_file_does_not_name(members));
+        out
+    }
+
+    /// The parts of an element, with their parts and so on.
+    fn all_parts(&self, whole: EntityId) -> Vec<EntityId> {
+        let mut out: Vec<EntityId> = self.index.parts(whole).to_vec();
+        let mut seen: FxHashSet<EntityId> = out.iter().copied().collect();
+        let mut at = 0;
+        while let Some(&part) = out.get(at) {
+            at += 1;
+            let deeper = self.index.parts(part).iter().copied();
+            out.extend(deeper.filter(|&id| seen.insert(id)));
+        }
         out
     }
 
@@ -960,9 +1028,21 @@ impl<W: std::io::Write> std::io::Write for Counted<W> {
     }
 }
 
-/// Whether two paths lead to the same file: equal paths, or paths that the system resolves to the
-/// same one (v0.5.0).
+/// Whether two paths lead to the same file (v0.5.0): equal paths, paths that the system resolves to
+/// the same one, or on unix two names of one file (hard links).
 fn same_file(a: &Path, b: &Path) -> bool {
     let resolved = |path: &Path| std::fs::canonicalize(path).ok();
-    a == b || resolved(a).is_some_and(|a| Some(a) == resolved(b))
+    a == b || resolved(a).is_some_and(|a| Some(a) == resolved(b)) || same_inode(a, b)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let of = |path: &Path| std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    of(a).is_some_and(|a| Some(a) == of(b))
+}
+
+#[cfg(not(unix))]
+fn same_inode(_a: &Path, _b: &Path) -> bool {
+    false
 }

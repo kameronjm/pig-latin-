@@ -118,7 +118,8 @@ fn malformed_batches_roll_back_completely() {
             delta: [1.0, 0.0, 0.0],
         },
         EditOp::Delete { id: 12 },
-        EditOp::Delete { id: 12 },
+        // (v0.5.0) Not there, and not gone with an earlier delete either.
+        EditOp::Delete { id: 4242 },
     ];
     assert!(ed.apply(&batch).is_err());
     assert_eq!(ed.file(), &base);

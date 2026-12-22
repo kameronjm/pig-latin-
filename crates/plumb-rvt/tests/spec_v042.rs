@@ -1084,15 +1084,20 @@ fn a_revit_file_is_told_from_an_office_file_by_its_directory() {
         bytes
     };
     let names = ["Root Entry", "Formats", "BasicFileInfo"];
-    assert!(plumb_rvt::has_revit_info(&file(&names, 0)));
-    assert!(plumb_rvt::has_revit_info(&file(&names[2..], 512)));
-    assert!(!plumb_rvt::has_revit_info(&file(
+    assert!(plumb_rvt::has_revit_streams(&file(&names, 0)));
+    assert!(plumb_rvt::has_revit_streams(&file(&names[2..], 512)));
+    // One of the others is enough, when the entry of BasicFileInfo is damaged.
+    assert!(plumb_rvt::has_revit_streams(&file(
+        &["Root Entry", "Partitions"],
+        0
+    )));
+    assert!(!plumb_rvt::has_revit_streams(&file(
         &["Root Entry", "Workbook"],
         0
     )));
-    assert!(!plumb_rvt::has_revit_info(&file(&["BasicFileInfo2"], 0)));
-    assert!(!plumb_rvt::has_revit_info(&file(&["BasicFile"], 0)));
+    assert!(!plumb_rvt::has_revit_streams(&file(&["BasicFileInfo2"], 0)));
+    assert!(!plumb_rvt::has_revit_streams(&file(&["BasicFile"], 0)));
     // A name inside of a stream is no entry.
-    assert!(!plumb_rvt::has_revit_info(&file(&names, 2)));
-    assert!(!plumb_rvt::has_revit_info(&[]));
+    assert!(!plumb_rvt::has_revit_streams(&file(&names, 2)));
+    assert!(!plumb_rvt::has_revit_streams(&[]));
 }

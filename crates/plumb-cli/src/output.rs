@@ -91,14 +91,22 @@ pub fn escape_text(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
-                out.push_str(&format!("\\u{{{:x}}}", c as u32))
-            }
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
     out
+}
+
+/// Prints an error on stderr, on one line whatever it quotes (v0.5.0). When stderr is closed there
+/// is nobody to tell, and the exit status still says it.
+pub fn complain(text: &str) {
+    let _ = writeln!(io::stderr().lock(), "error: {}", escape_text(text));
 }
 
 /// A path as text output shows it: on one line, as `escape_text` makes it (v0.5.0).

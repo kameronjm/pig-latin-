@@ -207,3 +207,33 @@ fn the_project_cannot_be_deleted() {
         .expect("a storey and a wall can be deleted");
     assert!(editor.file().get(2).is_none() && editor.file().get(10).is_none());
 }
+
+#[test]
+fn a_property_value_that_is_none_is_an_error_that_says_what_is_allowed() {
+    let op = |value: &str| {
+        let text =
+            format!(r#"{{"op":"set_property","id":1,"pset":"P","name":"N","value":{value}}}"#);
+        serde_json::from_str::<EditOp>(&text)
+    };
+    for value in ["null", "[1]", "{}"] {
+        let why = op(value).expect_err(value).to_string();
+        assert!(
+            why.contains("text, a number, true or false"),
+            "{value}: {why}"
+        );
+        assert!(!why.contains("untagged"), "{value}: {why}");
+    }
+    for value in [
+        "9223372036854775807",
+        "-9223372036854775808",
+        "1.5",
+        "true",
+        "\"x\"",
+    ] {
+        assert!(op(value).is_ok(), "{value}");
+    }
+    let why = op("9223372036854775808")
+        .expect_err("too large")
+        .to_string();
+    assert!(why.contains("9223372036854775808 is too large"), "{why}");
+}

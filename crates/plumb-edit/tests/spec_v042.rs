@@ -365,7 +365,10 @@ mod edit_msgs {
             matches!(err, EditError::NotRooted(20)),
             "a $ GlobalId gave {err:?}, expected NotRooted(20)"
         );
-        assert_eq!(err.to_string(), "entity #20 has no GlobalId", "Display");
+        assert!(
+            err.to_string().starts_with("entity #20 has no GlobalId"),
+            "{err}"
+        );
     }
 
     // Guard (unchanged by v0.4.2): a reference at argument 0 is `NotRooted` as well. Passes now

@@ -3,7 +3,7 @@
 
 use crate::boolean::boolean;
 use crate::curve::curve_points;
-use crate::cut::{cut_openings, joined, without_holes};
+use crate::cut::{cut_openings, without_holes};
 use crate::place::{axis2, frame, operator3d, optional_axis2};
 use crate::profile::{ellipse, holes, profile};
 use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
@@ -11,18 +11,30 @@ use crate::util::{
     append_mesh, coord_list, coords, ent, invalid, is_absent, list, nonneg_length, seg_count,
     target, Rows, State,
 };
+use crate::weld::joined;
 use crate::{GeomError, GeomOptions};
 use plumb_math::{add, cross, dot, length, scale, sub, Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{Entity, EntityId, StepFile, Value};
 
-/// Mesh of one representation item (nested items go through `st`).
+/// The solids of one representation item, a mesh for each (nested items go through `st`). (v0.5.0)
+/// A union and a mapped item can have several. They may overlap, and what is cut out of the item is
+/// cut out of each.
 pub(crate) fn item(
     file: &StepFile,
     id: EntityId,
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Mesh, GeomError> {
+) -> Result<Vec<Mesh>, GeomError> {
     st.nested(id, |st| item_body(file, id, opts, st))
+}
+
+/// Puts the solids of an item, a representation or a product together in one mesh.
+pub(crate) fn together(owner: EntityId, solids: &[Mesh]) -> Result<Mesh, GeomError> {
+    let mut mesh = Mesh::new();
+    for solid in solids {
+        append_mesh(&mut mesh, owner, solid)?;
+    }
+    Ok(mesh)
 }
 
 fn item_body(
@@ -30,10 +42,16 @@ fn item_body(
     id: EntityId,
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Mesh, GeomError> {
+) -> Result<Vec<Mesh>, GeomError> {
     let e = ent(file, id)?;
     let ls = opts.length_scale;
-    match e.type_name.to_ascii_uppercase().as_str() {
+    let mesh = match e.type_name.to_ascii_uppercase().as_str() {
+        "IFCMAPPEDITEM" => return mapped(file, id, e, opts, st),
+        "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => return boolean(file, id, e, opts, st),
+        "IFCCSGSOLID" => {
+            let root = target(file, id, e.arg(0), "TreeRootExpression")?.id;
+            return item(file, root, opts, st);
+        }
         "IFCEXTRUDEDAREASOLID" | "IFCEXTRUDEDAREASOLIDTAPERED" => extruded(file, id, e, opts, st),
         "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => {
             let shell = target(file, id, e.arg(0), "outer shell")?;
@@ -50,32 +68,26 @@ fn item_body(
         }
         "IFCTRIANGULATEDFACESET" => triangulated_face_set(file, id, e, ls),
         "IFCPOLYGONALFACESET" => polygonal_face_set(file, id, e, ls),
-        "IFCMAPPEDITEM" => mapped(file, id, e, opts, st),
-        "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => boolean(file, id, e, opts, st),
-        "IFCCSGSOLID" => {
-            let root = target(file, id, e.arg(0), "TreeRootExpression")?.id;
-            item(file, root, opts, st)
-        }
         "IFCBOUNDINGBOX" => bounding_box(file, id, e, ls),
         "IFCBLOCK" => block(file, id, e, opts),
         "IFCRIGHTCIRCULARCYLINDER" => cylinder(file, id, e, opts),
         "IFCSWEPTDISKSOLID" => swept_disk(file, id, e, opts, st),
         "IFCFIXEDREFERENCESWEPTAREASOLID" => fixed_reference_swept(file, id, e, opts, st),
         _ => Err(GeomError::Unsupported(e.type_name.clone(), id)),
-    }
+    };
+    Ok(vec![mesh?])
 }
 
-/// Meshes a list of item references. Failing items are skipped when at least one item
-/// succeeds; when every item fails the first error is returned. An empty list gives an
-/// empty mesh.
+/// The solids of a list of item references. Failing items are skipped when at least one item
+/// succeeds; when every item fails the first error is returned. An empty list gives none.
 pub(crate) fn collect_items(
     file: &StepFile,
     owner: EntityId,
     items: &[Value],
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Mesh, GeomError> {
-    let mut mesh = Mesh::new();
+) -> Result<Vec<Mesh>, GeomError> {
+    let mut solids = Vec::new();
     let mut first_err: Option<GeomError> = None;
     let mut any_ok = false;
     for v in items {
@@ -84,9 +96,9 @@ pub(crate) fn collect_items(
             None => Err(invalid(owner, "representation item must be a reference")),
         };
         match r {
-            Ok(part) => {
+            Ok(mut more) => {
                 any_ok = true;
-                append_mesh(&mut mesh, owner, &part)?;
+                solids.append(&mut more);
             }
             Err(err) => {
                 if first_err.is_none() {
@@ -97,7 +109,7 @@ pub(crate) fn collect_items(
     }
     match first_err {
         Some(err) if !any_ok => Err(err),
-        _ => Ok(mesh),
+        _ => Ok(solids),
     }
 }
 
@@ -463,7 +475,7 @@ fn mapped(
     e: &Entity,
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Mesh, GeomError> {
+) -> Result<Vec<Mesh>, GeomError> {
     let source = target(file, id, e.arg(0), "MappingSource")?;
     let origin_id = target(file, source.id, source.arg(0), "MappingOrigin")?.id;
     let origin = axis2(file, origin_id, opts)?;
@@ -471,9 +483,10 @@ fn mapped(
     let op_id = target(file, id, e.arg(1), "MappingTarget")?.id;
     let op = operator3d(file, op_id, opts)?;
     let items = list(rep.id, rep.arg(3), "Items")?;
-    let mut mesh = collect_items(file, rep.id, &items, opts, st)?;
-    mesh.transform(&op.mul(&origin));
-    Ok(mesh)
+    let mut solids = collect_items(file, rep.id, &items, opts, st)?;
+    let place = op.mul(&origin);
+    solids.iter_mut().for_each(|solid| solid.transform(&place));
+    Ok(solids)
 }
 
 /// IfcBoundingBox: the box from its corner along positive x, y and z.

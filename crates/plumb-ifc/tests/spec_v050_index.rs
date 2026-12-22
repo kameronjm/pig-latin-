@@ -898,6 +898,10 @@ fn a_text_is_told_from_a_global_id_by_its_type() {
         "ifcmaterial",
         "IfcOrganization",
         "IfcPresentationLayerWithStyle",
+        // Neighbours whose order depends on the case: a table sorted the other way loses them.
+        "IfcExternalReferenceRelationship",
+        "IfcExternallyDefinedHatchStyle",
+        "IfcExternallyDefinedSurfaceStyle",
     ] {
         assert!(plumb_ifc::starts_with_text(name), "{name}");
     }
@@ -924,11 +928,116 @@ fn an_empty_text_in_a_json_query_means_none() {
     .unwrap();
     let filter = query.property.clone().unwrap();
     assert_eq!(filter.pset, None);
-    // An empty value is a value: "without a mark" is not "with any mark".
+    // An empty value asks for something: "without a mark" is not "with any mark".
     assert_eq!(filter.value.as_deref(), Some(""));
     let rest = Query {
         property: None,
         ..query
     };
     assert_eq!(rest, Query::default());
+}
+
+#[test]
+fn blank_entries_of_a_json_query_mean_nothing() {
+    let query: Query = serde_json::from_str(
+        r#"{"types": ["", "IfcWall", " "], "global_ids": [""], "property": {"name": "", "pset": ""}}"#,
+    )
+    .unwrap();
+    let wall = Query {
+        types: vec!["IfcWall".into()],
+        ..Query::default()
+    };
+    assert_eq!(query, wall);
+}
+
+#[test]
+fn an_ifc2x3_file_has_the_groups_of_ifc2x3() {
+    let mut body = String::new();
+    for (id, name) in [
+        (10, "IFCREINFORCINGBAR"),
+        (11, "IFCBUILDINGELEMENTPART"),
+        (12, "IFCMECHANICALFASTENER"),
+        (13, "IFCTENDONANCHOR"),
+        (14, "IFCWALL"),
+    ] {
+        body.push_str(&format!("#{id}={name}('{}',$,'E',$,$,$,$,$);\n", gid(id)));
+    }
+    let found_in = |schema: &str, types: &str| {
+        let file = file(schema, &body);
+        let query = Query {
+            types: vec![types.into()],
+            ..Query::default()
+        };
+        found(&IfcIndex::build(&file), &file, &query)
+    };
+    for (group, old, new) in [
+        ("IfcBuildingElement", vec![10, 11, 13, 14], vec![14]),
+        ("IfcBuildingElementComponent", vec![10, 11, 13], vec![]),
+        ("IfcFastener", vec![12], vec![]),
+        ("IfcElementComponent", vec![12], vec![10, 11, 12, 13]),
+        ("IfcReinforcingElement", vec![10, 13], vec![10, 13]),
+        (
+            "IfcElement",
+            vec![10, 11, 12, 13, 14],
+            vec![10, 11, 12, 13, 14],
+        ),
+    ] {
+        assert_eq!(found_in("IFC2X3", group), old, "{group} in IFC2X3");
+        assert_eq!(found_in("IFC4", group), new, "{group} in IFC4");
+    }
+}
+
+#[test]
+fn an_empty_value_finds_what_has_none() {
+    // 10 has a rating, 11 has it empty, 12 has it as $, 13 has blanks, 14 does not have it, 15 has
+    // it by its type, 16 has the type's hidden by an empty one of its own.
+    let ids = [10, 11, 12, 13, 14, 15, 16];
+    let mut body: String = ids.map(|id| wall(id, "'W'", "$")).concat();
+    for (k, value) in [
+        (10, "IFCLABEL('60')"),
+        (11, "IFCLABEL('')"),
+        (12, "$"),
+        (13, "IFCLABEL('  ')"),
+        (16, "IFCLABEL('')"),
+    ] {
+        body += &single(100 + k, "FireRating", value);
+        body += &pset(200 + k, "Pset_WallCommon", &[100 + k]);
+        body += &defines(300 + k, &format!("#{k}"), 200 + k);
+    }
+    body += &single(400, "FireRating", "IFCLABEL('90')");
+    body += &pset(401, "Pset_WallCommon", &[400]);
+    body += &wall_type(402, "(#401)");
+    body += &typed(403, "#15,#16", 402);
+    let file = file("IFC4", &body);
+    let index = IfcIndex::build(&file);
+    assert_eq!(
+        walls_with(&index, &file, "FireRating", ""),
+        [11, 12, 13, 14, 16]
+    );
+    let in_set = |pset: &str| Query {
+        property: Some(PropertyFilter {
+            pset: Some(pset.into()),
+            name: "FireRating".into(),
+            value: Some(String::new()),
+        }),
+        ..Query::default()
+    };
+    assert_eq!(
+        found(&index, &file, &in_set("Pset_WallCommon")),
+        [11, 12, 13, 14, 16]
+    );
+    assert_eq!(found(&index, &file, &in_set("Pset_Other")), ids);
+}
+
+#[test]
+fn a_number_out_of_range_is_told_as_text() {
+    let mut body = wall(10, "'W'", "$");
+    body += &single(20, "Load", "IFCREAL(1.E+400)");
+    body += &pset(21, "Loads", &[20]);
+    body += &defines(22, "#10", 21);
+    let file = file("IFC4", &body);
+    let index = IfcIndex::build(&file);
+    let sets = index.property_sets(&file, 10);
+    let json = serde_json::to_string(&sets[0].properties).unwrap();
+    assert!(json.contains("inf") && !json.contains("null"), "{json}");
 }

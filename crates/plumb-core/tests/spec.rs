@@ -382,14 +382,14 @@ fn search_name_is_case_insensitive_substring() {
 
 #[test]
 fn search_storey_filter_is_case_insensitive() {
-    // Level 2 holds 37 elements (slab 1, columns 12, beams 17, walls 4, door 1, ducts 2); the
-    // storey entity itself also matches because its storey is itself.
+    // Level 2 holds 37 elements (slab 1, columns 12, beams 17, walls 4, door 1, ducts 2). The
+    // storey itself is not on it (v0.5.0).
     let (s, _) = model(&opts(2, true));
     let rows = s.search(&Query {
         storey: Some("level 2".into()),
         ..Default::default()
     });
-    assert_eq!(rows.len(), 37 + 1);
+    assert_eq!(rows.len(), 37);
     assert!(rows.iter().all(|r| r.storey.as_deref() == Some("Level 2")));
 }
 
@@ -608,14 +608,14 @@ fn move_shifts_mesh_bounds_by_delta_in_metres() {
 }
 
 #[test]
-fn move_delta_is_in_model_units_for_millimetre_models() {
-    // Millimetre model: delta [1000, 0, 0] is one metre in the mesh.
+fn move_delta_is_in_metres_for_millimetre_models() {
+    // (v0.5.0) Millimetre model: delta [1, 0, 0] is one metre, as in a metre model.
     let (mut s, _) = model(&opts(1, true));
     let id = row_named(&s, "Duct L1-2").id;
     let before = s.details(id).unwrap().bounds.unwrap();
     s.apply(&[EditOp::Move {
         id,
-        delta: [1000.0, 0.0, 0.0],
+        delta: [1.0, 0.0, 0.0],
     }])
     .unwrap();
     let after = s.details(id).unwrap().bounds.unwrap();

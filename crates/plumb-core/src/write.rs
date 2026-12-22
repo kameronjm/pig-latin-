@@ -69,25 +69,26 @@ pub fn write_file<T>(
     result.map_err(CoreError::from)
 }
 
-/// The names of the program's standard output, compared as text (v0.5.0, unix only: on other
-/// systems these names mean nothing special and are written like any other path).
-#[cfg(unix)]
-const STDOUT_NAMES: [&str; 3] = ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"];
+/// The names of the program's standard output, compared as text (v0.5.0): `-` on every system, and
+/// those that unix has for it. On other systems the latter are ordinary paths.
+const STDOUT_NAMES: [&str; 4] = ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"];
 
-/// Whether `path` names the program's own standard output (v0.5.0): `/dev/stdout`, `/dev/fd/1` or
-/// `/proc/self/fd/1`, compared as text.
-#[cfg(unix)]
+/// Whether `path` names the program's own standard output (v0.5.0): `-`, or on unix `/dev/stdout`,
+/// `/dev/fd/1` or `/proc/self/fd/1`, compared as text.
 pub fn is_stdout_path(path: impl AsRef<Path>) -> bool {
+    let known = if cfg!(unix) { STDOUT_NAMES.len() } else { 1 };
     path.as_ref()
         .to_str()
-        .is_some_and(|text| STDOUT_NAMES.contains(&text))
+        .is_some_and(|text| STDOUT_NAMES[..known].contains(&text))
 }
 
-/// Whether `path` names the program's own standard output (v0.5.0): never on this system, where the
-/// names that unix has for it are ordinary paths.
-#[cfg(not(unix))]
-pub fn is_stdout_path(_path: impl AsRef<Path>) -> bool {
-    false
+/// The path at which the file behind the standard output can be looked at: unix has one for `-`.
+pub(crate) fn seen_as(path: &Path) -> &Path {
+    if cfg!(unix) && path == Path::new("-") {
+        Path::new("/dev/stdout")
+    } else {
+        path
+    }
 }
 
 /// Writes the program's standard output (v0.5.0). The stream is written as it is: nothing is

@@ -71,7 +71,7 @@ pub(crate) fn write_target(path: &std::path::Path) -> Result<std::path::PathBuf,
         return Err(refusal(path, "is a Revit file name"));
     }
     // Rule 2: follow the chain of symbolic links, checking the name of each target.
-    let current = link_chain_end(path)?;
+    let current = link_chain_end(write::seen_as(path))?;
     // Rule 3: the existing regular file at the end of the chain.
     check_content(path, &current)?;
     Ok(current)
@@ -116,7 +116,8 @@ pub(crate) fn link_chain_end(path: &std::path::Path) -> Result<std::path::PathBu
 /// The refusal for `path` with `reason`, in the v0.4.2 message form. (v0.5.0) When the file behind
 /// the standard output is empty, the text says who may have emptied it.
 fn refusal(path: &std::path::Path, reason: &str) -> CoreError {
-    let empty = || std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+    let seen = write::seen_as(path);
+    let empty = || std::fs::metadata(seen).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
     let emptied = if is_stdout_path(path) && empty() {
         " (the file is empty: with > the shell empties a file before plumb starts)"
     } else {

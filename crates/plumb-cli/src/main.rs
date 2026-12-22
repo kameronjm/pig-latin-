@@ -32,7 +32,8 @@ const MAIN_HELP: &str = r#"Examples:
   plumb edit tower.rvt --ops edits.json -o edited.ifc
 
 An element is given by the number after the # in the output, by its GlobalId, or by its Revit
-element id, as in eid:493612. Lengths are in metres. "plumb edit --help" lists the edits.
+element id, as in eid:493612. Lengths are in metres, but the values of properties are as the file
+has them. "plumb edit --help" lists the edits.
 
 Exit status: 0 when the command worked, 1 on an error, and with clash --fail-on-clash 2 when
 clashes were found or 3 when nothing was checked (see "plumb clash --help").
@@ -56,26 +57,28 @@ const EDIT_HELP: &str = r#"Operations. The file holds a list of these; either al
 
 The id is the number after the # in the output of search and show. A null value clears a name,
 description, object type or tag. A property value is text, a number, true or false. A move is in
-the model's length unit, which info shows, along the axes of the element's parent."#;
+metres, along the axes of the model, as in the bounds that show prints."#;
 
 /// The end of `plumb search --help` (v0.5.0).
 const SEARCH_HELP: &str = r#"Examples:
   plumb search model.rvt --type IfcDoor --storey "Level 2"
   plumb search model.rvt --type IfcWall,IfcDoor --description "fire"
   plumb search model.rvt --prop Pset_WallCommon.IsExternal=true --json
+  plumb search model.rvt --type IfcWall --prop FireRating=
 
 An element must match every option that is given. Upper and lower case count as the same, except
-in a GlobalId. Several types in one --type are separated by commas, as in IfcWall,IfcDoor."#;
+in a GlobalId. Several types in one --type are separated by commas, as in IfcWall,IfcDoor. With
+nothing after the =, --prop finds the elements that have no value for the property."#;
 
 /// The end of `plumb clash --help` (v0.5.0). The words "at", "overlap" and the exit statuses are
 /// the ones the output uses.
 const CLASH_HELP: &str = r#"Example:
   plumb clash model.rvt --a IfcDuctSegment,IfcPipeSegment --b IfcBeam --tolerance 0.01
 
-At tolerance 0, elements that only touch are clashes too; 0.01 leaves out most of those. Elements
-that belong together are not checked against each other: a door or a window and the wall or roof it
-sits in, a pipe and the fitting that it is joined to, walls that are joined at a corner, a floor and
-its finish, an element and its own parts.
+At tolerance 0, elements that only touch are clashes too; 0.01 leaves those out. Elements that
+belong together are not checked against each other: a door or a window and the wall or roof it sits
+in, an element and its own parts, and what the file itself joins, such as a pipe and its fitting,
+two walls at a corner, or a floor and its finish. Many files do not say which walls are joined.
 
 The worst clash comes first, those with an element that is only known as a box last; equal ones are
 in the order of their numbers. "overlap" (shown as "Hard overlap") is how deep the clash is: the
@@ -128,7 +131,8 @@ enum Command {
         /// GlobalId to match exactly; repeatable.
         #[arg(long = "guid", value_name = "G")]
         guids: Vec<String>,
-        /// Property that the element has, with this value if one is given.
+        /// Property that the element has, with this value if one is given. With nothing after the =:
+        /// elements that have no value for it.
         #[arg(long, value_name = "[PSET.]NAME[=VALUE]")]
         prop: Option<String>,
         /// Part of the description (see `set_description`).
@@ -172,7 +176,8 @@ enum Command {
         /// are checked against each other.
         #[arg(long, value_name = "TYPES")]
         b: Option<String>,
-        /// Leave out clashes that are less than M metres deep (default 0).
+        /// Leave out clashes that are less than M metres deep (default 0). It does not apply to
+        /// --clearance.
         #[arg(long, value_name = "M")]
         tolerance: Option<f64>,
         /// Also report elements that do not touch but are closer than M metres.
@@ -194,7 +199,7 @@ enum Command {
     Render {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// Output PNG path.
+        /// Output PNG path, or - for standard output.
         #[arg(short = 'o', long, value_name = "PNG")]
         output: PathBuf,
         /// View direction: top, front, right or iso (default iso).
@@ -226,7 +231,7 @@ enum Command {
         /// JSON file with the list of operations (see below).
         #[arg(long, value_name = "JSON_FILE")]
         ops: PathBuf,
-        /// Output IFC path.
+        /// Output IFC path, or - for standard output.
         #[arg(short = 'o', long, value_name = "OUT_IFC")]
         output: PathBuf,
         /// Print the changeset as one JSON document.
@@ -237,7 +242,7 @@ enum Command {
     Convert {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// Output IFC path.
+        /// Output IFC path, or - for standard output.
         #[arg(short = 'o', long, value_name = "OUT_IFC")]
         output: PathBuf,
         /// Print the result as one JSON document.
@@ -246,7 +251,7 @@ enum Command {
     },
     /// Generate a synthetic IFC4 building for tests and benchmarks.
     Gen {
-        /// Output IFC path.
+        /// Output IFC path, or - for standard output.
         #[arg(short = 'o', long, value_name = "OUT_IFC")]
         output: PathBuf,
         /// Number of storeys.
@@ -310,11 +315,17 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                    eprintln!("error: a subcommand is required; run 'plumb --help' for the list");
+                    output::complain("a subcommand is required; run 'plumb --help' for the list");
+                    ExitCode::from(1)
+                }
+                ErrorKind::InvalidSubcommand if first_is_a_file() => {
+                    output::complain(
+                        "say what to do with the file, for example 'plumb info FILE'; run 'plumb --help' for the list",
+                    );
                     ExitCode::from(1)
                 }
                 _ => {
-                    eprintln!("error: {}", usage_message(&err.to_string()));
+                    output::complain(&usage_message(&err.to_string()));
                     ExitCode::from(1)
                 }
             };
@@ -326,11 +337,17 @@ fn main() -> ExitCode {
         // quietly with status 0 (contract v0.3.3).
         Err(_) if output::stdout_closed() => ExitCode::SUCCESS,
         Err(err) => {
-            // (v0.5.0) On one line, whatever the name of a file has in it.
-            eprintln!("error: {}", output::escape_text(&format!("{err:#}")));
+            output::complain(&format!("{err:#}"));
             ExitCode::from(1)
         }
     }
+}
+
+/// Whether the first argument is the name of a file, where a subcommand should be (v0.5.0).
+fn first_is_a_file() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| std::path::Path::new(&arg).is_file())
 }
 
 /// The first paragraph of a clap error (without its `error:` prefix and usage lines), on one line.

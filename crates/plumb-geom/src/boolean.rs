@@ -9,75 +9,102 @@ use crate::item::item;
 use crate::place::{axis2, optional_axis2};
 use crate::profile::clean_outline;
 use crate::tri::triangulate_polygon;
-use crate::util::{append_mesh, invalid, target, State};
+use crate::util::{invalid, target, State};
 use crate::{GeomError, GeomOptions};
-use plumb_math::{add, cross, dot, length, lerp, normalize, scale, sub, Mat4, Mesh, Vec3};
+use plumb_math::{add, cross, dot, length, lerp, normalize, scale, sub, Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{Entity, EntityId, StepFile, Value};
 
+/// Most differences one inside the other that are read.
+const MAX_CHAIN: usize = 1000;
 /// A point closer than this (m) to the plane of a half space lies on it.
 const ON_PLANE: f64 = 1e-9;
 
 /// A convex solid as its flat faces, each counter-clockwise seen from outside.
 type Faces = Vec<Vec<Vec3>>;
 
-/// IfcBooleanResult and IfcBooleanClippingResult.
+/// The solids of an IfcBooleanResult or IfcBooleanClippingResult.
 pub(crate) fn boolean(
     file: &StepFile,
     id: EntityId,
     e: &Entity,
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Mesh, GeomError> {
+) -> Result<Vec<Mesh>, GeomError> {
     let operator = match e.arg(0).and_then(Value::as_enum) {
         Some(name @ ("UNION" | "DIFFERENCE" | "INTERSECTION")) => name,
         _ => return Err(invalid(id, "unknown boolean operator")),
     };
-    let first = target(file, id, e.arg(1), "FirstOperand")?.id;
-    let mut mesh = item(file, first, opts, st)?;
-    match operator {
-        "UNION" => {
-            let second = target(file, id, e.arg(2), "SecondOperand")?.id;
-            let part = item(file, second, opts, st)?;
-            append_mesh(&mut mesh, id, &part)?;
-        }
-        "DIFFERENCE" => {
-            // A second operand that cannot be read leaves the first as it is.
-            if let Ok(taken) = second_operand(file, id, e, &mesh, opts, st) {
-                mesh = cut_openings(&mesh, &taken);
-            }
-        }
-        // The first operand is an upper bound of the intersection.
-        _ => {}
+    if operator == "DIFFERENCE" {
+        return difference(file, e, opts, st);
     }
-    Ok(mesh)
+    let first = target(file, id, e.arg(1), "FirstOperand")?.id;
+    let mut solids = item(file, first, opts, st)?;
+    // The first operand is an upper bound of the intersection.
+    if operator == "UNION" {
+        let second = target(file, id, e.arg(2), "SecondOperand")?.id;
+        solids.append(&mut item(file, second, opts, st)?);
+    }
+    Ok(solids)
 }
 
-/// The solids that the second operand of a difference takes away from `first`.
-fn second_operand(
+/// A difference. When its first operand is a difference too, as in a wall that ends at several
+/// roofs, all that is taken away is cut out of the innermost one at once.
+fn difference(
     file: &StepFile,
-    id: EntityId,
-    e: &Entity,
-    first: &Mesh,
+    last: &Entity,
     opts: &GeomOptions,
     st: &mut State,
 ) -> Result<Vec<Mesh>, GeomError> {
-    let second = target(file, id, e.arg(2), "SecondOperand")?;
+    let mut chain = vec![last];
+    let mut first = target(file, last.id, last.arg(1), "FirstOperand")?;
+    while (first.is("IFCBOOLEANRESULT") || first.is("IFCBOOLEANCLIPPINGRESULT"))
+        && first.arg(0).and_then(Value::as_enum) == Some("DIFFERENCE")
+    {
+        if chain.len() == MAX_CHAIN {
+            return Err(invalid(last.id, "geometry nesting too deep or too large"));
+        }
+        chain.push(first);
+        first = target(file, first.id, first.arg(1), "FirstOperand")?;
+    }
+    let solids = item(file, first.id, opts, st)?;
+    let Some(corners) = box_corners(&solids) else {
+        return Ok(solids);
+    };
+    let mut taken = Vec::new();
+    for e in chain.into_iter().rev() {
+        // A second operand that cannot be read leaves the first as it is.
+        if let Ok(mut more) = second_operand(file, e, &corners, opts, st) {
+            taken.append(&mut more);
+        }
+    }
+    Ok(solids
+        .iter()
+        .map(|solid| cut_openings(solid, &taken))
+        .collect())
+}
+
+/// The solids that the second operand of a difference takes away from something in the box with
+/// these corners.
+fn second_operand(
+    file: &StepFile,
+    e: &Entity,
+    corners: &[Vec3; 8],
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Vec<Mesh>, GeomError> {
+    let second = target(file, e.id, e.arg(2), "SecondOperand")?;
     let bounded = second.is("IFCPOLYGONALBOUNDEDHALFSPACE");
     if !bounded && !second.is("IFCHALFSPACESOLID") && !second.is("IFCBOXEDHALFSPACE") {
-        return Ok(vec![item(file, second.id, opts, st)?]);
+        return item(file, second.id, opts, st);
     }
-    let corners = match box_corners(first) {
-        Some(corners) => corners,
-        None => return Ok(Vec::new()),
-    };
     let (origin, inward) = half_space(file, second, opts)?;
     let solids = if bounded {
-        columns(file, second, &corners, opts, st)?
+        columns(file, second, corners, opts, st)?
             .into_iter()
             .map(|column| clipped(column, origin, inward))
             .collect()
     } else {
-        vec![slab(origin, inward, &corners)]
+        vec![slab(origin, inward, corners)]
     };
     Ok(solids
         .iter()
@@ -86,10 +113,11 @@ fn second_operand(
         .collect())
 }
 
-/// The corners of a mesh's bounding box; `None` for a mesh without triangles.
-fn box_corners(mesh: &Mesh) -> Option<[Vec3; 8]> {
-    let b = mesh.aabb();
-    if mesh.is_empty() || b.is_empty() {
+/// The corners of the bounding box of some meshes; `None` when they have no triangles.
+fn box_corners(meshes: &[Mesh]) -> Option<[Vec3; 8]> {
+    let some = meshes.iter().filter(|mesh| !mesh.is_empty());
+    let b = some.fold(Aabb::empty(), |b, mesh| b.union(&mesh.aabb()));
+    if b.is_empty() {
         return None;
     }
     Some(std::array::from_fn(|k| {

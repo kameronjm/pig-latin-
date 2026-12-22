@@ -21,13 +21,14 @@ const SUPPORT_IDENTIFIERS: [&str; 10] = [
     "SURVEY",
 ];
 
-/// World-space mesh of a product; `Ok(None)` when it has no usable representation.
+/// The solids of a product in world space, a mesh for each; `Ok(None)` when it has no usable
+/// representation.
 pub(crate) fn product(
     file: &StepFile,
     id: EntityId,
     opts: &GeomOptions,
     st: &mut State,
-) -> Result<Option<Mesh>, GeomError> {
+) -> Result<Option<Vec<Mesh>>, GeomError> {
     let e = ent(file, id)?;
     if is_absent(e.arg(6)) {
         return Ok(None);
@@ -38,8 +39,8 @@ pub(crate) fn product(
         return Ok(None);
     };
     let items = list(rep.id, rep.arg(3), "Items")?;
-    let mut mesh = collect_items(file, rep.id, &items, opts, st)?;
-    if mesh.is_empty() {
+    let mut solids = collect_items(file, rep.id, &items, opts, st)?;
+    if solids.iter().all(Mesh::is_empty) {
         return Ok(None);
     }
     let placement = if is_absent(e.arg(5)) {
@@ -48,8 +49,10 @@ pub(crate) fn product(
         let placement_id = target(file, id, e.arg(5), "ObjectPlacement")?.id;
         local_placement(file, placement_id, opts)?
     };
-    mesh.transform(&placement);
-    Ok(Some(mesh))
+    solids
+        .iter_mut()
+        .for_each(|solid| solid.transform(&placement));
+    Ok(Some(solids))
 }
 
 /// The representation to mesh: Body, else Facetation, else the first representation whose

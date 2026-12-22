@@ -50,13 +50,47 @@ pub(crate) fn summary_hints(revit: bool, index: &IfcIndex) -> Vec<String> {
             if storeyless == 1 { "it" } else { "them" }
         ));
     }
-    let box_shapes = index.box_shapes();
-    if box_shapes > 0 {
-        out.push(format!(
-            "{box_shapes} of {elements} elements are drawn as their bounding box, because rvt-rs could not decode their shape. A clash with one of them is a possible clash."
-        ));
-    }
+    out.extend(box_shapes(index));
     out
+}
+
+/// The hint of a model in which elements are drawn as their bounding box.
+pub(crate) fn box_shapes(index: &IfcIndex) -> Option<String> {
+    let (boxes, elements) = (index.box_shapes(), index.elements().len());
+    (boxes > 0).then(|| {
+        format!(
+            "{boxes} of {elements} elements are drawn as their bounding box, because rvt-rs could not decode their shape. A clash with one of them is a possible clash."
+        )
+    })
+}
+
+/// The hint of an edit that deleted what doors and windows sat in, while they are still there.
+pub(crate) fn left_behind(index: &IfcIndex, mut lost: Vec<EntityId>) -> Vec<String> {
+    /// Most elements that are named.
+    const NAMED: usize = 5;
+    lost.sort_unstable();
+    lost.dedup();
+    let named: Vec<String> = lost
+        .iter()
+        .take(NAMED)
+        .filter_map(|&id| index.element(id))
+        .map(|info| {
+            let name = info.name.as_deref().unwrap_or("-");
+            format!("#{} {} '{}'", info.id, info.ifc_type, shortened(name))
+        })
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let more = match lost.len() - named.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let they = if lost.len() == 1 { "it" } else { "they" };
+    vec![format!(
+        "Still there, without the element that {they} sat in: {}{more}.",
+        named.join(", ")
+    )]
 }
 
 /// The hint of a model without storeys. When elements name their level, that stands for their
@@ -202,19 +236,24 @@ fn storey_hint(ask: &Ask, wanted: &str) -> Option<String> {
     if storeys.is_empty() && names.is_empty() {
         return Some(NO_STOREYS.to_string());
     }
-    if names.iter().any(|name| contains_ci(name, wanted)) {
+    // As the filter takes it: this name, or else every name that contains it.
+    let exact = |name: &&str| name.to_lowercase() == wanted.to_lowercase();
+    let part = |name: &&str| contains_ci(name, wanted);
+    let meant: BTreeSet<&str> = if names.iter().any(exact) {
+        names.iter().copied().filter(exact).collect()
+    } else {
+        names.iter().copied().filter(part).collect()
+    };
+    if !meant.is_empty() {
         let probe = Query {
             storey: Some(wanted.to_string()),
             ..Query::default()
         };
-        // A storey is on itself, but it is not what the question is about.
-        let on_it = index.search(ask.file, &probe);
-        let bare = on_it
-            .iter()
-            .all(|info| storeys.iter().any(|storey| storey.id == info.id));
-        let names: BTreeSet<&str> = on_it.iter().filter_map(|s| s.name.as_deref()).collect();
-        let names: Vec<&str> = names.into_iter().collect();
-        return bare.then(|| format!("Nothing is on the {kind} {}.", quoted(&names)));
+        let meant: Vec<&str> = meant.into_iter().collect();
+        return index
+            .search(ask.file, &probe)
+            .is_empty()
+            .then(|| format!("Nothing is on the {kind} {}.", quoted(&meant)));
     }
     let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
     let mut text = format!("No {kind} is called '{wanted}'.");
@@ -279,7 +318,7 @@ fn type_hints(ask: &Ask, types: &[String]) -> Vec<String> {
 /// model even in a clash set, where it is not an element). A name that the file has entities of
 /// (openings, ports and the like) gets a sentence; the others are returned after the sentences.
 fn unknown_types<'a>(ask: &Ask, types: &'a [String]) -> (Vec<String>, Vec<&'a str>) {
-    let unknown: Vec<&str> = distinct(types)
+    let unknown: Vec<&str> = distinct(types, true)
         .into_iter()
         .filter(|name| {
             let probe = Query {
@@ -306,11 +345,19 @@ fn unknown_types<'a>(ask: &Ask, types: &'a [String]) -> (Vec<String>, Vec<&'a st
     (out, missing)
 }
 
-/// The names of a list, each once, in the order given.
-fn distinct(names: &[String]) -> Vec<&str> {
+/// The names of a list, each once, in the order given; `any_case` when upper and lower case are
+/// the same name.
+fn distinct(names: &[String], any_case: bool) -> Vec<&str> {
     let mut seen = FxHashSet::default();
+    let key = |name: &str| {
+        if any_case {
+            name.to_ascii_uppercase()
+        } else {
+            name.to_owned()
+        }
+    };
     let names = names.iter().map(String::as_str);
-    names.filter(|name| seen.insert(*name)).collect()
+    names.filter(|name| seen.insert(key(name))).collect()
 }
 
 /// The sentence for type names that the file has no entity of, with the types of the model.
@@ -373,7 +420,7 @@ fn global_id_hints(ask: &Ask, ids: &[String]) -> Vec<String> {
         .iter()
         .map(|info| info.global_id.as_str())
         .collect();
-    let missing: Vec<&str> = distinct(ids)
+    let missing: Vec<&str> = distinct(ids, false)
         .into_iter()
         .filter(|id| !found.contains(id))
         .collect();
@@ -478,6 +525,16 @@ fn value_hints(
     let Some(wanted) = &filter.value else {
         return Vec::new();
     };
+    if wanted.is_empty() {
+        // Asked for those without a value, and there are none.
+        return vec![if n == 1 {
+            format!("The element that matches the other conditions has a value for '{name}'{on}.")
+        } else {
+            format!(
+                "All {n} elements that match the other conditions have a value for '{name}'{on}."
+            )
+        }];
+    }
     let values = value_list(ask, &with, filter);
     let tail = if values.is_empty() {
         " They have no value.".to_string()
@@ -731,13 +788,23 @@ fn quoted<S: AsRef<str>>(names: &[S]) -> String {
     let shown: Vec<String> = names
         .iter()
         .take(MAX_NAMES)
-        .map(|name| format!("'{}'", name.as_ref()))
+        .map(|name| format!("'{}'", shortened(name.as_ref())))
         .collect();
     let mut text = shown.join(", ");
     if names.len() > MAX_NAMES {
         text.push_str(&format!(" and {} more", names.len() - MAX_NAMES));
     }
     text
+}
+
+/// A text cut to a length that fits into a sentence.
+fn shortened(text: &str) -> String {
+    const LONGEST: usize = 80;
+    if text.chars().count() <= LONGEST {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(LONGEST - 3).collect();
+    format!("{start}...")
 }
 
 /// Names in single quotes joined as an English alternative: `'a'`, `'a' or 'b'`, `'a', 'b' or 'c'`.

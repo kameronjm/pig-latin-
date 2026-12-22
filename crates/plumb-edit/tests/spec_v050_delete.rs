@@ -1045,3 +1045,28 @@ fn a_name_that_looks_like_a_global_id_protects_nothing() {
     expected.extend([40, 41]);
     assert_eq!(changes, removed_only(&expected));
 }
+
+#[test]
+fn what_went_with_an_earlier_delete_of_the_list_may_be_listed_too() {
+    // The opening #60 goes with the wall #10: both orders do the same.
+    let text = model(&[wall(), DOOR_IN_WALL]);
+    let mut left: Vec<Vec<EntityId>> = Vec::new();
+    for order in [[10, 60], [60, 10]] {
+        let mut ed = Editor::new(file(&text));
+        ed.apply(&order.map(del)).expect("both are deleted");
+        left.push(ed.file().iter().map(|e| e.id).collect());
+        // In a list of its own it is not there any more.
+        assert!(matches!(ed.apply(&[del(60)]), Err(EditError::NotFound(60))));
+        assert!(ed.undo().is_some());
+        assert_eq!(ed.file().len(), file(&text).len());
+    }
+    assert_eq!(left[0], left[1]);
+    // Only a delete may name it: an edit of what is gone is an error, and nothing changes.
+    let mut ed = Editor::new(file(&text));
+    let rename = EditOp::SetName {
+        id: 60,
+        value: None,
+    };
+    assert!(ed.apply(&[del(10), rename]).is_err());
+    assert_eq!(ed.file().len(), file(&text).len());
+}

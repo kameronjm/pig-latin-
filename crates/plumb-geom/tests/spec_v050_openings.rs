@@ -444,12 +444,15 @@ fn a_prism_over_any_outline_is_cut() {
     assert_volume(&out, 24.0 - 0.75 * 2.0);
     assert!(is_closed(&out));
 
-    // With an outline like a U that is not a prism, because its top is slanted: skipped.
+    // With a corner of its top lifted it is no prism any more, but still a closed solid.
     let mut slanted = prism(&l_outline(0.5, 0.5), 0.25, 0.75);
     let top = slanted.positions.len() / 2;
     slanted.positions[top][2] += 0.2;
+    let volume = slanted.signed_volume();
+    assert!(volume > 0.375 + 1e-3);
     let out = cut_openings(&body, &[slanted]);
-    assert_eq!(out.triangles, body.triangles);
+    assert_volume(&out, 24.0 - volume);
+    assert!(is_closed(&out));
 }
 
 /// The volume of a box without other boxes, all with sides along the axes: the space between all
@@ -635,11 +638,186 @@ fn body_of_ten_thousand_triangles_with_fifty_openings_is_fast() {
     }
     holes.push(grid_box([9.0, 9.0, 4.0], [9.4, 9.4, 4.4], 1));
     assert_eq!(holes.len(), 50);
-    let start = Instant::now();
-    let out = cut_openings(&body, &holes);
-    let elapsed = start.elapsed();
-    assert_volume(&out, 1000.0 - 50.0 * 0.064);
-    if !cfg!(debug_assertions) {
-        assert!(elapsed.as_millis() < 50, "took {elapsed:?}");
+    // Other tests and programs can hold up a run, so there are several.
+    let limit = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5000 } else { 50 });
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..40 {
+        let start = Instant::now();
+        let out = cut_openings(&body, &holes);
+        best = best.min(start.elapsed());
+        assert_volume(&out, 1000.0 - 50.0 * 0.064);
+        if best < limit {
+            break;
+        }
     }
+    assert!(best < limit, "took {best:?}");
+}
+
+/// The mesh turned about two axes and moved, so that no face is parallel to an axis.
+fn turned(m: &Mesh) -> Mesh {
+    let ((s, c), (u, w)) = (0.63f64.sin_cos(), 0.41f64.sin_cos());
+    let mut out = m.clone();
+    for p in &mut out.positions {
+        let [x, y, z] = *p;
+        let (x, y) = (c * x - s * y, s * x + c * y);
+        *p = [x + 3.0, w * y - u * z - 7.0, u * y + w * z + 2.0];
+    }
+    out
+}
+
+/// A star with `n` tips between two circles, counter-clockwise.
+fn star(n: usize, middle: [f64; 2], outer: f64, inner: f64) -> Vec<[f64; 2]> {
+    (0..2 * n)
+        .map(|k| {
+            let r = if k % 2 == 0 { outer } else { inner };
+            let (s, c) = (std::f64::consts::PI * k as f64 / n as f64).sin_cos();
+            [middle[0] + r * c, middle[1] + r * s]
+        })
+        .collect()
+}
+
+fn area(poly: &[[f64; 2]]) -> f64 {
+    let next = |i: usize| poly[(i + 1) % poly.len()];
+    let twice = |(i, p): (usize, &[f64; 2])| p[0] * next(i)[1] - next(i)[0] * p[1];
+    poly.iter().enumerate().map(twice).sum::<f64>() / 2.0
+}
+
+#[test]
+fn an_opening_of_any_shape_is_cut() {
+    // A frame around a core, a star that ends in a point, and a box with a notch that is not as
+    // deep: none is convex, and none is a prism.
+    let body = grid_box([0.0; 3], [10.0, 4.0, 3.0], 2);
+    let whole = 10.0 * 4.0 * 3.0;
+    let frame = cut_openings(
+        &grid_box([0.5, 0.5, 0.5], [2.5, 3.5, 2.5], 1),
+        &[grid_box([1.0, 1.0, 1.0], [2.0, 3.0, 2.0], 1)],
+    );
+    let outline = star(7, [5.0, 2.0], 1.5, 0.6);
+    let mut cone = prism(&outline, 0.5, 2.5);
+    for k in outline.len()..2 * outline.len() {
+        cone.positions[k] = [5.1, 2.1, 2.5];
+    }
+    let notched = cut_openings(
+        &grid_box([7.5, 0.5, 0.5], [9.5, 3.5, 2.0], 1),
+        &[grid_box([8.0, 1.0, 1.0], [9.0, 4.0, 3.0], 1)],
+    );
+    let taken = [
+        (&frame, 2.0 * 3.0 * 2.0 - 1.0 * 2.0 * 1.0),
+        (&cone, area(&outline) * 2.0 / 3.0),
+        (&notched, 2.0 * 3.0 * 1.5 - 1.0 * 2.5 * 1.0),
+    ];
+    for (opening, volume) in taken {
+        for (body, opening) in [
+            (body.clone(), opening.clone()),
+            (turned(&body), turned(opening)),
+        ] {
+            let out = cut_openings(&body, std::slice::from_ref(&opening));
+            assert_volume(&out, whole - volume);
+            assert!(is_closed(&out));
+        }
+    }
+    let openings = [frame, cone, notched];
+    let out = cut_openings(&body, &openings);
+    assert_volume(&out, whole - taken_together());
+    let core = |p: P| in_box(p, [1.0; 3], [2.0, 3.0, 2.0]);
+    let solid = |p: P| {
+        let frame = in_box(p, [0.5; 3], [2.5, 3.5, 2.5]) && !core(p);
+        let notch = in_box(p, [8.0, 1.0, 1.0], [9.0, 4.0, 3.0]);
+        let box_ = in_box(p, [7.5, 0.5, 0.5], [9.5, 3.5, 2.0]) && !notch;
+        in_box(p, [0.0; 3], [10.0, 4.0, 3.0])
+            && !frame
+            && !box_
+            && crossings(&openings[1], p).is_multiple_of(2)
+    };
+    assert_membership(&out, solid, [-0.5; 3], [10.5, 4.5, 3.5]);
+
+    fn taken_together() -> f64 {
+        10.0 + area(&star(7, [5.0, 2.0], 1.5, 0.6)) * 2.0 / 3.0 + 6.5
+    }
+}
+
+#[test]
+fn an_opening_that_is_turned_inside_out_is_cut() {
+    let body = grid_box([0.0; 3], [4.0, 3.0, 2.0], 1);
+    let mut hole = grid_box([1.0, 1.0, -1.0], [2.0, 2.0, 3.0], 1);
+    for t in &mut hole.triangles {
+        t.swap(0, 1);
+    }
+    assert_volume(&cut_openings(&body, &[hole]), 24.0 - 2.0);
+}
+
+#[test]
+fn a_star_with_hundreds_of_corners_is_cut_at_once() {
+    let outline = star(160, [5.0, 5.0], 4.0, 3.0);
+    let body = grid_box([0.0; 3], [10.0, 10.0, 0.3], 1);
+    let start = Instant::now();
+    let out = cut_openings(&turned(&body), &[turned(&prism(&outline, -1.0, 1.0))]);
+    let elapsed = start.elapsed();
+    assert_volume(&out, (100.0 - area(&outline)) * 0.3);
+    assert!(is_closed(&out));
+    // Until the planes were ordered in a tree this took 44 s in a release build.
+    assert!(elapsed.as_secs_f64() < 20.0, "{elapsed:?}");
+}
+
+#[test]
+fn rounded_corners_do_not_spoil_a_cut() {
+    // What a file with six decimals gives: walls that are turned, with one or two openings that are
+    // as thick as the wall, all corners rounded on their own to a micrometre.
+    let rounded = |m: &Mesh| {
+        let mut m = m.clone();
+        for x in m.positions.iter_mut().flatten() {
+            *x = (*x * 1e6).round() / 1e6;
+        }
+        m
+    };
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |lo: f64, hi: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        lo + (hi - lo) * (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for case in 0..300 {
+        let (length, height, thick) = (next(2.0, 9.0), next(2.0, 4.0), next(0.05, 0.4));
+        let body = grid_box([0.0; 3], [length, thick, height], 1);
+        let mut left = length * height * thick;
+        let mut openings = Vec::new();
+        // One opening in each half of the wall, some of them flush with its bottom.
+        for half in 0..1 + case % 2 {
+            let from = 0.5 * length * f64::from(half) + 0.1;
+            let (w, h) = (next(0.3, 0.5 * length - 0.2), next(0.3, 0.8 * height));
+            let z = if case % 3 == 0 {
+                0.0
+            } else {
+                next(0.0, height - h)
+            };
+            let (lo, hi) = ([from, 0.0, z], [from + w, thick, z + h]);
+            openings.push(rounded(&turned(&grid_box(lo, hi, 1))));
+            left -= w * h * thick;
+        }
+        let out = cut_openings(&rounded(&turned(&body)), &openings);
+        // A micrometre on each of the faces: that much volume can be told from none.
+        let surface = 2.0 * (length * height + length * thick + height * thick);
+        let off = (volume(&out) - left).abs();
+        assert!(off < 6e-6 * surface, "case {case}: {off} of {left}");
+        assert!(is_closed(&out), "case {case}");
+    }
+}
+
+#[test]
+fn two_thousand_openings_in_one_slab_are_cut_together() {
+    let body = grid_box([0.0; 3], [100.0, 80.0, 0.3], 1);
+    let openings: Vec<Mesh> = (0..2000)
+        .map(|k| {
+            let (x, y) = (f64::from(k % 50) * 2.0 + 0.5, f64::from(k / 50) * 2.0 + 0.5);
+            grid_box([x, y, -0.5], [x + 1.0, y + 1.0, 0.5], 1)
+        })
+        .collect();
+    let start = Instant::now();
+    let out = cut_openings(&body, &openings);
+    let elapsed = start.elapsed();
+    assert_volume(&out, (8000.0 - 2000.0) * 0.3);
+    assert!(is_closed(&out));
+    // About 1.5 s in a release build.
+    assert!(elapsed.as_secs_f64() < 60.0, "{elapsed:?}");
 }

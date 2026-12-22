@@ -281,7 +281,18 @@ pub(crate) const PRODUCTS: &[(&str, &[&str])] = &[
     ("IfcWindowStandardCase", &["IfcWindow"]),
 ];
 
+/// The types that IFC2X3 derives from another type than PRODUCTS says.
+pub(crate) const OLD_PARENTS: &[(&str, &[&str])] = &[
+    ("IfcBuildingElementPart", &["IfcBuildingElementComponent"]),
+    ("IfcMechanicalFastener", &["IfcFastener"]),
+    ("IfcReinforcingElement", &["IfcBuildingElementComponent"]),
+    ("IfcSpatialStructureElement", &["IfcProduct"]),
+    ("IfcStructuralLinearAction", &["IfcStructuralAction"]),
+    ("IfcStructuralPlanarAction", &["IfcStructuralAction"]),
+];
+
 /// The types whose first argument is a text that is no GlobalId, such as the name of a style.
+/// Upper case, sorted.
 pub(crate) const TEXT_FIRST: &[&str] = &[
     "IFCALIGNMENTCANTSEGMENT",
     "IFCALIGNMENTHORIZONTALSEGMENT",
@@ -323,12 +334,12 @@ pub(crate) const TEXT_FIRST: &[&str] = &[
     "IFCENVIRONMENTALIMPACTVALUE",
     "IFCEVENTTIME",
     "IFCEXTENDEDPROPERTIES",
-    "IFCEXTERNALREFERENCE",
-    "IFCEXTERNALREFERENCERELATIONSHIP",
     "IFCEXTERNALLYDEFINEDHATCHSTYLE",
     "IFCEXTERNALLYDEFINEDSURFACESTYLE",
     "IFCEXTERNALLYDEFINEDSYMBOL",
     "IFCEXTERNALLYDEFINEDTEXTFONT",
+    "IFCEXTERNALREFERENCE",
+    "IFCEXTERNALREFERENCERELATIONSHIP",
     "IFCFAILURECONNECTIONCONDITION",
     "IFCFILLAREASTYLE",
     "IFCGENERALPROFILEPROPERTIES",

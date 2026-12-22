@@ -437,6 +437,16 @@ fn a_file_that_only_speaks_of_ifc_or_looks_like_revit_does_not_cost_the_model() 
         ),
         ("quoted.txt", b"'ISO-10303-21;'\n".to_vec()),
         ("after.txt", b"/* a comment */ x ISO-10303-21;\n".to_vec()),
+        (
+            "about.txt",
+            b"ISO-10303-21 is the STEP file format.\n".to_vec(),
+        ),
+        (
+            "cut.ifc",
+            b"/* a comment that does not end\nISO-10303-21;".to_vec(),
+        ),
+        ("only.ifc", b"/* a comment */\n".to_vec()),
+        ("page.ifc", b"\x0cISO-10303-21;\n".to_vec()),
         ("sheet.xls", office),
     ] {
         let path = dir.join(name);
@@ -451,6 +461,18 @@ fn a_file_that_only_speaks_of_ifc_or_looks_like_revit_does_not_cost_the_model() 
         );
         assert_eq!(query_storeys(&mut tools), 1, "{name}");
     }
+    // With the name of a Revit file the answer says what may be wrong with it.
+    let named = dir.join("report.rvt");
+    std::fs::copy(dir.join("sheet.xls"), &named).unwrap();
+    let reply = tools.call("open", json!({ "path": named }));
+    assert_eq!(
+        error(&reply),
+        format!(
+            "cannot open '{}': it is not a Revit file, or a damaged one",
+            named.display()
+        )
+    );
+    assert_eq!(query_storeys(&mut tools), 1);
 }
 
 #[test]
@@ -474,6 +496,13 @@ fn whatever_the_parser_takes_before_the_mark_is_taken_by_open() {
         let reply = tools.call("open", json!({ "path": path }));
         assert_eq!(storeys(&json(&reply)), 1, "{name}");
     }
+    // The parser takes the mark in any case, and space before its semicolon.
+    let path = dir.join("lower.ifc");
+    let text = building(1).replacen("ISO-10303-21;", "iso-10303-21 /* x */ ;", 1);
+    std::fs::write(&path, text).unwrap();
+    let mut tools = LoadingTools::empty();
+    let reply = tools.call("open", json!({ "path": path }));
+    assert_eq!(storeys(&json(&reply)), 1);
 }
 
 #[test]

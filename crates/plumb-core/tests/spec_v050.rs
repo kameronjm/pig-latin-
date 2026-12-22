@@ -3,7 +3,7 @@
 //! rows, in the index, the properties, the geometry and the edits; and a model with tables is
 //! saved, edited and undone like any other.
 
-use plumb_core::Session;
+use plumb_core::{ClashSpec, Session};
 use plumb_edit::{EditOp, PropertyValue};
 use plumb_geom::{product_meshes, GeomOptions};
 use plumb_ifc::Query;
@@ -225,7 +225,7 @@ fn a_model_with_tables_is_drawn_edited_undone_and_saved() {
         .apply(&[
             EditOp::Move {
                 id: 12,
-                delta: [1000.0, 0.0, 0.0],
+                delta: [1.0, 0.0, 0.0],
             },
             EditOp::SetName {
                 id: 12,
@@ -250,4 +250,39 @@ fn a_model_with_tables_is_drawn_edited_undone_and_saved() {
     assert!(session.bounds().is_none());
     session.undo().expect("undo of the delete");
     assert_eq!(session.file().to_step_string(), text);
+}
+
+#[test]
+fn a_generated_building_has_the_clashes_that_its_summary_says() {
+    // Also with more ducts than bays, and with bays so small that a duct meets the beams along x.
+    for (bays_x, bays_y, ducts, bay_size) in [
+        (4, 3, 2, 6.0),
+        (2, 1, 8, 6.0),
+        (1, 2, 12, 6.0),
+        (4, 2, 11, 6.0),
+        (3, 1, 2, 1.0),
+        (2, 2, 5, 0.8),
+    ] {
+        let options = plumb_gen::GenOptions {
+            storeys: 2,
+            bays_x,
+            bays_y,
+            bay_size,
+            ducts_per_storey: ducts,
+            ..plumb_gen::GenOptions::default()
+        };
+        let (text, summary) = plumb_gen::generate(&options);
+        let mut session = Session::from_bytes(text.as_bytes()).unwrap();
+        let of = |ty: &str| Query {
+            types: vec![ty.into()],
+            ..Query::default()
+        };
+        let report = session.clash(&ClashSpec {
+            a: of("IfcDuctSegment"),
+            b: Some(of("IfcBeam")),
+            ..ClashSpec::default()
+        });
+        let of_it = format!("{bays_x} x {bays_y} bays of {bay_size} m, {ducts} ducts");
+        assert_eq!(report.total, summary.expected_duct_beam_clashes, "{of_it}");
+    }
 }

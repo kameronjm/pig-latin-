@@ -26,7 +26,7 @@ fn model(name: &str) -> PathBuf {
 
 /// The stream is exactly the file that the same command writes, and stderr says what it did.
 fn check(args: &[&str], file: &Path, says: &str) {
-    for name in ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"] {
+    for name in ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"] {
         for json in [false, true] {
             if name != "/dev/stdout" && !Path::new(name).exists() {
                 continue; // macOS has no /proc.

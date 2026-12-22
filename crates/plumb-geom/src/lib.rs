@@ -4,12 +4,16 @@
 mod boolean;
 mod curve;
 mod cut;
+mod flat;
 mod item;
 mod place;
 mod product;
 mod profile;
+mod rays;
+mod solid;
 mod tri;
 mod util;
+mod weld;
 
 pub use cut::cut_openings;
 pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
@@ -102,7 +106,7 @@ pub fn triangulate_polygon(points: &[[f64; 2]]) -> Vec<[u32; 3]> {
 /// Mesh of one representation item, in the item's representation space, metres.
 pub fn item_mesh(file: &StepFile, item: EntityId, opts: &GeomOptions) -> Result<Mesh, GeomError> {
     check_opts(opts)?;
-    item::item(file, item, opts, &mut State::new())
+    item::together(item, &item::item(file, item, opts, &mut State::new())?)
 }
 
 /// World-space mesh of a product; Ok(None) if it has no usable representation.
@@ -112,8 +116,9 @@ pub fn product_mesh(
     opts: &GeomOptions,
 ) -> Result<Option<Mesh>, GeomError> {
     check_opts(opts)?;
-    let mesh = product::product(file, product, opts, &mut State::new())?;
-    Ok(mesh.map(without_unused_positions))
+    let solids = product::product(file, product, opts, &mut State::new())?;
+    let mesh = solids.map(|solids| item::together(product, &solids));
+    Ok(mesh.transpose()?.map(without_unused_positions))
 }
 
 /// Drops the positions that no triangle uses (v0.5.0), so that they do not widen the bounding box.
@@ -159,37 +164,43 @@ pub fn product_meshes(
 }
 
 /// The meshes of products without their openings (v0.5.0), in input order: `product_meshes`, less
-/// the meshes of the openings that are listed with each product (see [`cut_openings`]). An opening
+/// the solids of the openings that are listed with each product (see [`cut_openings`]). They are
+/// cut out of each solid of the product on its own, because its solids may overlap. An opening
 /// without a mesh is left out, and a product of which nothing is left has no mesh.
 pub fn product_meshes_without_openings(
     file: &StepFile,
     products: &[(EntityId, Vec<EntityId>)],
     opts: &GeomOptions,
 ) -> Vec<(EntityId, Result<Option<Mesh>, GeomError>)> {
-    let ids: Vec<EntityId> = products.iter().map(|(id, _)| *id).collect();
     let mut openings: Vec<EntityId> = products.iter().flat_map(|(_, o)| o).copied().collect();
     openings.sort_unstable();
     openings.dedup();
-    let shapes: FxHashMap<EntityId, Mesh> = product_meshes(file, &openings, opts)
-        .into_iter()
-        .filter_map(|(id, result)| Some((id, result.ok().flatten()?)))
+    let solids_of = |id: EntityId| {
+        check_opts(opts)?;
+        product::product(file, id, opts, &mut State::new())
+    };
+    let shapes: FxHashMap<EntityId, Vec<Mesh>> = openings
+        .par_iter()
+        .filter_map(|&id| Some((id, solids_of(id).ok().flatten()?)))
         .collect();
-    let mut meshes = product_meshes(file, &ids, opts);
-    meshes
-        .par_iter_mut()
-        .zip(products)
-        .for_each(|((_, result), (_, openings))| {
-            let holes: Vec<Mesh> = openings
-                .iter()
-                .filter_map(|opening| shapes.get(opening))
-                .cloned()
-                .collect();
-            if let (Ok(slot), false) = (result, holes.is_empty()) {
-                *slot = slot
-                    .take()
-                    .map(|mesh| cut_openings(&mesh, &holes))
-                    .filter(|mesh| !mesh.is_empty());
-            }
-        });
-    meshes
+    let without = |id: EntityId, openings: &[EntityId]| {
+        let holes = openings.iter().filter_map(|opening| shapes.get(opening));
+        let holes: Vec<Mesh> = holes.flatten().cloned().collect();
+        if holes.is_empty() {
+            return product_mesh(file, id, opts);
+        }
+        let Some(solids) = solids_of(id)? else {
+            return Ok(None);
+        };
+        let left: Vec<Mesh> = solids
+            .iter()
+            .map(|solid| cut_openings(solid, &holes))
+            .collect();
+        let mesh = without_unused_positions(item::together(id, &left)?);
+        Ok((!mesh.is_empty()).then_some(mesh))
+    };
+    products
+        .par_iter()
+        .map(|(id, openings)| (*id, without(*id, openings)))
+        .collect()
 }

@@ -21,6 +21,11 @@ impl Bx {
             max: [x[1], y[1], z[1]],
         }
     }
+
+    /// Whether two boxes overlap or touch.
+    fn meets(&self, other: &Bx) -> bool {
+        (0..3).all(|k| self.min[k] <= other.max[k] + 1e-9 && other.min[k] <= self.max[k] + 1e-9)
+    }
 }
 
 /// Writer plus the shared constants every geometry entity refers to.
@@ -224,6 +229,9 @@ pub(crate) fn generate(opts: &GenOptions) -> (String, GenSummary) {
     // Duct rows wrap over the bays; zero bays still needs a divisor.
     let duct_rows = bays_y.max(1);
 
+    // (v0.5.0) The pairs of a duct and a beam that meet, counted by their boxes: many ducts in a
+    // small grid also meet the beams along x, or miss some of those along y.
+    let mut duct_clashes_per_storey = 0usize;
     let mut storey_ids = Vec::with_capacity(o.storeys as usize);
     for k in 0..o.storeys as usize {
         let level = k + 1;
@@ -273,6 +281,7 @@ pub(crate) fn generate(opts: &GenOptions) -> (String, GenSummary) {
 
         // Beams: first along x on lines y_j, then along y on lines x_i.
         let beam_z = [zk + h - 0.75, zk + h - 0.25];
+        let mut beams: Vec<Bx> = Vec::new();
         let mut n = 0usize;
         for j in 0..=bays_y {
             let yj = j as f64 * bay;
@@ -280,6 +289,7 @@ pub(crate) fn generate(opts: &GenOptions) -> (String, GenSummary) {
                 n += 1;
                 let (x0, x1) = (i as f64 * bay + 0.2, (i + 1) as f64 * bay - 0.2);
                 let b = Bx::new([x0, x1], [yj - 0.15, yj + 0.15], beam_z);
+                beams.push(b);
                 contained.push(ctx.element("IFCBEAM", &format!("B-L{level}-{n}"), sp, zk, &b, "$"));
             }
         }
@@ -289,6 +299,7 @@ pub(crate) fn generate(opts: &GenOptions) -> (String, GenSummary) {
                 n += 1;
                 let (y0, y1) = (j as f64 * bay + 0.2, (j + 1) as f64 * bay - 0.2);
                 let b = Bx::new([xi - 0.15, xi + 0.15], [y0, y1], beam_z);
+                beams.push(b);
                 contained.push(ctx.element("IFCBEAM", &format!("B-L{level}-{n}"), sp, zk, &b, "$"));
             }
         }
@@ -363,6 +374,9 @@ pub(crate) fn generate(opts: &GenOptions) -> (String, GenSummary) {
                 [zk + h - 1.15, zk + h - 0.85]
             };
             let b = Bx::new([0.5, xs - 0.5], [yc - 0.2, yc + 0.2], z);
+            if k == 0 && clash {
+                duct_clashes_per_storey += beams.iter().filter(|beam| beam.meets(&b)).count();
+            }
             let id = ctx.element(
                 "IFCDUCTSEGMENT",
                 &format!("Duct L{level}-{}", d + 1),
@@ -425,13 +439,6 @@ DATA;\n";
     let beams_per_storey = bays_x
         .saturating_mul(bays_y.saturating_add(1))
         .saturating_add(bays_y.saturating_mul(bays_x.saturating_add(1)));
-    let duct_clashes_per_storey = if o.clash_ducts {
-        ducts_per_storey
-            .div_ceil(2)
-            .saturating_mul(bays_x.saturating_sub(1))
-    } else {
-        0
-    };
     let summary = GenSummary {
         storeys,
         columns: storeys.saturating_mul(columns_per_storey),

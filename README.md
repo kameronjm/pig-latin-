@@ -1,6 +1,6 @@
 # plumb
 
-plumb opens Revit models without Revit, for you and for Claude. It reads `.rvt` files from Revit 2015 to 2027, finds clashes, draws pictures of the model, answers questions about it, and edits it with undo. Edits are saved as IFC. plumb never writes to a Revit file.
+plumb opens Revit models without Revit, for you and for Claude. It reads `.rvt` files from Revit 2015 to 2027, finds clashes, draws pictures of the model, answers questions about it, and edits it. The result is saved as a new IFC file. plumb never writes to a Revit file.
 
 It is one program with a command line, and with an MCP server: that is how Claude Code and Claude Desktop use other programs. plumb itself never connects to the internet. When Claude uses it, the answers of plumb, such as names, properties and pictures, go to Claude as part of the chat.
 
@@ -75,7 +75,7 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 - Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
 - Projects of Revit 2022 and older come without storeys. There the level that each element names stands for its storey.
 - A wall that ends at a sloping roof in Revit can stick out through that roof: rvt-rs often reads it at its full height.
-- Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin, so two ducts that only just touch can be missed.
+- Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin on each side, so two ducts that only just touch can be missed.
 - A clash check says that two elements meet and how deep the clash is. It does not measure the common volume.
 
 Compare what matters with Revit itself before you act on it.
@@ -128,16 +128,15 @@ types: 6
   IfcDoor 3
   IfcSlab 3
 bounds: min (-0.400, -0.400, -0.250) max (24.400, 18.400, 10.250)
-undo depth: 0, redo depth: 0
 ```
 
-Positions, sizes and distances that plumb prints are in metres, whatever unit the file uses, and so are its options. Two things are in the unit of the file, which `info` shows as `length unit`: the values of properties, which are printed as they are in the file, and a move in an edit.
+Positions, sizes and distances are in metres, in what plumb prints and in what you give it, whatever unit the file uses. Only the values of properties are printed as they are in the file, in its unit, which `info` shows as `length unit`.
 
 `search` also finds rooms, storeys, the building and the site. `info` counts these as `spatial`, not as elements.
 
 ### search and show
 
-`--type` takes an IFC type, or several separated by commas. `--name` and `--description` look for a part of the text. `--storey` takes the name of a storey, or a part of it when no storey has exactly that name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`. Upper and lower case count as the same.
+`--type` takes an IFC type, or several separated by commas. `--name` and `--description` look for a part of the text. `--storey` takes the name of a storey, or a part of it when no storey has exactly that name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`; with nothing after the `=`, as in `FireRating=`, it finds the elements that have no value for it. Upper and lower case count as the same.
 
 ```console
 $ plumb search office.ifc --type IfcDuctSegment --storey "Level 1"
@@ -176,11 +175,11 @@ clashes: 9 (showing 3)
   #687 IfcDuctSegment 'Duct L1-1' <-> #549 IfcBeam 'B-L1-26'  Hard overlap 0.3000 m at (18.000, 3.000, 3.000)
 ```
 
-Elements that belong together are not checked against each other: a door or a window and the wall or roof it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, a floor and its finish, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
+Elements that belong together are not checked against each other: a door or a window and the wall or roof it sits in, an element and its own parts, and what the file itself joins, such as a pipe and its fitting, two walls at a corner, or a floor and its finish. In Autodesk's plumbing sample this leaves 30 clashes of 5,386. Many files do not say which walls are joined. Then those that meet at a corner are listed, with an overlap of 0.
 
 Openings are cut out of walls and floors, so a pipe that passes through a sleeve or a shaft is no clash.
 
-`overlap` says how deep the clash is: the narrowest width of what the two elements have in common. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm.
+`overlap` says how deep the clash is: the narrowest width of what the two elements have in common. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out every overlap below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm, whatever the tolerance is.
 
 For a script, `--fail-on-clash` gives exit status 2 when there is a clash, and 3 when there is none because nothing was checked, for example after a typing mistake in a type.
 
@@ -208,7 +207,7 @@ The edits are a JSON file. All of them are applied, or none. `plumb edit --help`
 [
   {"op": "set_property", "id": 609, "pset": "Pset_WallCommon", "name": "FireRating", "value": "1 HR"},
   {"op": "set_description", "id": 609, "value": "Check with structure"},
-  {"op": "move", "id": 687, "delta": [0, 0, 500]}
+  {"op": "move", "id": 687, "delta": [0, 0, 0.5]}
 ]
 ```
 
@@ -224,9 +223,9 @@ set A: 6 element(s); set B: 93 element(s)
 clashes: 6 (showing 0)
 ```
 
-This file uses millimetres, so the duct went up by half a metre, clear of its three beams.
+A move is in metres, along the axes of the model. The duct went up by half a metre, clear of its three beams.
 
-`delete` takes along what only the deleted element used: its shape, its openings, its property sets. A door stays when its wall is deleted.
+`delete` takes along what only the deleted element used: its shape, its openings, its property sets. A door stays when its wall is deleted, and plumb names it.
 
 A misspelled operation, key or id stops the edit before anything is written:
 
@@ -251,7 +250,7 @@ $ plumb convert fixtures/rvt/synthetic-2024.rvt -o model.rvt
 error: cannot write 'model.rvt': plumb never writes Revit files: 'model.rvt' is a Revit file name, so nothing was written; write IFC instead
 ```
 
-No command writes to a Revit file, or to a file with a Revit name. Any other file that has the name of the output is replaced without a question. It stays as it was until the new one is complete, so a full disk does not destroy it. On Linux and macOS, `-o /dev/stdout` passes the file on to another program.
+No command writes to a Revit file, or to a file with a Revit name. Any other file that has the name of the output is replaced without a question. It stays as it was until the new one is complete, so a full disk does not destroy it. `-o -` writes the file to standard output, for another program; what plumb says about it goes to standard error then.
 
 ### mcp
 
@@ -259,17 +258,17 @@ No command writes to a Revit file, or to a file with a Revit name. Any other fil
 
 | Tool | What Claude can do with it |
 |---|---|
-| `open` | Open a Revit or IFC file in place of the open one. If that has edits that are not saved, it says so and waits for you to save or drop them |
+| `open` | Open a Revit or IFC file in place of the open one. While that has edits that are not saved, it refuses, until they are saved or Claude says to drop them |
 | `query` | Get the overview, everything about one element, or a list of elements that match a filter, with their properties and bounds if wanted |
 | `clash` | Check two sets of elements, chosen by type, name, storey or property, with a tolerance and a clearance |
 | `render` | Get a picture of the model, of single elements, or of a clash |
 | `edit` | Apply edits, undo, redo, and save as IFC. Each edit returns a picture of what changed |
 
-Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.
+Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. A save does not replace a file that another program has changed since plumb read it. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.
 
 ### bench
 
-`plumb bench <file>` measures reading, parsing, indexing, geometry, clash check, picture and writing, each several times, and prints the medians.
+`plumb bench <file>` measures each step several times and prints the medians: reading a Revit file, parsing IFC, the index, the geometry, a clash check, a picture and writing.
 
 ## Speed
 

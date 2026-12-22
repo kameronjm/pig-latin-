@@ -20,6 +20,12 @@ const MAX_NORMALS: usize = 64;
 /// measured well enough by its many normals.
 const MAX_EDGE_NORMALS: usize = 8;
 
+/// How far (m) behind a place where two surfaces meet it is looked whether the solids share space
+/// there. Solids that reach into each other by less only touch.
+const PROBE: f64 = 2e-5;
+/// Most places that are looked at.
+const MAX_PLACES: usize = 512;
+
 /// Two unit directions closer than this (per coordinate) count as the same direction. A direction
 /// and its opposite are the same direction here, since the width does not depend on the sign.
 const SAME_DIR: f64 = 1e-9;
@@ -35,10 +41,16 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
     let common = a.aabb.intersection(&b.aabb);
     let mut hits = Hits::default();
     walk(a, b, &common, &mut hits);
-    add_inside(a, b, &common, &mut hits.points, &mut hits.in_a);
-    add_inside(b, a, &common, &mut hits.points, &mut hits.in_b);
-    if hits.points.is_empty() {
-        // Nothing meets and no vertex lies inside: the surfaces only touch.
+    let Hits {
+        points,
+        in_a,
+        in_b,
+        places,
+    } = &mut hits;
+    add_inside(a, b, &common, points, places, in_a);
+    add_inside(b, a, &common, points, places, in_b);
+    if hits.points.is_empty() || !share_space(a, b, &hits) {
+        // The surfaces only touch, be it all around, as a door in a hole of its size.
         return 0.0;
     }
     sort_points(&mut hits.points);
@@ -70,6 +82,27 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
         width = width.min(spread(&rel, d));
     }
     width
+}
+
+/// Whether two solids whose surfaces meet have space in common, or only touch. Next to a place
+/// where two faces meet there are four corners between their planes, and next to a common part of
+/// two faces in one plane its two sides: one of them lies inside both solids when they share
+/// space. Which one does not depend on the way that the faces are turned, but it is most often the
+/// one behind both.
+fn share_space(a: &Prep<'_>, b: &Prep<'_>, hits: &Hits) -> bool {
+    let in_both = |place: Vec3, way: Vec3| {
+        let step = PROBE / length(way);
+        let q = [0, 1, 2].map(|k| place[k] - step * way[k]);
+        point_in(q, a) && point_in(q, b)
+    };
+    let every = hits.places.len().div_ceil(MAX_PLACES).max(1);
+    hits.places.iter().step_by(every).any(|&(place, n, m)| {
+        let ways = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        ways.iter().any(|&(s, t)| {
+            let way = [0, 1, 2].map(|k| s * n[k] + t * m[k]);
+            length(way) > 1e-6 && in_both(place, way)
+        })
+    })
 }
 
 /// Sorts the corners and drops exact repeats: a corner found by several pairs of triangles is
@@ -188,6 +221,9 @@ struct Hits {
     in_a: Vec<u32>,
     /// Triangles of `b` that meet a triangle of `a`.
     in_b: Vec<u32>,
+    /// Places where the surfaces meet, with the normals of the faces there; for a corner of one
+    /// solid inside the other, a place close to it on the face and the normal of that twice.
+    places: Vec<(Vec3, Vec3, Vec3)>,
 }
 
 /// Records the pairs of leaves under the node pair `(na, nb)` whose boxes overlap, as node
@@ -248,9 +284,13 @@ fn walk(a: &Prep<'_>, b: &Prep<'_>, common: &Aabb, hits: &mut Hits) {
         };
         for p in xt[i].iter().flatten() {
             for q in yt[j].iter().flatten() {
+                let first = hits.points.len();
                 if overlaps_eps(&p.bounds, &q.bounds) && tri_points(p, q, &mut hits.points) {
                     hits.in_a.push(p.id);
                     hits.in_b.push(q.id);
+                    if let (Some((n, _)), Some((m, _))) = (p.normal, q.normal) {
+                        hits.places.push((middle(&hits.points[first..]), n, m));
+                    }
                 }
             }
         }
@@ -297,6 +337,14 @@ fn split_a(x: &Node, y: &Node) -> bool {
     }
 }
 
+/// The mean of some points.
+fn middle(points: &[Vec3]) -> Vec3 {
+    let sum = points
+        .iter()
+        .fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
+    sum.map(|x| x / points.len().max(1) as f64)
+}
+
 /// Adds the vertices of `p` that lie inside `other` to `points`, and the triangles that have such a
 /// corner to `tris`; they are faces of the common part, also when they meet no triangle of `other`.
 fn add_inside(
@@ -304,6 +352,7 @@ fn add_inside(
     other: &Prep<'_>,
     common: &Aabb,
     points: &mut Vec<Vec3>,
+    places: &mut Vec<(Vec3, Vec3, Vec3)>,
     tris: &mut Vec<u32>,
 ) {
     let inside: Vec<u32> = used_vertices(p.ix)
@@ -329,11 +378,20 @@ fn add_inside(
             nodes.extend([n + 1, node.right as usize]);
             continue;
         }
-        let has_one = |t: &u32| {
-            let corners = p.mesh.triangles[*t as usize];
-            corners.iter().any(|v| inside.binary_search(v).is_ok())
-        };
-        tris.extend(p.ix.bvh.leaf(node).iter().copied().filter(has_one));
+        for &t in p.ix.bvh.leaf(node) {
+            let ids = p.mesh.triangles[t as usize];
+            let Some(k) = ids.iter().position(|v| inside.binary_search(v).is_ok()) else {
+                continue;
+            };
+            tris.push(t);
+            let v = corners(p.mesh, t);
+            if let Some((n, _)) = unit_normal(&v) {
+                // A little way from the corner into the face.
+                let to = sub(middle(&v), v[k]);
+                let share = (10.0 * PROBE / length(to)).min(1.0);
+                places.push((lerp_point(v[k], middle(&v), share), n, n));
+            }
+        }
     }
 }
 

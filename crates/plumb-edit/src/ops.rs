@@ -18,6 +18,8 @@ pub(crate) struct Work<'a> {
     counter: u64,
     /// Who refers to whom, from the first delete of the transaction on.
     holders: Option<Holders>,
+    /// What the deletes of the transaction have removed so far (v0.5.0).
+    gone: FxHashSet<EntityId>,
 }
 
 impl<'a> Work<'a> {
@@ -27,6 +29,7 @@ impl<'a> Work<'a> {
             tx: Tx::default(),
             counter,
             holders: None,
+            gone: FxHashSet::default(),
         }
     }
 
@@ -446,6 +449,11 @@ impl<'a> Work<'a> {
     /// removes what only the deleted product used (v0.5.0): see [`orphans`]. Nothing is removed
     /// from the file until the end, so the whole delete reaches the journal in one `remove_all`.
     fn delete(&mut self, id: EntityId) -> Result<(), EditError> {
+        if self.gone.contains(&id) && self.file.get(id).is_none() {
+            // (v0.5.0) It went with an earlier delete of the same list, as an opening does with its
+            // wall: what the list asks for is done.
+            return Ok(());
+        }
         check_rooted(&*self.file, id)?;
         if self
             .file
@@ -463,7 +471,9 @@ impl<'a> Work<'a> {
         };
         let gone = self.delete_with(&holders, id);
         self.holders = Some(holders);
-        self.tx.remove_all(&mut *self.file, &gone?);
+        let gone = gone?;
+        self.tx.remove_all(&mut *self.file, &gone);
+        self.gone.extend(gone);
         Ok(())
     }
 

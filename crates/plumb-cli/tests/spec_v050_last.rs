@@ -491,3 +491,66 @@ fn the_name_of_a_file_does_not_start_a_new_line() {
     assert_eq!(status_of(&out), 1);
     assert_eq!(stderr_of(&out).lines().count(), 1, "{}", stderr_of(&out));
 }
+
+#[test]
+fn an_error_quotes_an_argument_on_one_line() {
+    let odd = "7\u{c}error: forged\r\u{202e}\u{2028}x";
+    let out = plumb(["search", "x.ifc", "--limit", odd]);
+    assert_eq!(status_of(&out), 1);
+    let said = stderr_of(&out);
+    assert_eq!(said.lines().count(), 1, "{said:?}");
+    let raw = |c: char| c != '\n' && (c.is_control() || matches!(c, '\u{2028}'..='\u{202e}'));
+    assert!(!said.contains(raw), "{said:?}");
+}
+
+#[test]
+fn a_file_without_a_command_is_told_what_is_missing() {
+    let dir = TempDir::new("last-no-command");
+    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let out = plumb([arg(&model).as_str()]);
+    assert_eq!(status_of(&out), 1);
+    assert!(
+        stderr_of(&out).contains("plumb info FILE"),
+        "{}",
+        stderr_of(&out)
+    );
+    // What is no file is a wrong command, as before.
+    let out = plumb(["inof"]);
+    assert!(stderr_of(&out).contains("'inof'"), "{}", stderr_of(&out));
+}
+
+#[test]
+fn an_empty_option_is_no_condition() {
+    let dir = TempDir::new("last-empty-option");
+    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let all = search_json(&model, &[])["count"].clone();
+    for option in ["--name", "--storey", "--description"] {
+        assert_eq!(search_json(&model, &[option, ""])["count"], all, "{option}");
+    }
+}
+
+#[test]
+fn a_delete_says_which_doors_it_leaves_behind() {
+    let dir = TempDir::new("last-left-behind");
+    let (model, _) = write_model(&dir, "m.ifc", &default_opts());
+    let wall = search_json(&model, &["--name", "W-L1-S"])["elements"][0]["id"].clone();
+    let ops = dir.path().join("ops.json");
+    std::fs::write(&ops, format!(r#"[{{"op":"delete","id":{wall}}}]"#)).unwrap();
+    let target = arg(&dir.path().join("out.ifc"));
+    let args = ["edit", &arg(&model), "--ops", &arg(&ops), "-o", &target].map(str::to_owned);
+    let out = plumb(args.clone());
+    assert_eq!(status_of(&out), 0, "{}", stderr_of(&out));
+    let said = stdout_of(&out);
+    let hint = "Still there, without the element that it sat in: #";
+    assert!(
+        said.lines()
+            .any(|l| l.starts_with(&format!("hint: {hint}"))),
+        "{said}"
+    );
+    let out = plumb(args.into_iter().chain(["--json".to_owned()]));
+    let told: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert!(
+        told["hints"][0].as_str().unwrap().starts_with(hint),
+        "{told}"
+    );
+}

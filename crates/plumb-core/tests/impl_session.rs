@@ -290,14 +290,10 @@ fn search_by_storey_name_and_limit() {
     };
     let rows = session.search(&query);
     assert!(rows.iter().all(|r| r.storey.as_deref() == Some("Level 2")));
-    // The storey entry is its own storey, so it is listed with the 59 elements of level 2.
-    let storeys = rows
-        .iter()
-        .filter(|r| r.ifc_type == "IfcBuildingStorey")
-        .count();
-    assert_eq!(storeys, 1);
+    // (v0.5.0) The elements of level 2, without the storey itself.
+    assert!(rows.iter().all(|r| r.ifc_type != "IfcBuildingStorey"));
     assert_eq!(
-        rows.len() - storeys,
+        rows.len(),
         expected_element_count(&summary) / summary.storeys
     );
 
@@ -419,7 +415,7 @@ fn mesh_cache_is_dropped_after_edit() {
     session
         .apply(&[EditOp::Move {
             id: column,
-            delta: [1000.0, 0.0, 0.0],
+            delta: [1.0, 0.0, 0.0],
         }])
         .expect("move");
     let after = session.mesh(column).expect("mesh after move").aabb();

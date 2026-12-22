@@ -4,7 +4,8 @@
     python3 tools/ifc_schema.py && cargo fmt
 
 Run it with a Python that has IfcOpenShell (pip install ifcopenshell), whose schemas it reads. A type
-is derived from what IFC4 and IFC4X3 say; IFC2X3 only counts for the types that they dropped.
+is derived from what IFC4 and IFC4X3 say. IFC2X3 counts for the types that they dropped; where it
+derives another type from something else than they do, that is in a table of its own.
 """
 import os
 
@@ -26,7 +27,7 @@ def is_text(attribute):
     return simple is not None and simple.declared_type() == "string"
 
 
-parents, text_first = {}, set()
+parents, old_parents, text_first = {}, {}, set()
 for version in VERSIONS:
     newer = set(parents) if version == "IFC2X3" else set()
     for declaration in ifcopenshell.ifcopenshell_wrapper.schema_by_name(version).declarations():
@@ -38,8 +39,11 @@ for version in VERSIONS:
         while entity is not None:
             line.append(entity.name())
             entity = entity.supertype()
-        if "IfcProduct" in line[1:] and line[0] not in newer:
-            parents.setdefault(line[0], set()).add(line[1])
+        if "IfcProduct" in line[1:]:
+            if line[0] not in newer:
+                parents.setdefault(line[0], set()).add(line[1])
+            elif line[1] not in parents[line[0]]:
+                old_parents[line[0]] = {line[1]}
         if "IfcRoot" not in line and attributes and is_text(attributes[0]):
             text_first.add(line[0])
 # IFC4X3 gave IfcBuildingElement a new name. Both names stand for the same elements.
@@ -52,7 +56,8 @@ def row(name, more):
 
 
 products = "".join(row(name, more) for name, more in sorted(parents.items()))
-texts = "".join(f'    "{name.upper()}",\n' for name in sorted(text_first))
+old = "".join(row(name, more) for name, more in sorted(old_parents.items()))
+texts = "".join(f'    "{name}",\n' for name in sorted(name.upper() for name in text_first))
 with open(TARGET, "w", encoding="utf-8") as out:
     out.write(f"""//! Types of {", ".join(VERSIONS[:-1])} and {VERSIONS[-1]}. Made by tools/ifc_schema.py: do not edit.
 
@@ -61,7 +66,12 @@ with open(TARGET, "w", encoding="utf-8") as out:
 pub(crate) const PRODUCTS: &[(&str, &[&str])] = &[
 {products}];
 
+/// The types that IFC2X3 derives from another type than PRODUCTS says.
+pub(crate) const OLD_PARENTS: &[(&str, &[&str])] = &[
+{old}];
+
 /// The types whose first argument is a text that is no GlobalId, such as the name of a style.
+/// Upper case, sorted.
 pub(crate) const TEXT_FIRST: &[&str] = &[
 {texts}];
 """)

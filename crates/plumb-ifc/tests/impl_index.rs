@@ -373,18 +373,16 @@ fn search_by_storey_name() {
     let (file, index) = model();
     let mut q = query();
     q.storey = Some("LEVEL 1".into());
-    assert_eq!(
-        found(&index, &file, &q),
-        vec![12, 15, 20, 21, 22, 23, 24, 50]
-    );
+    // (v0.5.0) The storey #12 is not on itself.
+    assert_eq!(found(&index, &file, &q), vec![15, 20, 21, 22, 23, 24, 50]);
     q.storey = Some("level".into());
     assert_eq!(
         found(&index, &file, &q),
-        vec![12, 13, 15, 20, 21, 22, 23, 24, 31, 50]
+        vec![15, 20, 21, 22, 23, 24, 31, 50]
     );
-    // Storey 14 is its own storey, so only the storey entry itself matches.
+    // Nothing is on storey 14.
     q.storey = Some("roof".into());
-    assert_eq!(found(&index, &file, &q), vec![14]);
+    assert!(found(&index, &file, &q).is_empty());
     q.storey = Some("nowhere".into());
     assert!(found(&index, &file, &q).is_empty());
 }

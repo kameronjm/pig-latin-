@@ -665,3 +665,123 @@ fn crossing_bars_far_from_the_origin_keep_their_thickness() {
         found[0].overlap
     );
 }
+
+/// A box of 4 x 4 x 0.5 m with a square hole of 1 x 1 m through its middle, as one closed mesh.
+fn slab_with_a_hole() -> Mesh {
+    let ring = |z: f64, h: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+    let mut m = Mesh::new();
+    for corners in [
+        ring(0.0, 2.0),
+        ring(0.5, 2.0),
+        ring(0.0, 0.5),
+        ring(0.5, 0.5),
+    ] {
+        m.positions.extend(corners);
+    }
+    let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+        m.triangles.extend([[a, b, c], [a, c, d]]);
+    };
+    for k in 0..4u32 {
+        let l = (k + 1) % 4;
+        quad(k, l, 4 + l, 4 + k); // around the slab
+        quad(8 + l, 8 + k, 12 + k, 12 + l); // around the hole
+        quad(4 + k, 4 + l, 12 + l, 12 + k); // above
+        quad(l, k, 8 + k, 8 + l); // below
+    }
+    m
+}
+
+/// The mesh in a turned frame, away from the origin.
+fn in_frame(m: &Mesh, frame: &[Vec3; 3], origin: Vec3) -> Mesh {
+    let mut out = m.clone();
+    out.positions = place(&m.positions, frame, origin);
+    out
+}
+
+/// The overlap of the one hard clash of two meshes.
+fn only_overlap(a: &Mesh, b: &Mesh) -> f64 {
+    let clashes = run(a, b, 0.0);
+    assert_eq!(clashes.len(), 1, "{clashes:?}");
+    assert_eq!(clashes[0].kind, ClashKind::Hard);
+    clashes[0].overlap
+}
+
+#[test]
+fn what_fits_into_a_hole_only_touches_it() {
+    let slab = slab_with_a_hole();
+    let mut rng = Rng(0x51_7cc1_b727_220a);
+    let plain = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let far = [4_000_000.0, -5_000_000.0, 300.0];
+    let mut frames = vec![
+        (plain, [0.0; 3]),
+        (plain, [1000.0, 2000.0, 30.0]),
+        (plain, far),
+    ];
+    frames.extend((0..20).map(|_| (random_frame(&mut rng), [12.0, -7.0, 3.0])));
+    for (frame, origin) in frames {
+        let slab = in_frame(&slab, &frame, origin);
+        // (half the width of the column, its lower and upper end, its depth in the slab)
+        let columns = [
+            // It fits: through the slab, as thick as it, ending inside of it, standing on nothing.
+            (0.5, -1.0, 2.0, 0.0),
+            (0.5, 0.0, 0.5, 0.0),
+            (0.5, 0.1, 0.4, 0.0),
+            (0.5, 0.5, 3.0, 0.0),
+            // It is too wide by 1 mm, 1 cm and 10 cm on each side: as deep as the slab is thick, or
+            // as the column is wide, whatever the ring around the hole is.
+            (0.501, -1.0, 2.0, 0.5),
+            (0.51, 0.0, 0.5, 0.5),
+            (0.6, 0.1, 0.4, 0.3),
+            // It stands on the slab.
+            (0.7, 0.5, 3.0, 0.0),
+            // It reaches 1 mm into the slab.
+            (0.7, 0.499, 3.0, 0.001),
+        ];
+        for (h, lo, hi, depth) in columns {
+            let column = in_frame(&cuboid([-h, -h, lo], [h, h, hi]), &frame, origin);
+            for (a, b) in [(&slab, &column), (&column, &slab)] {
+                let overlap = only_overlap(a, b);
+                assert!(
+                    (overlap - depth).abs() < 2e-6,
+                    "{h} {lo} {hi}: {overlap} not {depth}"
+                );
+            }
+        }
+        // Smaller than the hole it does not even touch.
+        let thin = in_frame(
+            &cuboid([-0.49, -0.49, -1.0], [0.49, 0.49, 2.0]),
+            &frame,
+            origin,
+        );
+        assert!(run(&slab, &thin, 0.0).is_empty());
+    }
+}
+
+#[test]
+fn solids_that_share_faces_and_space_are_deep() {
+    // The same box twice, and boxes inside of it with one, two, three or four faces in common.
+    let whole = cuboid([0.0; 3], [2.0, 1.0, 0.5]);
+    assert!((only_overlap(&whole, &whole) - 0.5).abs() < TOL);
+    let inner = [
+        ([0.5, 0.2, 0.0], [1.0, 0.8, 0.25], 0.25),
+        ([0.0, 0.2, 0.0], [0.1, 0.8, 0.25], 0.1),
+        ([0.0, 0.0, 0.0], [0.3, 0.2, 0.25], 0.2),
+        ([0.5, 0.0, 0.0], [0.7, 1.0, 0.5], 0.2),
+    ];
+    for (lo, hi, depth) in inner {
+        let part = cuboid(lo, hi);
+        for (a, b) in [(&whole, &part), (&part, &whole)] {
+            assert!((only_overlap(a, b) - depth).abs() < TOL, "{lo:?} {hi:?}");
+        }
+    }
+    // Side by side, edge to edge, and corner to corner they only touch.
+    for lo in [
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 1.0, 0.5],
+        [0.5, 0.3, 0.5],
+    ] {
+        let next = cuboid(lo, [lo[0] + 1.0, lo[1] + 1.0, lo[2] + 1.0]);
+        assert_eq!(only_overlap(&whole, &next), 0.0, "{lo:?}");
+    }
+}

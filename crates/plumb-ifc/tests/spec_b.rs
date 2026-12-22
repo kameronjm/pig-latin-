@@ -812,9 +812,17 @@ fn type_matches_spatial_element_and_structure_element_groups() {
         assert!(type_matches(q, "IFCSPACE"), "{q}");
         assert!(type_matches(q, "IFCBUILDINGSTOREY"), "{q}");
         assert!(type_matches(q, "IFCSITE"), "{q}");
-        assert!(type_matches(q, "IFCSPATIALZONE"), "{q}");
         assert!(!type_matches(q, "IFCWALL"), "{q}");
         assert!(!type_matches(q, "IFCPROJECT"), "{q}");
+    }
+}
+
+#[test]
+fn a_spatial_zone_is_no_part_of_the_spatial_structure() {
+    // (v0.5.0) As the schema has it.
+    for t in ["IFCSPATIALZONE", "IFCEXTERNALSPATIALELEMENT"] {
+        assert!(type_matches("IFCSPATIALELEMENT", t), "{t}");
+        assert!(!type_matches("IFCSPATIALSTRUCTUREELEMENT", t), "{t}");
     }
 }
 
@@ -1761,13 +1769,13 @@ fn search_empty_global_ids_matches_everything() {
 }
 
 #[test]
-fn search_storey_filter_includes_storey_entry_itself() {
-    // A storey is its own storey, so "level 01" matches the storey, its contents and nothing else.
+fn search_storey_filter_leaves_the_storey_entry_itself_out() {
+    // (v0.5.0) A storey is not on itself: "level 01" matches its contents and nothing else.
     let q = Query {
         storey: Some("level 01".into()),
         ..Default::default()
     };
-    assert_eq!(hits(&q), vec![31, 41, 44]);
+    assert_eq!(hits(&q), vec![41, 44]);
 }
 
 #[test]
@@ -1776,7 +1784,7 @@ fn search_storey_filter_includes_contained_and_aggregated_entries() {
         storey: Some("LEVEL 00".into()),
         ..Default::default()
     };
-    assert_eq!(hits(&q), vec![30, 40, 42, 43, 50]);
+    assert_eq!(hits(&q), vec![40, 42, 43, 50]);
 }
 
 #[test]

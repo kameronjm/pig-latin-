@@ -303,37 +303,53 @@ fn check_model_file(path: &Path) -> Result<(), String> {
     if head.is_empty() {
         return Err("it is empty".to_string());
     }
-    let known = if plumb_rvt::is_revit(&head) {
-        // Word, Excel and Outlook files start with the same bytes. A file with a Revit name that
-        // has lost its directory is left to the reader, which says what is wrong with it.
-        crate::has_revit_name(path)
-            || plumb_rvt::has_revit_info(&std::fs::read(path).map_err(|e| e.to_string())?)
+    let whole = || std::fs::read(path).map_err(|e| e.to_string());
+    if plumb_rvt::is_revit(&head) {
+        // Word, Excel and Outlook files start with the same bytes.
+        if plumb_rvt::has_revit_streams(&whole()?) {
+            return Ok(());
+        }
+        if crate::has_revit_name(path) {
+            return Err("it is not a Revit file, or a damaged one".to_string());
+        }
     } else {
-        starts_as_ifc(&head)
-    };
-    if known {
-        Ok(())
-    } else {
-        Err("it is neither a Revit nor an IFC file".to_string())
-    }
-}
-
-/// Whether a file that starts with `head` can be an IFC file (v0.5.0): `IFC_MARK` comes first,
-/// after any byte order mark, white space and comments, as the parser wants it. A comment that is
-/// longer than `head` may have it behind it.
-fn starts_as_ifc(head: &[u8]) -> bool {
-    let mut rest = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
-    loop {
-        rest = rest.trim_ascii_start();
-        let Some(comment) = rest.strip_prefix(b"/*") else {
-            let whole = head.len() as u64 == HEAD;
-            return rest.starts_with(IFC_MARK) || (whole && IFC_MARK.starts_with(rest));
+        let is_ifc = match starts_as_ifc(&head) {
+            None if head.len() as u64 == HEAD => starts_as_ifc(&whole()?),
+            told => told,
         };
-        match comment.windows(2).position(|pair| pair == b"*/") {
-            Some(end) => rest = &comment[end + 2..],
-            None => return true,
+        if is_ifc == Some(true) {
+            return Ok(());
         }
     }
+    Err("it is neither a Revit nor an IFC file".to_string())
+}
+
+/// Whether a file that starts with `head` is an IFC file as the parser takes it (v0.5.0):
+/// `IFC_MARK` and a semicolon come first, after any byte order mark, white space and comments.
+/// None when `head` ends before that is told.
+fn starts_as_ifc(head: &[u8]) -> Option<bool> {
+    /// The text after white space and comments, or None when it ends in one of them.
+    fn after_space(mut rest: &[u8]) -> Option<&[u8]> {
+        loop {
+            let space = |c: &u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
+            rest = &rest[rest.iter().take_while(|c| space(c)).count()..];
+            match rest.strip_prefix(b"/*") {
+                None if rest.is_empty() || rest == b"/" => return None,
+                None => return Some(rest),
+                Some(comment) => {
+                    let end = comment.windows(2).position(|pair| pair == b"*/")?;
+                    rest = &comment[end + 2..];
+                }
+            }
+        }
+    }
+    let rest = after_space(head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head))?;
+    let (mark, rest) = rest.split_at(rest.len().min(IFC_MARK.len()));
+    if !mark.eq_ignore_ascii_case(&IFC_MARK[..mark.len()]) {
+        return Some(false);
+    }
+    (mark.len() == IFC_MARK.len()).then_some(())?;
+    after_space(rest).map(|rest| rest.starts_with(b";"))
 }
 
 /// Opens a file for reading without waiting for a writer, so that a FIFO that appears in its place
