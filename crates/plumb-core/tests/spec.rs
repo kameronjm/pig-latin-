@@ -679,15 +679,15 @@ fn summary_metre_model_has_unit_scale_one() {
 }
 
 #[test]
-fn summary_storeys_report_elevations_in_model_units() {
-    // Elevation is written in model units: 3500 mm for millimetres, 3.5 m for metres.
+fn summary_storeys_report_elevations_in_metres() {
+    // The file has 3500 for millimetres and 3.5 for metres; the summary is in metres (v0.5.0).
     let (mut mm, _) = model(&opts(2, true));
     let sum = mm.summary();
     assert_eq!(sum.storeys.len(), 2);
     assert_eq!(sum.storeys[0].name.as_deref(), Some("Level 1"));
     assert_eq!(sum.storeys[1].name.as_deref(), Some("Level 2"));
     assert_close(sum.storeys[0].elevation.unwrap(), 0.0);
-    assert_close(sum.storeys[1].elevation.unwrap(), 3500.0);
+    assert_close(sum.storeys[1].elevation.unwrap(), 3.5);
     let (mut m, _) = model(&opts(2, false));
     assert_close(m.summary().storeys[1].elevation.unwrap(), 3.5);
 }

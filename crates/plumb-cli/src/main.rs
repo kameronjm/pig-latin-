@@ -16,6 +16,29 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
+/// The end of `plumb --help` (v0.5.0): enough to use every command without a second help page. A
+/// test runs the examples and looks for the keys in the output.
+const MAIN_HELP: &str = r#"Examples:
+  plumb info tower.rvt
+  plumb search tower.rvt --type IfcDoor --storey "Level 2" --limit 20
+  plumb search tower.rvt --prop Pset_WallCommon.IsExternal=true --details
+  plumb search tower.rvt --name "Stair 2" --details --json
+  plumb show tower.rvt 687
+  plumb clash tower.rvt --a IfcDuctSegment --b IfcBeam --tolerance 0.01
+  plumb render tower.rvt -o clash.png --clash 687 489
+  plumb render tower.rvt -o duct.png --highlight 687 --focus 687 --view iso
+  plumb convert tower.rvt -o tower.ifc
+  plumb edit tower.rvt --ops edits.json -o edited.ifc
+
+An element is given by the number after the # in the output, by its GlobalId, or by its Revit
+element id, as in eid:493612. Lengths are in metres. "plumb edit --help" lists the edits.
+
+With --json, the output is one JSON document:
+  search   "count", "truncated", "elements": "id", "global_id", "ifc_type", "name", "storey"
+  show     "elements" as in search, each also with "object_type", "tag", "bounds": "min", "max",
+           and "property_sets": "name", "properties"; search --details gives the same
+  clash    "total", "clashes": "a", "b", "kind", "overlap", "distance", "point""#;
+
 /// The end of `plumb edit --help` (v0.5.0): one example of every operation. A test reads them.
 const EDIT_HELP: &str = r#"Operations. The file holds a list of these; either all of them are applied or none:
   {"op":"set_name","id":609,"value":"New name"}
@@ -37,7 +60,7 @@ const SEARCH_HELP: &str = r#"Examples:
   plumb search model.rvt --prop Pset_WallCommon.IsExternal=true --json
 
 An element must match every option that is given. Upper and lower case count as the same, except
-in a GlobalId. Use show to see everything about one element."#;
+in a GlobalId."#;
 
 /// The end of `plumb clash --help` (v0.5.0).
 const CLASH_HELP: &str = r#"Example:
@@ -51,7 +74,8 @@ window is not checked against the wall it sits in."#;
 #[command(
     name = "plumb",
     version,
-    about = "Inspect, search, clash-check, render, edit and convert Revit and IFC building models"
+    about = "Inspect, search, clash-check, render, edit and convert Revit and IFC building models",
+    after_help = MAIN_HELP
 )]
 struct Cli {
     #[command(subcommand)]
@@ -92,6 +116,9 @@ enum Command {
         /// List at most N elements (default: all); the count is still of all of them.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Print everything about each element, as show does.
+        #[arg(long)]
+        details: bool,
         /// Print the result as one JSON document.
         #[arg(long)]
         json: bool,
@@ -300,6 +327,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
             guids,
             prop,
             limit,
+            details,
             json,
         } => commands::search(
             &file,
@@ -310,6 +338,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
                 guids,
                 prop,
                 limit,
+                details,
             },
             json,
         ),

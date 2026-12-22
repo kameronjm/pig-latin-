@@ -120,7 +120,7 @@ impl ToolHandler for PlumbTools {
 /// (v0.4.3) The top-level keys that `query` and `edit` take; `None` for any other tool.
 fn takes_keys(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "query" => Some(&["element", "filter", "properties"]),
+        "query" => Some(&["element", "filter", "properties", "bounds"]),
         "edit" => Some(&["ops", "undo", "redo", "save", "preview"]),
         _ => None,
     }
@@ -174,6 +174,11 @@ impl PlumbTools {
             Some(Value::Bool(flag)) => *flag,
             Some(_) => return ToolResult::error("properties must be a boolean"),
         };
+        let with_bounds = match present(arguments, "bounds") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return ToolResult::error("bounds must be a boolean"),
+        };
         // (v0.4.2) The page of Session::search_page: `count` and `truncated` are of every match,
         // `elements` is the first `limit` of them (default DEFAULT_QUERY_LIMIT).
         query.limit = Some(query.limit.unwrap_or(DEFAULT_QUERY_LIMIT));
@@ -193,6 +198,13 @@ impl PlumbTools {
                 if let Some(object) = value.as_object_mut() {
                     let encoded = serde_json::to_value(&sets).unwrap_or(Value::Null);
                     object.insert("property_sets".to_string(), encoded);
+                }
+            }
+            if with_bounds {
+                let bounds = self.session.mesh(row.id).map(|mesh| mesh.aabb());
+                if let Some(object) = value.as_object_mut() {
+                    let encoded = serde_json::to_value(bounds).unwrap_or(Value::Null);
+                    object.insert("bounds".to_string(), encoded);
                 }
             }
             elements.push(value);
@@ -544,6 +556,11 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": "When true, each element in a filter result includes its property sets."
+                    },
+                    "bounds": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, each element in a filter result includes its bounding box in metres, min and max as [x, y, z] with z up."
                     }
                 },
                 "additionalProperties": false

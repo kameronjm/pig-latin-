@@ -367,7 +367,7 @@ fn info_json_counts_by_type_match_generated_counts() {
 }
 
 #[test]
-fn info_json_storeys_use_millimetres_by_default() {
+fn info_json_storeys_are_in_metres_for_a_model_in_millimetres() {
     let dir = TestDir::new("info_mm");
     let m = write_model(&dir, "m.ifc", &small_opts());
     let v = info(&m.path);
@@ -376,8 +376,8 @@ fn info_json_storeys_use_millimetres_by_default() {
     assert_eq!(storeys[0]["name"].as_str(), Some("Level 1"));
     assert_eq!(storeys[1]["name"].as_str(), Some("Level 2"));
     assert!(storeys[0]["elevation"].as_f64().expect("elevation").abs() < 1e-9);
-    // Elevations are in model units: 3.5 m is 3500 mm.
-    assert!((storeys[1]["elevation"].as_f64().expect("elevation") - 3500.0).abs() < 1e-6);
+    // Elevations are in metres, as everything else that plumb gives (v0.5.0).
+    assert!((storeys[1]["elevation"].as_f64().expect("elevation") - 3.5).abs() < 1e-9);
 }
 
 #[test]

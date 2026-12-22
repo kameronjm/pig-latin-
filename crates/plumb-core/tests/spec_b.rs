@@ -532,7 +532,7 @@ fn summary_length_unit_is_one_for_metres_model() {
 
 #[test]
 fn summary_storeys_are_sorted_with_elevations() {
-    // Storey k is named "Level k+1" with elevation k*H metres (model units are mm).
+    // Storey k is named "Level k+1" with elevation k*H metres (v0.5.0: whatever the model unit).
     let (mut s, sum) = open_model(&base());
     let m = s.summary();
     assert_eq!(m.storeys.len(), sum.storeys);
@@ -541,7 +541,7 @@ fn summary_storeys_are_sorted_with_elevations() {
             st.name.as_deref(),
             Some(format!("Level {}", k + 1).as_str())
         );
-        let elev = st.elevation.expect("elevation") * m.length_unit_scale;
+        let elev = st.elevation.expect("elevation");
         assert!(
             approx(elev, k as f64 * 3.5),
             "elevation {elev} for storey {k}"

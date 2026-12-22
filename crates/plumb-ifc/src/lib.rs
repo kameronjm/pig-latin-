@@ -285,9 +285,27 @@ pub enum PropValue {
 pub struct PropertySet {
     pub id: EntityId,
     pub name: String,
+    /// Serialized as an object, in this order; of several with one name, only the first (v0.5.0).
+    #[serde(serialize_with = "as_object")]
     pub properties: Vec<(String, PropValue)>,
     /// True if inherited from the element's type object.
     pub from_type: bool,
+}
+
+/// Serializes properties as an object (v0.5.0).
+fn as_object<S: serde::Serializer>(
+    properties: &[(String, PropValue)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut seen = FxHashSet::default();
+    let mut map = serializer.serialize_map(None)?;
+    for (name, value) in properties {
+        if seen.insert(name) {
+            map.serialize_entry(name, value)?;
+        }
+    }
+    map.end()
 }
 
 /// Search filter. Absent or empty fields match everything.

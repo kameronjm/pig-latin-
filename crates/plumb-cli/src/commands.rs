@@ -76,11 +76,7 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
     for storey in &summary.storeys {
         let name = storey.name.as_deref().unwrap_or("-");
         match storey.elevation {
-            Some(e) => say!(
-                "  {} elevation {:.3} m",
-                name,
-                e * summary.length_unit_scale
-            ),
+            Some(e) => say!("  {name} elevation {e:.3} m"),
             None => say!("  {name} elevation -"),
         }
     }
@@ -105,11 +101,23 @@ pub struct SearchArgs {
     pub guids: Vec<String>,
     pub prop: Option<String>,
     pub limit: Option<usize>,
+    /// (v0.5.0) Everything about each element instead of its row.
+    pub details: bool,
+}
+
+/// The JSON document of `plumb search --details`: a `SearchPage` with details for rows.
+#[derive(serde::Serialize)]
+struct DetailedPage {
+    count: usize,
+    truncated: bool,
+    elements: Vec<ElementDetails>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hints: Vec<String>,
 }
 
 /// `plumb search`: elements matching every given filter.
 pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
-    let session = open(file)?;
+    let mut session = open(file)?;
     let property = args.prop.as_deref().map(parse_prop).transpose()?;
     let query = Query {
         types: args.types,
@@ -121,8 +129,25 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     };
     // (v0.4.2) `count` is every match; `elements` holds the first `limit` of them.
     let page = session.search_page(&query);
+    let details: Vec<ElementDetails> = if args.details {
+        page.elements
+            .iter()
+            .filter_map(|row| session.details(row.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if json {
-        print_json(&page)?;
+        if args.details {
+            print_json(&DetailedPage {
+                count: page.count,
+                truncated: page.truncated,
+                elements: details,
+                hints: page.hints,
+            })?;
+        } else {
+            print_json(&page)?;
+        }
         return Ok(OK);
     }
     if page.truncated {
@@ -137,6 +162,13 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     // (v0.5.0) Why nothing matched, one line per hint.
     for hint in &page.hints {
         say!("hint: {hint}");
+    }
+    if args.details {
+        for element in &details {
+            say!("");
+            say_details(element)?;
+        }
+        return Ok(OK);
     }
     for row in &page.elements {
         say!("{}", describe_row(row));
@@ -172,33 +204,39 @@ pub fn show(file: &Path, references: &[String], json: bool) -> Result<u8> {
         if i > 0 {
             say!("");
         }
-        say!("{}", describe_row(&details.row));
-        for (label, text) in [
-            ("description", &details.description),
-            ("object type", &details.object_type),
-            ("tag", &details.tag),
-        ] {
-            if let Some(text) = text {
-                say!("  {label}: {text}");
-            }
-        }
-        say!("  bounds: {}", describe_bounds(details.bounds));
-        if details.box_shape {
-            say!("  shape: drawn as its bounding box, because rvt-rs could not decode its shape");
-        }
-        for set in &details.property_sets {
-            let origin = if set.from_type {
-                " (from the type)"
-            } else {
-                ""
-            };
-            say!("  {}{origin}", set.name);
-            for (name, value) in &set.properties {
-                say!("    {name} = {}", describe_value(value));
-            }
-        }
+        say_details(details)?;
     }
     Ok(OK)
+}
+
+/// Prints everything about an element, as `show` and `search --details` do.
+fn say_details(details: &ElementDetails) -> Result<()> {
+    say!("{}", describe_row(&details.row));
+    for (label, text) in [
+        ("description", &details.description),
+        ("object type", &details.object_type),
+        ("tag", &details.tag),
+    ] {
+        if let Some(text) = text {
+            say!("  {label}: {text}");
+        }
+    }
+    say!("  bounds: {}", describe_bounds(details.bounds));
+    if details.box_shape {
+        say!("  shape: drawn as its bounding box, because rvt-rs could not decode its shape");
+    }
+    for set in &details.property_sets {
+        let origin = if set.from_type {
+            " (from the type)"
+        } else {
+            ""
+        };
+        say!("  {}{origin}", set.name);
+        for (name, value) in &set.properties {
+            say!("    {name} = {}", describe_value(value));
+        }
+    }
+    Ok(())
 }
 
 /// Arguments of `plumb clash`.

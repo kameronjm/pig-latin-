@@ -1,6 +1,6 @@
 # plumb: architecture and API contract (v0.5.0)
 
-plumb is an open-source Rust toolkit for Revit building models. It opens Revit files (`.rvt` projects, `.rfa` families, `.rte` and `.rft` templates) directly, without Revit, through the clean-room Apache-2.0 reader rvt-rs, and it opens IFC (STEP Part 21) files too. It builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC, and runs a 4-tool MCP server so Claude can inspect and edit an open model.
+plumb is a Rust toolkit for Revit building models. It opens Revit files (`.rvt` projects, `.rfa` families, `.rte` and `.rft` templates) directly, without Revit, through the clean-room Apache-2.0 reader rvt-rs, and it opens IFC (STEP Part 21) files too. It builds triangle geometry, runs clash and clearance checks, renders PNG views, edits models with undo, writes IFC, and runs an MCP server with 5 tools so Claude can open, inspect and edit a model.
 
 A Revit file is read into an IFC4 model in memory (see plumb-rvt), and every other crate works on that model. plumb never writes Revit files: edits are saved as IFC. How much of a Revit file is read (elements, geometry, properties) is up to rvt-rs and depends on the file's Revit release.
 
@@ -35,8 +35,10 @@ crates/plumb-core       Session tying everything together, and the MCP tool hand
 crates/plumb-cli        the `plumb` binary
 fixtures/               small test files with documented expected facts (fixtures/rvt: a synthetic Revit file and its IFC)
 docs/                   this document
-tools/                  third_party_notices.py, which writes THIRD-PARTY-NOTICES.md from Cargo.lock (v0.5.0)
-.github/workflows/      ci.yml (Linux, Windows, macOS) and release.yml (binaries for a v* tag) (v0.5.0)
+.cargo/config.toml      on Windows, links the C runtime into `plumb.exe` (v0.5.0)
+tools/                  third_party_notices.py, which writes THIRD-PARTY-NOTICES.md for the crates that `cargo tree` says are linked (v0.5.0)
+bench/                  compare_ifcopenshell.py, which times plumb and IfcOpenShell on the same files (v0.5.0)
+.github/workflows/      ci.yml (Linux, Windows, macOS) and release.yml (after ci.yml, binaries for a v* tag that matches the version, in a draft release) (v0.5.0)
 ```
 
 | Crate | Dependencies (exact list) |
@@ -369,6 +371,8 @@ pub enum PropValue { Bool(bool), Int(i64), Real(f64), Text(String), Null }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PropertySet { pub id: EntityId, pub name: String, pub properties: Vec<(String, PropValue)>, pub from_type: bool }
+// (v0.5.0) `properties` is serialized as an object, {"IsExternal": true, "FireRating": "1 HR"}, in list order; of several
+// properties with one name, only the first. Until v0.4.3 it was a list of pairs, which neither jq nor a reader expects.
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)] // Deserialize by hand since v0.4.3: strict JSON form
 pub struct Query {
@@ -1067,7 +1071,7 @@ pub struct ModelSummary {
     pub box_shapes: usize,                 // v0.5.0: index().box_shapes(); not serialized when 0
     pub spatial: usize,                    // index().spatial().len()
     pub length_unit_scale: f64,
-    pub storeys: Vec<StoreyInfo>,
+    pub storeys: Vec<StoreyInfo>,          // index().storeys(), but elevations in metres (v0.5.0; in model units until v0.4.3)
     pub counts_by_type: Vec<(String, usize)>,
     pub bounds: Option<Aabb>,              // Session::bounds()
     pub undo_depth: usize,
@@ -1266,7 +1270,7 @@ A Revit project can take longer to read than an MCP client waits for the server 
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `query` | `{}`, or `{"element": ref}`, or `{"filter": Query, "properties": bool}` | `{}` -> `ModelSummary`. `element` -> `ElementDetails` (error if it does not resolve). `filter` -> `{"count": n, "truncated": bool, "elements": [...]}`, where `n` is the number of matches ignoring `filter.limit` (v0.4.2: the `count` of `Session::search_page` for the filter with `limit` = `filter.limit`, default 100), and `elements` holds the first `filter.limit` (default 100) `ElementRow`s (v0.4.2: `truncated` is `count > elements.len()`), each with an extra `"property_sets"` member when `properties` is true. Giving both `element` and `filter` is an error. |
+| `query` | `{}`, or `{"element": ref}`, or `{"filter": Query, "properties": bool, "bounds": bool}` (`bounds`: v0.5.0) | `{}` -> `ModelSummary`. `element` -> `ElementDetails` (error if it does not resolve). `filter` -> `{"count": n, "truncated": bool, "elements": [...]}`, where `n` is the number of matches ignoring `filter.limit` (v0.4.2: the `count` of `Session::search_page` for the filter with `limit` = `filter.limit`, default 100), and `elements` holds the first `filter.limit` (default 100) `ElementRow`s (v0.4.2: `truncated` is `count > elements.len()`), each with an extra `"property_sets"` member when `properties` is true and an extra `"bounds"` member (as in `ElementDetails`, `null` without geometry) when `bounds` is true (v0.5.0). Giving both `element` and `filter` is an error. |
 | `clash` | `ClashSpec` (`limit` default 100) | `ClashReport` |
 | `render` | `RenderSpec` | Two items: an `Image` (`image/png`, standard base64 of `Image::to_png`) then a `Text` line `"<view> <width>x<height>, <n> elements, <h> highlighted"`, where `<view>` is the lowercase view name (`top`, `front`, `right` or `iso`), `<n>` the number of items drawn and `<h>` the number of them highlighted. |
 | `edit` | exactly one of `{"ops": [EditOp, ...]}`, `{"undo": true}`, `{"redo": true}`, `{"save": path}`; plus optional `"preview": bool` (default true) | `ops`/`undo`/`redo` -> `{"changeset": Changeset, "undo_depth": n, "redo_depth": m}`; nothing to undo or redo is an error. An `ops` transaction whose changeset is empty is not an error (v0.4.2): it replies `{"changeset": {"added": [], "modified": [], "removed": []}, "undo_depth": n, "redo_depth": m}` with `n` and `m` unchanged, and it returns no preview image. When `preview` is true and at least one preview element has a mesh, a second item: an `Image` rendered like `render` with `view: "iso"`, `highlight` and `focus` = the preview elements (those of them that have meshes). Preview elements: for `ops`, the distinct op `id`s that still exist in `elements()` (none when the changeset is empty, v0.4.2); for `undo`/`redo`, the changeset's `added` and `modified` ids that are in `elements()`. `save` -> `{"saved": path, "bytes": n}`. |
@@ -1300,7 +1304,7 @@ clap 4 (derive). Every subcommand that takes `<FILE>` opens it with `Session::op
 ```
 plumb --version                       prints "plumb " and the workspace version, such as "plumb 0.5.0" (v0.5.0)
 plumb info <FILE> [--json]
-plumb search <FILE> [--type T]... [--name S] [--storey S] [--guid G]... [--prop [PSET.]NAME[=VALUE]] [--limit N] [--json]
+plumb search <FILE> [--type T]... [--name S] [--storey S] [--guid G]... [--prop [PSET.]NAME[=VALUE]] [--limit N] [--details] [--json]   (--details: v0.5.0)
 plumb show <FILE> <REF>... [--json]                 (v0.5.0)
 plumb clash <FILE> [--a TYPES] [--b TYPES] [--tolerance M] [--clearance M] [--limit N] [--fail-on-clash] [--json]
 plumb render <FILE> -o <PNG> [--view top|front|right|iso] [--width W] [--height H] [--highlight REF]... [--focus REF]... [--clash REF REF]   (--clash: v0.5.0)
@@ -1316,7 +1320,8 @@ plumb bench <FILE> [--runs N] [--json]
 - Help texts call `<FILE>` a Revit (.rvt, .rfa) or IFC file, and element references `#id, id, GlobalId or eid:ElementId` (v0.4). `about`: "Inspect, search, clash-check, render, edit and convert Revit and IFC building models".
 - `search`: builds a `Query` (`--type` repeated -> `types`; `--guid` repeated -> `global_ids`; `--prop` splits at the first `=` for the value and at the first `.` of the left part for the pset). `--json`: the `SearchPage` of `Session::search_page`, with `Query::limit` set from `--limit` (none: every match is listed), as `{"count": n, "truncated": bool, "elements": [ElementRow, ...]}` (v0.4.2). `count` is every match, not the number listed; `truncated` is as in `search_page`; the keys and their meaning are the same as the MCP `query` filter reply. Text output (v0.4.2): the first line is `<count> element(s)` when `truncated` is false, and `<count> element(s) (showing <listed>)` when it is true, where `<listed>` is the number of elements printed, as the clash line `clashes: <total> (showing <listed>)` does; then one line per listed element, as before. (v0.5.0) Each hint is a line `hint: <hint>` after the first line.
 - `show` (v0.5.0): the details of one or more elements, as the MCP `query` tool gives them for `element`. Every reference is resolved before anything is printed; one that does not resolve, or that has no row, is the error `element reference '<REF>' does not resolve` (exit 1, nothing on stdout). `--json`: `{"elements": [ElementDetails, ...]}`, one entry per reference, in the order given. Text: for each element, the line that `search` prints for it, then these lines indented by two spaces: `description: <text>`, `object type: <text>` and `tag: <text>`, each only when the element has one; `bounds: ` and the box in metres as `info` prints it, or `bounds: none`; for a box shape `shape: drawn as its bounding box, because rvt-rs could not decode its shape`; and for each property set its name (followed by ` (from the type)` when it comes from the type), with one line `<name> = <value>` per property indented by four spaces. A value is printed as text without quotes, as a number, as `true` or `false`, or as `-` when it is null. An empty line separates two elements.
-- Help (v0.5.0): the help of `edit` ends with one example of every operation, in the JSON form that `--ops` takes, and says what the ids and the lengths mean.
+- `search --details` (v0.5.0): in place of its line, each listed element is printed as `show` prints it, with an empty line between the count (and hints) and the first, and between two elements; with `--json`, `elements` holds `ElementDetails` instead of `ElementRow`s. So one command answers questions such as "how high is each wall".
+- Help (v0.5.0): `plumb --help` ends with an example of every command that a user needs and with the keys of the JSON output, so that plumb can be used without a second help page. The help of `edit` ends with one example of every operation, in the JSON form that `--ops` takes, and says what the ids and the lengths mean.
 - `clash`: `--a` and `--b` are comma-separated type names for `Query::types` (`--a` default: every element). `--json`: the `ClashReport` (limit as given, default none), including `truncated` (v0.4.2). The text line `clashes: <total> (showing <listed>)` is unchanged; when `box_shapes > 0` the next line is `box shapes: <n> of these clashes involve an element drawn as its bounding box, so they are possible clashes`, and the line of such a clash ends with ` [box shape]`; then each hint is a line `hint: <hint>`, before the clashes (v0.5.0). A clash is a line `  <a> <-> <b>  Hard overlap 0.1500 m at (<x>, <y>, <z>)`, or `Clearance distance 0.0300 m` in the same place for a clearance violation (v0.5.0; both said `distance` until v0.4.3, which is 0 for every hard clash). `--fail-on-clash`: exit status 2 when `total > 0` (after printing).
 - `render`: calls `plumb_core::check_write_target(-o)` first (v0.4.1: on `Err`, exit 1 with `error: <message>` and nothing written), then writes the PNG of `Session::render`; prints the output path.
 - `edit`: (v0.5.0) the ops file is UTF-8, with or without a byte order mark, or UTF-16 (little or big endian) that starts with one, which is what Windows PowerShell writes; text that is neither is the error `cannot read ops file '<path>': ...`. Reads a JSON array of `EditOp`, applies it as one transaction, writes `-o` with `Session::save` (v0.4.2: when the ops list is empty or changes nothing, no transaction is recorded, so the input is written as its pristine bytes). (v0.4.3) The array is read through the strict JSON form of `EditOp`: an op given as an array, a key an op does not take, or a set_* op without `value`, is an error (exit 1, one `error:` line, which names the key when there is one, nothing written). `--json`: `{"changeset": Changeset, "entities": n}` where `n` is the saved file's entity count.

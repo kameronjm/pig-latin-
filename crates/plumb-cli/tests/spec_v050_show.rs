@@ -303,3 +303,176 @@ fn render_draws_a_clash() {
         assert!(stderr_of(&out).contains(message), "{}", stderr_of(&out));
     }
 }
+
+#[test]
+fn search_with_details_shows_every_match() {
+    let dir = TempDir::new("v050-search-details");
+    let (path, _) = model(&dir);
+    let file = arg(&path);
+    let filter = ["search", &file, "--type", "IfcWall", "--storey", "Level 1"];
+    let plain = common::json_line(&plumb(filter.iter().chain(&["--json"])));
+    let ids: Vec<String> = plain["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].to_string())
+        .collect();
+    assert_eq!(ids.len(), 4);
+
+    // As JSON: the page of the search with what `show` gives for each element.
+    let detailed = common::json_line(&plumb(filter.iter().chain(&["--details", "--json"])));
+    let mut show = vec!["show", &file, "--json"];
+    show.extend(ids.iter().map(String::as_str));
+    let shown = common::json_line(&plumb(&show));
+    assert_eq!(detailed["elements"], shown["elements"]);
+    assert_eq!(detailed["count"], 4);
+    assert_eq!(detailed["truncated"], false);
+    assert!(detailed.get("hints").is_none());
+
+    // As text: the count, then what `show` prints.
+    show.remove(2);
+    let expected = format!("4 element(s)\n\n{}", stdout_of(&plumb(&show)));
+    assert_eq!(
+        stdout_of(&plumb(filter.iter().chain(&["--details"]))),
+        expected
+    );
+
+    // The limit and the hints are those of the search.
+    let one = common::json_line(&plumb(filter.iter().chain(&[
+        "--details",
+        "--limit",
+        "1",
+        "--json",
+    ])));
+    assert_eq!(one["elements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&one["count"], &one["truncated"]),
+        (&4.into(), &true.into())
+    );
+    let none = plumb(["search", &file, "--type", "IfcPipe", "--details"]);
+    let text = stdout_of(&none);
+    assert!(
+        text.starts_with("0 element(s)\nhint: No element is of type 'IfcPipe'."),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 2);
+    let none = common::json_line(&plumb([
+        "search",
+        &file,
+        "--name",
+        "zzz",
+        "--details",
+        "--json",
+    ]));
+    assert_eq!(none["elements"], serde_json::json!([]));
+}
+
+#[test]
+fn properties_are_an_object() {
+    let dir = TempDir::new("v050-properties");
+    let (path, wall) = model(&dir);
+    let value = common::json_line(&plumb(["show", &arg(&path), &wall.to_string(), "--json"]));
+    let sets = value["elements"][0]["property_sets"].as_array().unwrap();
+    let set = sets
+        .iter()
+        .find(|s| s["name"] == "RvtElementRecordGeometry")
+        .unwrap();
+    assert_eq!(
+        set["properties"],
+        serde_json::json!({
+            "BodySource": "partition_element_record_bbox",
+            "Count": 3,
+            "Width": 0.25,
+            "External": true,
+            "Unknown": null
+        })
+    );
+}
+
+#[test]
+fn the_main_help_shows_every_command_in_a_form_that_works() {
+    let dir = TempDir::new("v050-main-help");
+    let (path, _) = write_model(&dir, "tower.rvt.ifc", &default_opts());
+    let edits = dir.file("edits.json");
+    std::fs::write(&edits, r#"[{"op":"set_name","id":609,"value":"N"}]"#).unwrap();
+    let help = stdout_of(&plumb(["--help"]));
+    let mut commands = std::collections::BTreeSet::new();
+    for line in help.lines().map(str::trim) {
+        if !(line.starts_with("plumb ") && line.contains("tower.rvt")) {
+            continue;
+        }
+        // Words in quotes belong together: every second piece between the quotes.
+        let words: Vec<String> = line
+            .split('"')
+            .enumerate()
+            .flat_map(|(i, piece)| match i % 2 {
+                0 => piece.split_whitespace().map(String::from).collect(),
+                _ => vec![piece.to_string()],
+            })
+            .skip(1)
+            .map(|word| match word.as_str() {
+                "tower.rvt" => arg(&path),
+                "edits.json" => arg(&edits),
+                w if w.ends_with(".ifc") || w.ends_with(".png") => arg(&dir.file(w)),
+                _ => word,
+            })
+            .collect();
+        commands.insert(words[0].clone());
+        let out = plumb(&words);
+        assert!(out.status.success(), "{line}: {}", stderr_of(&out));
+    }
+    let expected = [
+        "clash", "convert", "edit", "info", "render", "search", "show",
+    ];
+    assert_eq!(commands.into_iter().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn the_main_help_names_keys_that_the_json_output_has() {
+    fn keys(value: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map {
+                    out.insert(key.clone());
+                    keys(inner, out);
+                }
+            }
+            serde_json::Value::Array(list) => list.iter().for_each(|inner| keys(inner, out)),
+            _ => {}
+        }
+    }
+    let dir = TempDir::new("v050-main-help-keys");
+    let (path, _) = write_model(&dir, "m.ifc", &default_opts());
+    let file = arg(&path);
+    let help = stdout_of(&plumb(["--help"]));
+    let (_, json) = help.split_once("With --json").unwrap();
+    let mut command = "";
+    let mut seen = 0;
+    for line in json.lines().skip(1) {
+        // A line that starts a command has its name first; the others go on with the last one.
+        if line.starts_with("  ") && !line.starts_with("   ") {
+            command = line.split_whitespace().next().unwrap();
+        }
+        let args: &[&str] = match command {
+            "search" => &["search", &file, "--type", "IfcWall", "--json"],
+            "show" => &["show", &file, "687", "--json"],
+            "clash" => &[
+                "clash",
+                &file,
+                "--a",
+                "IfcDuctSegment",
+                "--b",
+                "IfcBeam",
+                "--json",
+            ],
+            other => panic!("no example for {other:?} in {line:?}"),
+        };
+        let mut found = std::collections::BTreeSet::new();
+        keys(&common::json_line(&plumb(args)), &mut found);
+        for key in line.split('"').skip(1).step_by(2) {
+            assert!(found.contains(key), "{command} has no {key:?}: {found:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 25, "{json}");
+}

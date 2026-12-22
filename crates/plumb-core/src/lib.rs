@@ -272,7 +272,7 @@ pub struct ModelSummary {
     pub spatial: usize,
     /// Metres per model unit.
     pub length_unit_scale: f64,
-    /// Building storeys with their elevations.
+    /// Building storeys with their elevations, metres (v0.5.0; in model units until v0.4.3).
     pub storeys: Vec<StoreyInfo>,
     /// Element counts per canonical type name.
     pub counts_by_type: Vec<(String, usize)>,

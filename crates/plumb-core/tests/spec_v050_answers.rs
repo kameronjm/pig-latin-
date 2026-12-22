@@ -310,7 +310,7 @@ fn a_filter_key_beside_the_filter_is_explained() {
     }
     assert_eq!(
         error(json!({"limits": 1})),
-        "unknown argument 'limits' for query; it takes element, filter and properties."
+        "unknown argument 'limits' for query; it takes element, filter, properties and bounds."
     );
 }
 
@@ -444,4 +444,41 @@ fn a_spatial_type_in_a_clash_set_is_not_blamed_when_another_filter_excludes_it()
     });
     assert_eq!(report.set_a, 0);
     assert!(report.hints.is_empty(), "{:?}", report.hints);
+}
+
+#[test]
+fn a_filter_can_ask_for_the_bounds_of_every_match() {
+    let data = [
+        element(100, "IFCWALL", Some((0.0, 1.0))),
+        element(200, "IFCWALL", Some((5.0, 2.0))),
+        element(300, "IFCWALL", None),
+    ]
+    .concat();
+    let mut tools = PlumbTools::new(open(&data));
+    let mut ask = |arguments: serde_json::Value| {
+        let reply = tools.call("query", arguments);
+        match &reply.content[0] {
+            Content::Text(text) => (reply.is_error, text.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (is_error, text) = ask(json!({"filter": {"types": ["IfcWall"]}, "bounds": true}));
+    assert!(!is_error, "{text}");
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = reply["elements"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["bounds"]["min"], json!([5.0, 0.0, 0.0]));
+    assert_eq!(rows[1]["bounds"]["max"], json!([7.0, 2.0, 2.0]));
+    assert!(rows[2]["bounds"].is_null() && rows[2].get("bounds").is_some());
+    assert!(rows[0].get("property_sets").is_none());
+    // The same as the details of the element.
+    let (_, one) = ask(json!({"element": "#200"}));
+    let one: serde_json::Value = serde_json::from_str(&one).unwrap();
+    assert_eq!(one["bounds"], rows[1]["bounds"]);
+    // Only when asked for, and only true or false.
+    let (_, text) = ask(json!({"filter": {"types": ["IfcWall"]}, "bounds": false}));
+    assert!(!text.contains("bounds"));
+    let (is_error, text) = ask(json!({"filter": {}, "bounds": "yes"}));
+    assert!(is_error);
+    assert_eq!(text, "bounds must be a boolean");
 }

@@ -2,7 +2,7 @@
 
 plumb opens Revit models without Revit, for you and for Claude. It reads `.rvt` files from Revit 2015 to 2027, finds clashes, draws pictures of the model, answers questions about it, and edits it with undo. Edits are saved as IFC. plumb never writes to a Revit file.
 
-It is one program with nothing else to install: a command line, and an MCP server with 5 tools for Claude Code or Claude Desktop.
+It is one program with a command line, and with an MCP server: that is how Claude Code and Claude Desktop use other programs. plumb itself never connects to the internet. When Claude uses it, the answers of plumb, such as names, properties and pictures, go to Claude as part of the chat.
 
 ![Isometric view of a three-storey building. Three ducts and the nine beams they run through are drawn in red, the ones on the lower storeys paler because walls and slabs hide them.](docs/images/clash.png)
 
@@ -10,15 +10,17 @@ It is one program with nothing else to install: a command line, and an MCP serve
 
 ## Start here
 
-**1. Build it.** You need [Rust](https://rustup.rs). On Windows, rustup also asks for the Visual Studio C++ build tools.
+**1. Build it.** There is no download yet. You need git and [Rust](https://rustup.rs). On Windows, the Rust installer also asks for the Visual Studio C++ build tools; say yes.
 
 ```
+git clone https://github.com/kameronjm/pig-latin- plumb
+cd plumb
 cargo build --release -p plumb-cli
 ```
 
-The program is `target/release/plumb`, or `target\release\plumb.exe` on Windows. The examples below write `plumb` for it, so put that folder on your PATH or type the full path.
+The program is now `target/release/plumb`, or `target\release\plumb.exe` on Windows. It is one file, and it needs nothing else to run. The examples below write `plumb` for it: put that folder on your PATH, or type the full path, in quotes if it has spaces.
 
-**2. Look at a model.**
+**2. Look at a model.** Here `model.rvt` stands for your own Revit or IFC file.
 
 ```
 plumb info model.rvt
@@ -33,7 +35,9 @@ plumb render model.rvt -o model.png
 claude mcp add plumb -- /full/path/to/plumb mcp
 ```
 
-For Claude Desktop, add this to `claude_desktop_config.json`. In JSON, a Windows path needs its backslashes doubled:
+On Windows, the path is like `C:\tools\plumb.exe`.
+
+For Claude Desktop, open Settings, Developer, Edit Config, and add this to the file. If it has `mcpServers` already, add only the `plumb` part inside. In JSON, a Windows path needs its backslashes doubled. Then restart Claude Desktop.
 
 ```json
 {
@@ -46,19 +50,19 @@ For Claude Desktop, add this to `claude_desktop_config.json`. In JSON, a Windows
 }
 ```
 
-Then ask, for example:
+Then ask, with the full path of the file the first time:
 
 - "Open C:\models\tower.rvt with plumb. What is in it?"
 - "Which ducts on level 2 run through beams? Show me the worst one."
 - "Set the fire rating of the stair walls to 1 HR and save the model as C:\models\checked.ifc."
 
-A large project takes a minute or more to read. Until it is ready, a tool says that it is still loading.
+A large project takes a minute or more to read. If Claude says that it is still loading, ask again a little later.
 
 ## How much to trust it
 
 plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs), which works out the file format without Autodesk's software. It does not get everything, and plumb tells you when it knows that something is missing.
 
-**Shapes.** Where rvt-rs cannot decode the shape of an element, the element is drawn as its bounding box. Then a clash with it is possible, not certain. `info` counts these elements, and every clash with one is marked. How many there are depends mostly on the Revit release. In 72 public sample projects:
+**Shapes.** Where rvt-rs cannot read the shape of an element, the element is drawn as its bounding box, the smallest upright box around it. Then a clash with it is possible, not certain. `info` counts these elements, and every clash with one is marked. How many there are depends mostly on the Revit release. In 72 public sample projects:
 
 | Revit release | Projects | Elements | Drawn as boxes |
 |---|---|---|---|
@@ -68,10 +72,10 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 **What is not read or done**
 
 - Family files (`.rfa`) open, but most of them look empty.
-- Only the last phase of a project is read. Revit's views, sheets, schedules and design options are not.
+- Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
 - Some projects come without storeys. `info` then names the properties that hold the level.
 - Openings are not cut out of walls and slabs. A pipe that passes through an opening is reported as a clash with the wall. A door or window is not checked against the wall it sits in.
-- Round shapes are drawn with flat sides, so two round ducts that just touch can be a fraction of a millimetre off.
+- Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin, so two ducts that only just touch can be missed.
 - A clash check says that two elements meet, and how far their bounding boxes reach into each other. It does not measure the common volume.
 
 Compare what matters with Revit itself before you act on it.
@@ -91,7 +95,7 @@ Compare what matters with Revit itself before you act on it.
 | `mcp` | Serves a model to Claude over MCP |
 | `bench` | Measures the time of each step |
 
-Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document. The exit status is 0, or 1 after an error.
+Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document (all commands but `render` and `mcp`). The exit status is 0, or 1 after an error.
 
 Reading a Revit project takes most of the time, and every command reads the file again. For several commands on a large project, convert it once and use the IFC file.
 
@@ -126,7 +130,7 @@ bounds: min (-0.400, -0.400, -0.250) max (24.400, 18.400, 10.250)
 undo depth: 0, redo depth: 0
 ```
 
-Lengths and positions are always given in metres, whatever unit the file uses.
+Everything that plumb prints, and every option, is in metres, whatever unit the file uses. Only a move in an edit is in the unit of the file, which `info` shows as `length unit`.
 
 ### search and show
 
@@ -144,7 +148,9 @@ $ plumb show office.ifc 687
     Reference = DUCT-L1-1
 ```
 
-You can refer to an element by its number in the file (`687` or `"#687"`), by its GlobalId, or, in a Revit model, by its Revit element id (`eid:493612`). Put a number with `#` in quotes, because most shells read `#` as a comment.
+`search --details` prints all of this for every element that it finds, which answers questions such as "how high is each wall?" with one command.
+
+You can refer to an element by its number in the file (`687` or `"#687"`), by its GlobalId (the code that IFC gives each element), or, in a Revit model, by its Revit element id (`eid:493612`). Put a number with `#` in quotes, because most shells read `#` as a comment.
 
 A question that finds nothing says why:
 
@@ -182,7 +188,7 @@ one-clash.png
 
 ![A red duct runs through a blue beam. The wall in front of them is pale, so that both show through it.](docs/images/one-clash.png)
 
-`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws any element in red, and pales the others so that it shows through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096.
+`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws any element in red and makes the others paler, so that you see it through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096.
 
 ### edit
 
@@ -209,7 +215,7 @@ set A: 6 element(s); set B: 93 element(s)
 clashes: 6 (showing 0)
 ```
 
-A move is in the model's own unit. This file uses millimetres, so the duct went up by half a metre, clear of its three beams.
+This file uses millimetres, so the duct went up by half a metre, clear of its three beams.
 
 A misspelled operation, key or id stops the edit before anything is written:
 
@@ -223,7 +229,7 @@ $ plumb edit office.ifc --ops wrong.json -o checked.ifc
 error: invalid ops JSON in 'wrong.json': unknown field `valeu`, expected `id` or `value` at line 1 column 48
 ```
 
-An edited model is written anew, so the text of the file changes in more places than the edit: numbers may be written in another form. An unedited one is copied byte for byte.
+plumb writes the whole file again after an edit, so its text changes in more places than the edit: a number can be written in another way. Without an edit, the file is copied as it is.
 
 ### convert
 
@@ -234,7 +240,7 @@ $ plumb convert fixtures/rvt/synthetic-2024.rvt -o model.rvt
 error: cannot write 'model.rvt': plumb never writes Revit files: 'model.rvt' is a Revit file name, so nothing was written; write IFC instead
 ```
 
-No command writes to a Revit file, or to a file with a Revit name. A file that plumb replaces stays as it was until the new one is complete, so a full disk does not destroy it.
+No command writes to a Revit file, or to a file with a Revit name. Any other file that has the name of the output is replaced without a question. It stays as it was until the new one is complete, so a full disk does not destroy it.
 
 ### mcp
 
@@ -242,13 +248,13 @@ No command writes to a Revit file, or to a file with a Revit name. A file that p
 
 | Tool | What Claude can do with it |
 |---|---|
-| `open` | Open a Revit or IFC file in place of the open one. Edits that are not saved keep it from doing so |
-| `query` | Get the overview, everything about one element, or a list of elements that match a filter, with their properties if wanted |
+| `open` | Open a Revit or IFC file in place of the open one. If that has edits that are not saved, it says so and waits for you to save or drop them |
+| `query` | Get the overview, everything about one element, or a list of elements that match a filter, with their properties and bounds if wanted |
 | `clash` | Check two sets of elements, chosen by type, name, storey or property, with a tolerance and a clearance |
 | `render` | Get a picture of the model, of single elements, or of a clash |
 | `edit` | Apply edits, undo, redo, and save as IFC. Each edit returns a picture of what changed |
 
-Edits stay in memory until they are saved. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.
+Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys.
 
 ### bench
 
@@ -258,28 +264,28 @@ Edits stay in memory until they are saved. An argument that a tool does not know
 
 Against [IfcOpenShell](https://ifcopenshell.org), the usual open-source library for IFC, on three Autodesk sample projects saved as IFC. Both programs answer the same question about the same file, each time in a new process. Times are the median of 5 runs on 4 cores of an Intel Xeon at 2.3 GHz.
 
-| Model (IFC size) | Job | plumb | IfcOpenShell | Memory |
+| Model (IFC size) | Job | plumb | IfcOpenShell | Memory, in this order |
 |---|---|---|---|---|
 | House (33 MB) | Open, count elements by type | 0.22 s | 0.84 s | 96 and 181 MB |
-| | Find the external walls | 0.20 s | 0.92 s | 69 and 181 MB |
+| | Find elements by a property | 0.20 s | 0.92 s | 69 and 181 MB |
 | | Make all triangles | 0.21 s | 5.90 s | 96 and 1,487 MB |
 | | Clash check, everything | 0.72 s | 5.79 s | 156 and 1,556 MB |
 | Structure (41 MB) | Open, count elements by type | 0.32 s | 0.92 s | 139 and 218 MB |
-| | Find the external walls | 0.28 s | 1.16 s | 110 and 219 MB |
+| | Find elements by a property | 0.28 s | 1.16 s | 110 and 219 MB |
 | | Make all triangles | 0.31 s | 4.23 s | 139 and 973 MB |
 | | Clash check, everything | 0.39 s | 4.50 s | 178 and 1,038 MB |
 | Ventilation (74 MB) | Open, count elements by type | 0.57 s | 1.58 s | 250 and 355 MB |
-| | Find the external walls | 0.60 s | 2.02 s | 199 and 355 MB |
+| | Find elements by a property | 0.60 s | 2.02 s | 199 and 355 MB |
 | | Make all triangles | 0.53 s | 9.73 s | 250 and 2,102 MB |
 | | Clash check, everything | 0.71 s | 10.45 s | 328 and 2,281 MB |
 
 IfcOpenShell does more in the last two jobs: it cuts openings out of walls. The ventilation model has none, so there the work is the same. [bench/compare_ifcopenshell.py](bench/compare_ifcopenshell.py) runs the comparison and says which settings of IfcOpenShell it uses.
 
-The answers agree. plumb reported every one of the 7,068 clashes that IfcOpenShell reported, except 26 doors and windows in their own wall. It reported 685 more. We measured the distance between the triangles of each of these pairs: 661 touch or cross, in 21 one element is inside the other, one is a refrigerator in a wall niche that plumb does not cut out, and in two the round ducts are 0.2 mm apart.
+The answers are close. plumb reported every one of the 7,068 clashes that IfcOpenShell reported, except 26 doors and windows in their own wall, which it leaves out. It reported 685 more. We measured the distance between the triangles of each of these pairs: 661 touch or cross. In 21, one element is inside the other. One is a refrigerator in a wall niche that plumb does not cut out. In two, round ducts are 0.2 mm apart.
 
 ## Development
 
-`cargo test --workspace` runs the tests. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the contract: it says exactly what every part does, and the tests check it. Every push is tested on Linux, Windows and macOS.
+`cargo test --workspace` runs the tests. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the contract: it says exactly what every part does, and the tests check it. Every pull request is tested on Linux, Windows and macOS.
 
 | Crate | What is in it |
 |---|---|
@@ -298,10 +304,10 @@ The answers agree. plumb reported every one of the 7,068 clashes that IfcOpenShe
 
 ## Credits
 
-Everything plumb knows about Revit files comes from [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) (Apache-2.0), used at version 0.29.0. The licences of all libraries in the program are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Reading Revit files is the work of [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) (Apache-2.0), used at version 0.29.0. The licences of all libraries in the program are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Revit is a trademark of Autodesk, Inc. plumb is not made or endorsed by Autodesk.
 
 ## License
 
-Not chosen yet.
+Not chosen yet. Until there is one, you may read the code, but not use it in your own work.

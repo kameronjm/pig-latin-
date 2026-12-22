@@ -358,10 +358,10 @@ fn info_json_lists_named_storeys_with_elevations() {
             Some(format!("Level {}", k + 1).as_str())
         );
         assert_eq!(st["global_id"].as_str().map(str::len), Some(22));
-        // Default model is in millimetres: elevation k * 3.5 m = k * 3500 model units.
+        // Elevations are in metres (v0.5.0), although the model is in millimetres.
         let elevation = st["elevation"].as_f64().expect("elevation");
         assert!(
-            (elevation - k as f64 * 3500.0).abs() < 1e-6,
+            (elevation - k as f64 * 3.5).abs() < 1e-9,
             "storey {k} elevation {elevation}"
         );
     }

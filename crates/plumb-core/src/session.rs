@@ -276,6 +276,11 @@ impl Session {
     /// Model overview.
     pub fn summary(&mut self) -> ModelSummary {
         let bounds = self.bounds();
+        // (v0.5.0) The index gives elevations in model units; the summary is in metres throughout.
+        let mut storeys = self.index.storeys();
+        for elevation in storeys.iter_mut().filter_map(|s| s.elevation.as_mut()) {
+            *elevation *= self.index.length_scale();
+        }
         ModelSummary {
             path: self
                 .path
@@ -288,7 +293,7 @@ impl Session {
             box_shapes: self.index.box_shapes(),
             spatial: self.index.spatial().len(),
             length_unit_scale: self.index.length_scale(),
-            storeys: self.index.storeys(),
+            storeys,
             counts_by_type: self.index.counts_by_type(),
             bounds,
             undo_depth: self.undo_depth(),
