@@ -72,6 +72,35 @@ impl<'a, 'm> Whole<'a, 'm> {
             away.min_by(f64::total_cmp)
         })
     }
+
+    /// The same, but only to what lies on that side of the point to which the unit vector `way` leads.
+    pub(crate) fn to_surface_ahead(&self, q: Vec3, way: Vec3, enough: f64) -> f64 {
+        // The part of a line that is ahead of the point.
+        let ahead = |[a, b]: Line| {
+            let [x, y] = [a, b].map(|p| dot(sub(p, q), way));
+            let between = || lerp(a, b, x / (x - y));
+            match (x >= 0.0, y >= 0.0) {
+                (true, true) => Some([a, b]),
+                (true, false) => Some([a, between()]),
+                (false, true) => Some([between(), b]),
+                (false, false) => None,
+            }
+        };
+        nearest(q, self.solid, enough, |t, v, n, _, _| {
+            let sides = (0..3).filter_map(|k| ahead([v[k], v[(k + 1) % 3]]));
+            let part: Vec<Vec3> = sides.flatten().collect();
+            let pieces = (2..part.len()).map(|k| [part[0], part[k - 1], part[k]]);
+            let places = pieces.map(|piece| point_tri(q, &piece, n));
+            let (at, far) = places.min_by(|x, y| x.1.total_cmp(&y.1))?;
+            if self.is_free(at, v, n) {
+                return Some(far);
+            }
+            let rims = self.rims_on(t);
+            let lines = rims.iter().filter_map(|&line| ahead(line));
+            let away = lines.map(|[a, b]| closest_seg_seg(q, q, a, b).2);
+            away.min_by(f64::total_cmp)
+        })
+    }
 }
 
 /// The distance from a point to the surface of a solid, or to those places on the surface of its
@@ -224,7 +253,7 @@ fn common_line(t: &[Vec3; 3], n: Vec3, u: &[Vec3; 3], m: Vec3) -> Option<Line> {
 fn free_pieces(solid: &Prep<'_>, [from, to]: Line, n: Vec3, m: Vec3, out: &mut Vec<Line>) {
     let whole = length(sub(to, from));
     let mut at = vec![0.0];
-    at.extend(crossings(from, to, solid, false));
+    at.extend(crossings(from, to, solid, false).iter().map(|x| x.0));
     at.push(1.0);
     for w in at.windows(2) {
         if (w[1] - w[0]) * whole <= SHORT {
@@ -245,9 +274,9 @@ fn free_pieces(solid: &Prep<'_>, [from, to]: Line, n: Vec3, m: Vec3, out: &mut V
     }
 }
 
-/// Where the segment from `p` to `q` meets the surface, as shares of its length, sorted. When only the
-/// `first` place is asked for, others may be missing.
-pub(crate) fn crossings(p: Vec3, q: Vec3, solid: &Prep<'_>, first: bool) -> Vec<f64> {
+/// Where the segment from `p` to `q` meets the surface, as shares of its length, sorted, and which
+/// triangle is there. When only the `first` place is asked for, others may be missing.
+pub(crate) fn crossings(p: Vec3, q: Vec3, solid: &Prep<'_>, first: bool) -> Vec<(f64, u32)> {
     let way = sub(q, p);
     let whole = dot(way, way);
     let mut out = Vec::new();
@@ -294,14 +323,14 @@ pub(crate) fn crossings(p: Vec3, q: Vec3, solid: &Prep<'_>, first: bool) -> Vec<
             let v = solid.corners(t);
             if let Some(x) = normal(&v).and_then(|n| seg_tri(p, q, &v, n)) {
                 let share = dot(sub(x, p), way) / whole;
-                out.push(share);
+                out.push((share, t));
                 if first {
                     end = share.min(end);
                 }
             }
         }
     }
-    out.sort_by(f64::total_cmp);
+    out.sort_by(|x, y| x.0.total_cmp(&y.0));
     out
 }
 
@@ -380,8 +409,9 @@ mod tests {
             out
         }
 
-        /// The distance to the nearest face between a full cell and one that is not.
-        fn to_faces(&self, q: Vec3) -> f64 {
+        /// The distance to the nearest face between a full cell and one that is not. With an axis and a
+        /// sign, only what lies on that side of the point counts.
+        fn to_faces(&self, q: Vec3, ahead: Option<(usize, f64)>) -> f64 {
             let mut best = f64::INFINITY;
             for c in self.each() {
                 for (k, step) in [(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)] {
@@ -395,6 +425,14 @@ mod tests {
                         face.max[k] = face.min[k];
                     } else {
                         face.min[k] = face.max[k];
+                    }
+                    match ahead {
+                        Some((i, sign)) if sign > 0.0 => face.min[i] = face.min[i].max(q[i]),
+                        Some((i, _)) => face.max[i] = face.max[i].min(q[i]),
+                        None => {}
+                    }
+                    if face.is_empty() {
+                        continue;
                     }
                     let to = [0, 1, 2].map(|i| q[i] - q[i].clamp(face.min[i], face.max[i]));
                     best = best.min(length(to));
@@ -413,7 +451,7 @@ mod tests {
             state ^= state << 17;
             (state >> 20) % n
         };
-        let mut places = 0;
+        let (mut places, mut farther) = (0, 0);
         for _ in 0..24 {
             let cells = Cells::random(&mut next);
             let mesh = cells.parts(&mut next);
@@ -429,13 +467,21 @@ mod tests {
                 let cell = cells.block(c, c);
                 let share = [0, 1, 2].map(|_| 0.001 + 0.001 * next(998) as f64);
                 let q = [0, 1, 2].map(|k| cell.min[k] + share[k] * (cell.max[k] - cell.min[k]));
-                let (found, right) = (whole.to_surface(q, 0.0), cells.to_faces(q));
+                let (found, right) = (whole.to_surface(q, 0.0), cells.to_faces(q, None));
                 // A place on a face that is less than `PROBE` behind a rim counts as free, too.
                 let slack = 1e-9 + PROBE * PROBE / right;
                 assert!((found - right).abs() < slack, "{found} instead of {right}");
+                let (axis, sign) = (next(3) as usize, [-1.0, 1.0][next(2) as usize]);
+                let mut way = [0.0; 3];
+                way[axis] = sign;
+                let found = whole.to_surface_ahead(q, way, 0.0);
+                let ahead = cells.to_faces(q, Some((axis, sign)));
+                let slack = 1e-9 + PROBE * PROBE / right;
+                assert!((found - ahead).abs() < slack, "{found} instead of {ahead}");
+                farther += usize::from(ahead > right + 1e-3);
                 places += 1;
             }
         }
-        assert!(places > 800, "{places}");
+        assert!(places > 800 && farther > 100, "{places} {farther}");
     }
 }

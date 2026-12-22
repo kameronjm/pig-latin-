@@ -10,11 +10,15 @@
 //! Places on the surface of each solid that lie inside the other are looked at. One that shows a
 //! lump, or a solid that is inside the other from one of its sides to the opposite one, is enough
 //! to keep the width.
+//!
+//! How deep a place is, is how far it is from the surface of the other solid. But a beam that is let
+//! into a plate by more than half of its thickness is nearer to the far side of the plate than to
+//! the one where it came in. So the ways straight in from there are followed, too.
 
 use crate::depth::PROBE;
 use crate::prep::{point_in, Prep};
-use crate::rims::{crossings, normal, triangles_in, Whole};
-use plumb_math::{cross, length, lerp, normalize, sub, Aabb, Vec3};
+use crate::rims::{crossings, normal, to_surface, triangles_in, Whole};
+use plumb_math::{cross, dot, length, lerp, normalize, sub, Aabb, Vec3};
 use std::collections::BTreeMap;
 
 /// A common part that is anywhere thicker than this share of its width is a lump.
@@ -26,8 +30,14 @@ const FILLED: f64 = 0.8;
 const AS_FAR: f64 = 0.95;
 /// What is nearer than this share of the way from the middle of a solid to its end is near.
 const NEAR: f64 = 0.5;
-/// Most triangles of each solid whose sides are looked at, and most places where one of them meets
-/// the other solid that are joined with each other.
+/// Two faces are on opposite sides of a solid when the cosine of the angle between the ways that they
+/// look is not more than this. Those at one of its corners are not.
+const OPPOSITE: f64 = -0.5;
+/// Between two faces that are more parallel than this, there is no place beside both.
+const PARALLEL: f64 = 1e-3;
+/// Most triangles of each solid whose sides are looked at, most places from which the ways straight
+/// in are followed, and most places where a triangle meets the other solid that are joined with each
+/// other.
 const MAX_TRIANGLES: usize = 128;
 const MAX_JOINED: usize = 4;
 
@@ -57,6 +67,7 @@ pub(crate) fn skin_depth(
     let of_b = thickest(b, a, &common, &on_b, lump)?;
     let thick = deepest(a, b, &corners[0], &on_a, of_a.max(of_b), lump)?;
     let thick = deepest(b, a, &corners[1], &on_b, thick, lump)?;
+    let thick = let_in(a, b, met, thick, lump)?;
     (thick > PROBE).then_some(thick)
 }
 
@@ -111,7 +122,7 @@ fn thickest(
         for k in 0..3 {
             let (from, to) = (v[k], v[(k + 1) % 3]);
             let mut at = vec![0.0];
-            at.extend(crossings(from, to, other.solid, false));
+            at.extend(crossings(from, to, other.solid, false).iter().map(|x| x.0));
             at.push(1.0);
             for w in at.windows(2) {
                 if (w[1] - w[0]) * length(sub(to, from)) > PROBE {
@@ -179,6 +190,61 @@ fn deepest(
     (thick < lump).then_some(thick)
 }
 
+/// How far one of the solids reaches straight into the other from the places where it came in, if
+/// that is more than `known`. Where it ends, what the other solid has beside it and behind it counts,
+/// but not what is still ahead.
+fn let_in(
+    a: &Whole<'_, '_>,
+    b: &Whole<'_, '_>,
+    met: &[(u32, u32, Vec3)],
+    known: f64,
+    lump: f64,
+) -> Option<f64> {
+    let mut thick = known;
+    let inside = |q: Vec3, p: &Whole<'_, '_>| {
+        point_in(q, p.solid) && to_surface(q, p.solid, 0.4 * PROBE) >= 0.5 * PROBE
+    };
+    let every = met.len().div_ceil(MAX_TRIANGLES).max(1);
+    for &(t, u, at) in met.iter().step_by(every) {
+        let (v, w) = (a.solid.corners(t), b.solid.corners(u));
+        let (Some(n), Some(m)) = (normal(&v), normal(&w)) else {
+            continue;
+        };
+        if !a.is_free(at, &v, n) || !b.is_free(at, &w, m) {
+            continue;
+        }
+        // Between the two faces there are four corners, and one of them is inside both solids. The
+        // place there is as far from the one face as from the other.
+        let ways = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)];
+        let beside = ways.iter().find_map(|&(s, r)| {
+            let (into_a, into_b) = (n.map(|x| s * x), m.map(|x| r * x));
+            let off = 1.0 + dot(into_a, into_b);
+            let start = [0, 1, 2].map(|k| at[k] + PROBE / off * (into_a[k] + into_b[k]));
+            let good = off > PARALLEL && inside(start, a) && inside(start, b);
+            good.then_some((start, into_a, into_b))
+        });
+        let Some((start, into_a, into_b)) = beside else {
+            continue;
+        };
+        for (p, other, way) in [(a, b, into_b), (b, a, into_a)] {
+            let ends = |x: &Whole<'_, '_>| {
+                let reach = 1.0 + length(x.solid.aabb.size());
+                end_of(x.solid, start, way, reach).map(|x| x.0)
+            };
+            let Some(far) = ends(p).filter(|&far| far > thick) else {
+                continue;
+            };
+            // Where `other` ends first, `p` goes through it.
+            if ends(other).is_some_and(|rest| rest > far) {
+                let end = [0, 1, 2].map(|k| start[k] + far * way[k]);
+                let back = way.map(|x| -x);
+                thick = thick.max(other.to_surface_ahead(end, back, thick));
+            }
+        }
+    }
+    (thick < lump).then_some(thick)
+}
+
 /// The size of a ball in the common part behind a place on the surface of `p`, whose normal there is
 /// `n`, or `known` when it is not larger than that. None where `p` goes all the way through `other`.
 fn behind(p: &Whole<'_, '_>, other: &Whole<'_, '_>, at: Vec3, n: Vec3, known: f64) -> Option<f64> {
@@ -191,8 +257,8 @@ fn behind(p: &Whole<'_, '_>, other: &Whole<'_, '_>, at: Vec3, n: Vec3, known: f6
     let way = n.map(|x| sign * x);
     // `p` ends somewhere behind the place. Beyond the end of `other` only a little is of interest.
     let reach = 1.0 + length(p.solid.aabb.size());
-    let end = end_of(other.solid, start(sign), way, reach).unwrap_or(reach) + PROBE;
-    let own = end_of(p.solid, start(sign), way, reach.min(end / FILLED)).map(|far| far + PROBE);
+    let end = end_of(other.solid, start(sign), way, reach).map_or(reach, |x| x.0) + PROBE;
+    let own = end_of(p.solid, start(sign), way, reach.min(end / FILLED)).map(|x| x.0 + PROBE);
     let thick = own.unwrap_or(end).min(end);
     let filled = own.is_some_and(|own| thick >= FILLED * own);
     if !filled && thick <= known {
@@ -225,8 +291,10 @@ fn behind(p: &Whole<'_, '_>, other: &Whole<'_, '_>, at: Vec3, n: Vec3, known: f6
 /// Whether `p` goes on, or ends as well, where `other` ends on two opposite sides of a point inside
 /// both, seen across `n`, along which `p` is `thick`. A flange that crosses another one does; a lug
 /// that sticks in a wall ends inside of it. But the sheet of a duct in a hole that is too small only
-/// follows the surface of that hole. So halfway between the two sides nothing else of the surface of
-/// `other` may be near, unless `other` is as thin there as `p`: then it is the same plate twice.
+/// follows the surface of that hole, and the web of a beam that is let into a plate at its edge only
+/// cuts the corner between two of its faces. So halfway between the two sides nothing else of the
+/// surface of `other` may be near, and the faces there must look away from each other, unless
+/// `other` is as thin there as `p`: then it is the same plate twice.
 fn goes_through(p: &Prep<'_>, other: &Whole<'_, '_>, from: Vec3, n: Vec3, thick: f64) -> bool {
     let least = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
     let mut axis = [0.0; 3];
@@ -234,38 +302,46 @@ fn goes_through(p: &Prep<'_>, other: &Whole<'_, '_>, from: Vec3, n: Vec3, thick:
     let u = normalize(cross(n, axis));
     let v = cross(n, u);
     // How far it is from one end of `other` to the opposite one, and from the place to halfway, if
-    // it ends no farther than `far` says for each way.
+    // it ends no farther than `far` says for each way. And whether the faces there look away from
+    // each other.
     let across = |at: Vec3, way: Vec3, far: &dyn Fn(Vec3) -> f64| {
         let back = way.map(|x| -x);
-        let ahead = end_of(other.solid, at, way, far(way))?;
-        let behind = end_of(other.solid, at, back, far(back))?;
-        Some((ahead + behind, 0.5 * (ahead - behind)))
+        let (ahead, t) = end_of(other.solid, at, way, far(way))?;
+        let (behind, u) = end_of(other.solid, at, back, far(back))?;
+        // A face may be turned inwards, but it looks to where the way leads out.
+        let looks = |t: u32, way: Vec3| {
+            let n = normal(&other.solid.corners(t))?;
+            Some(n.map(|x| x * dot(n, way).signum()))
+        };
+        let both = looks(t, way).zip(looks(u, back));
+        let opposite = both.is_some_and(|(n, m)| dot(n, m) <= OPPOSITE);
+        Some((ahead + behind, 0.5 * (ahead - behind), opposite))
     };
     let reach = 1.0 + length(p.aabb.size());
-    let own = |way: Vec3| end_of(p, from, way, reach).unwrap_or(reach) / AS_FAR;
+    let own = |way: Vec3| end_of(p, from, way, reach).map_or(reach, |x| x.0) / AS_FAR;
     let as_thin = |at: Vec3| {
         let whole = across(at, n, &|_| thick / FILLED);
-        whole.is_some_and(|(whole, _)| FILLED * whole <= thick)
+        whole.is_some_and(|(whole, ..)| FILLED * whole <= thick)
     };
     [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0)]
         .iter()
         .any(|&(s, t)| {
             let way = normalize([0, 1, 2].map(|k| s * u[k] + t * v[k]));
-            across(from, way, &own).is_some_and(|(whole, to_halfway)| {
+            across(from, way, &own).is_some_and(|(whole, to_halfway, opposite)| {
                 let halfway = [0, 1, 2].map(|k| from[k] + to_halfway * way[k]);
                 let near = 0.5 * NEAR * whole;
-                other.to_surface(halfway, near) >= near || as_thin(halfway)
+                opposite && other.to_surface(halfway, near) >= near || as_thin(halfway)
             })
         })
 }
 
-/// How far it is from a point inside a solid to where the solid ends, along a unit vector, or None
-/// when that is more than `far`. What comes first may be the surface of one of its parts inside of
-/// another.
-fn end_of(solid: &Prep<'_>, from: Vec3, way: Vec3, far: f64) -> Option<f64> {
+/// How far it is from a point inside a solid to where the solid ends, along a unit vector, and which
+/// of its triangles is there, or None when that is more than `far`. What comes first may be the
+/// surface of one of its parts inside of another.
+fn end_of(solid: &Prep<'_>, from: Vec3, way: Vec3, far: f64) -> Option<(f64, u32)> {
     let at = |s: f64| [0, 1, 2].map(|k| from[k] + s * way[k]);
     let several = solid.ix.several_parts(solid.mesh);
     let met = crossings(from, at(far), solid, !several);
-    let mut met = met.iter().map(|share| share * far);
-    met.find(|&s| !several || !point_in(at(s + PROBE), solid))
+    let mut met = met.iter().map(|&(share, t)| (share * far, t));
+    met.find(|&(s, _)| !several || !point_in(at(s + PROBE), solid))
 }

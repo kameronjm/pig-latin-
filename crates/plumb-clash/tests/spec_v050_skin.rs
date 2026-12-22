@@ -286,6 +286,92 @@ fn a_joist_that_is_a_little_too_high_for_the_steel_beam_that_it_ends_in() {
     assert_depth("a joist through the web", &steel, &joist, 0.05);
 }
 
+/// A plate of 80 mm with its top at z = 0, from `start` to where a leg stands on it, 0.5 m high.
+fn plate_with_a_leg(start: f64) -> Mesh {
+    together(&[
+        cuboid([start, -3.0, -0.08], [1.0, 3.0, 0.0]),
+        cuboid([1.0, -3.0, -0.08], [1.08, 3.0, 0.5]),
+    ])
+}
+
+/// An I-beam, a tube, a duct and a solid beam along x, all with a height and width of 0.25 m, whose
+/// lower side is at `z`.
+fn beams_at(z: f64, x: [f64; 2]) -> [(&'static str, Mesh); 4] {
+    let up = |m: Mesh| placed(&m, [0.0; 2], [0.0, 0.0, z + 0.125]);
+    let i_beam = placed(
+        &i_beam(0.25, 0.25, 0.0253, 0.0153, x),
+        [0.0; 2],
+        [0.0, 0.0, 0.125],
+    );
+    [
+        ("an I-beam", up(i_beam)),
+        ("a tube", up(duct(0.125, 0.006, x))),
+        ("a duct", up(duct(0.125, 0.001, x))),
+        (
+            "a solid beam",
+            up(cuboid([x[0], -0.125, -0.125], [x[1], 0.125, 0.125])),
+        ),
+    ]
+}
+
+#[test]
+fn a_beam_let_into_a_plate_by_more_than_half_is_as_deep_as_it_is_let_in() {
+    // The end of the beam also reaches 5 mm into the leg, so what they have in common is 0.25 m high,
+    // but thin everywhere. The lower side of the beam comes nearer and nearer to that of the plate.
+    let plate = plate_with_a_leg(-3.0);
+    for deep in [0.041, 0.05, 0.06, 0.062] {
+        for (what, beam) in beams_at(-deep, [-1.0, 1.005]) {
+            assert_depth(&format!("{what}, let in by {deep} m"), &plate, &beam, deep);
+        }
+    }
+    // When it is let in by less than half, the end is the deepest: it is in the plate and in the leg.
+    for deep in [0.002_f64, 0.01, 0.03] {
+        for (what, beam) in beams_at(-deep, [-1.0, 1.005]) {
+            let what = format!("{what}, let in by {deep} m");
+            assert_depth(&what, &plate, &beam, deep.hypot(0.005));
+        }
+    }
+}
+
+#[test]
+fn a_beam_let_into_a_plate_at_its_edge_does_not_go_through_it() {
+    // The web leaves the plate through its top and through its end, and those two are not opposite
+    // each other. A beam that goes on below the plate is as deep as the plate is thick.
+    for start in [-0.99, -0.9, -0.3, 0.2, 0.5, 0.6, 0.7, 0.75] {
+        let plate = plate_with_a_leg(start);
+        for (what, beam) in beams_at(-0.06, [-1.0, 1.005]) {
+            let what = format!("{what} in a plate from x = {start}");
+            assert_depth(&what, &plate, &beam, 0.06);
+        }
+    }
+}
+
+#[test]
+fn a_duct_that_ends_just_before_the_far_side_of_a_wall_is_as_deep_as_its_hole_is_narrow() {
+    // It came in through the near side, 199.5 mm away, but the surface of the hole is beside it.
+    let around_x = |m: &Mesh| placed(m, [0.0, PI / 2.0], [0.0; 3]);
+    let wall = around_x(&hollow(&square(1.0), &square(0.1), [0.0, 0.2]));
+    for more in [0.0005, 0.002] {
+        for sheet in [0.0005, 0.001, 0.005] {
+            for end in [0.05, 0.15, 0.1995] {
+                let what = format!("sheet {sheet} m, hole {more} m too small, end at {end} m");
+                let duct = duct(0.1 + more, sheet, [-0.5, end]);
+                assert_depth(&what, &wall, &duct, more * 2.0_f64.sqrt());
+            }
+        }
+    }
+}
+
+#[test]
+fn two_steel_beams_that_meet_at_a_corner_reach_as_far_into_each_other_as_they_do() {
+    // Each ends at the axis of the other. Their flanges lie in one plane and are 7.8 mm thick, but
+    // each beam is half a flange too long.
+    let half = 0.0665;
+    let along_x = i_beam(0.203, 2.0 * half, 0.0078, 0.0058, [0.0, 3.0]);
+    let along_y = placed(&along_x, [PI / 2.0, 0.0], [0.0; 3]);
+    assert_depth("a corner of steel beams", &along_x, &along_y, half);
+}
+
 #[test]
 fn a_sliver_at_the_edge_of_a_board_is_as_deep_as_it_is_thick() {
     // The notch in this board leaves 0.05 mm of it beside the ceiling board that lies in the notch.
