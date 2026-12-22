@@ -167,10 +167,13 @@ fn nearest(
     best
 }
 
-/// The unit normal of a triangle that is not degenerate.
+/// The unit normal of a triangle, unless its height over its longest side is at most `EPS`: then it is
+/// a segment, and what rounding leaves of its normal leads anywhere.
 pub(crate) fn normal(v: &[Vec3; 3]) -> Option<Vec3> {
-    let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
-    (length(n) > EPS * EPS).then(|| normalize(n))
+    let [a, b, c] = [(0, 1), (0, 2), (1, 2)].map(|(i, k)| sub(v[k], v[i]));
+    let n = cross(a, b);
+    let longest = dot(a, a).max(dot(b, b)).max(dot(c, c));
+    (dot(n, n) > EPS * EPS * longest).then(|| normalize(n))
 }
 
 /// The triangles of a mesh whose boxes reach the box, in the order of the hierarchy.
@@ -190,6 +193,58 @@ pub(crate) fn triangles_in(p: &Prep<'_>, zone: &Aabb) -> Vec<u32> {
         out.extend(p.ix.bvh.leaf(node).iter().copied().filter(near));
     }
     out
+}
+
+/// Whether a point is nearer than `room` to a triangle of a solid, be it one inside of it, where parts
+/// of it meet.
+pub(crate) fn is_at_triangle(q: Vec3, solid: &Prep<'_>, room: f64) -> bool {
+    let zone = Aabb { min: q, max: q }.inflate(room);
+    triangles_in(solid, &zone).into_iter().any(|t| {
+        let v = solid.corners(t);
+        normal(&v).is_some_and(|n| point_tri(q, &v, n).1 < room)
+    })
+}
+
+/// The triangles of a mesh whose boxes the segment from `p` to `q` comes as near as `room`.
+pub(crate) fn triangles_at(solid: &Prep<'_>, p: Vec3, q: Vec3, room: f64) -> Vec<u32> {
+    let way = sub(q, p);
+    let mut out = Vec::new();
+    let mut nodes = vec![0];
+    while let Some(n) = nodes.pop() {
+        let node = &solid.ix.bvh.nodes[n];
+        if enters(p, way, &node.bounds, room).is_none() {
+            continue;
+        }
+        if !node.is_leaf() {
+            nodes.extend([node.right as usize, n + 1]);
+            continue;
+        }
+        let near = |t: &u32| {
+            let bounds = Aabb::from_points(&solid.corners(*t));
+            enters(p, way, &bounds, room).is_some()
+        };
+        out.extend(solid.ix.bvh.leaf(node).iter().copied().filter(near));
+    }
+    out
+}
+
+/// Where the segment that leads from `p` along `way` comes as near to a box as `room`, as a share of
+/// its length, if it does.
+fn enters(p: Vec3, way: Vec3, b: &Aabb, room: f64) -> Option<f64> {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for k in 0..3 {
+        let (min, max) = (b.min[k] - room - p[k], b.max[k] + room - p[k]);
+        if way[k] == 0.0 {
+            if min > 0.0 || max < 0.0 {
+                return None;
+            }
+        } else {
+            let (s, t) = (min / way[k], max / way[k]);
+            lo = lo.max(s.min(t));
+            hi = hi.min(s.max(t));
+        }
+    }
+    (lo <= hi).then_some(lo)
 }
 
 /// The lines in which others of the solid meet its triangle `t` in the zone, as far as they lie on
@@ -283,23 +338,7 @@ pub(crate) fn crossings(p: Vec3, q: Vec3, solid: &Prep<'_>, first: bool) -> Vec<
     if whole <= 0.0 {
         return out;
     }
-    // Where the segment comes into a box, if it does.
-    let enters = |b: &Aabb| {
-        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-        for k in 0..3 {
-            let (min, max) = (b.min[k] - EPS - p[k], b.max[k] + EPS - p[k]);
-            if way[k] == 0.0 {
-                if min > 0.0 || max < 0.0 {
-                    return None;
-                }
-            } else {
-                let (s, t) = (min / way[k], max / way[k]);
-                lo = lo.max(s.min(t));
-                hi = hi.min(s.max(t));
-            }
-        }
-        (lo <= hi).then_some(lo)
-    };
+    let enters = |b: &Aabb| enters(p, way, b, EPS);
     let nodes = &solid.ix.bvh.nodes;
     let mut end = 1.0;
     let mut todo: Vec<(f64, usize)> = enters(&nodes[0].bounds)

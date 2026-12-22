@@ -105,3 +105,29 @@ fn an_overlap_of_exactly_the_tolerance_is_reported_whatever_the_rounding() {
     assert_eq!(run(&a, &b, 0.0, None).len(), 1);
     assert_eq!(run(&a, &b, 1e-6, None).len(), 0);
 }
+
+#[test]
+fn an_overlap_that_is_shown_as_the_tolerance_is_reported() {
+    // A depth is shown rounded to a micrometre: 9.9996 mm as 0.01 m, and 9.9994 mm as 0.009999 m.
+    let a = cuboid([0.0; 3], [1.0; 3]);
+    for (depth, tolerance, count) in [
+        (0.009_999_6, 0.01, 1),
+        (0.009_999_4, 0.01, 0),
+        (0.009_999_4, 0.009_999, 1),
+        (0.010_000_4, 0.01, 1),
+        (0.010_000_4, 0.010_001, 0),
+        // A tolerance with more digits than are shown is still met by the depth itself.
+        (0.010_000_4, 0.010_000_4, 1),
+        (0.010_000_3, 0.010_000_4, 0),
+    ] {
+        let b = cuboid([0.0, 0.0, 1.0 - depth], [1.0, 1.0, 2.0]);
+        for clashes in [
+            run(&a, &b, tolerance, None),
+            run(&b, &a, tolerance, None),
+            // Not deep enough is not apart: it is no clearance violation either.
+            run(&a, &b, tolerance, Some(0.5)),
+        ] {
+            assert_eq!(clashes.len(), count, "{depth} at {tolerance}");
+        }
+    }
+}

@@ -59,7 +59,8 @@ pub struct ClashTest {
     pub set_a: Vec<ElemId>,
     /// Empty means single-set test over `set_a`.
     pub set_b: Vec<ElemId>,
-    /// (v0.5.0) Hard clashes need an overlap >= tolerance - 1e-9 (if > 0); see `overlap`.
+    /// (v0.5.0) Hard clashes need an overlap >= tolerance - 1e-9 (if > 0), as it is or rounded to a
+    /// micrometre; see `overlap`.
     pub tolerance: f64,
     /// Clearance distance; only Some(c) with c > 0 enables clearance checks.
     pub clearance: Option<f64>,
@@ -216,12 +217,12 @@ impl<'a> ClashEngine<'a> {
             // so it is never negative. The depth never exceeds it, so a box too thin for the
             // tolerance is dropped before the depth is worked out.
             let box_overlap = inter.size().into_iter().fold(f64::INFINITY, f64::min);
-            if test.tolerance > 0.0 && box_overlap < test.tolerance - 1e-9 {
+            if falls_short(box_overlap, test.tolerance) {
                 return None;
             }
             let closed = self.is_closed(x) && self.is_closed(y);
             let overlap = depth::overlap(&self.prep(x), &self.prep(y), box_overlap, closed);
-            if test.tolerance > 0.0 && overlap < test.tolerance - 1e-9 {
+            if falls_short(overlap, test.tolerance) {
                 return None;
             }
             let point = if inter.is_empty() {
@@ -252,6 +253,18 @@ impl<'a> ClashEngine<'a> {
             point: plumb_math::lerp(p1, p2, 0.5),
         })
     }
+}
+
+/// Whether a hard clash is left out because it is not deep enough. (v0.5.0) A depth is shown rounded
+/// to a micrometre, and one that is shown as the tolerance itself is not left out for the rest.
+fn falls_short(overlap: f64, tolerance: f64) -> bool {
+    let shown = (overlap * 1e6).round() / 1e6;
+    let deepest = if shown.is_finite() {
+        overlap.max(shown)
+    } else {
+        overlap
+    };
+    tolerance > 0.0 && deepest < tolerance - 1e-9
 }
 
 /// Unordered pairs of items whose (inflated) boxes overlap, found by

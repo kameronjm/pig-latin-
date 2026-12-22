@@ -1,16 +1,17 @@
 //! How deep a hard clash is (v0.5.0): the narrowest width of the common part of two meshes, or how
 //! deep one lies in the other when the common part is only a skin (see [`crate::skin`]).
 //!
-//! The common part of two closed solids is cut off by where their surfaces meet, so its corners
-//! are the end points of the segments in which triangles of the two meshes meet (or the corners
-//! of their common polygon, for triangles in one plane), and the vertices of each mesh that lie
-//! inside the other. Its width along a direction is how far those corners spread along it.
+//! The common part of two closed solids is cut off by where their surfaces meet, so its corners are
+//! the ends of the segments in which triangles of the two meshes meet, points in which they meet,
+//! and the vertices of each mesh inside the other. Where the solids only touch, and share no space
+//! beside such a place, it is no corner. Its width along a direction is how far the corners spread
+//! along it.
 //! Every search goes through the hierarchies of [`crate::prep`], never through all pairs.
 
 use crate::bvh::{Node, LEAF_SIZE};
 use crate::prep::{overlaps_eps, point_in, used_vertices, Prep};
-use crate::prim::{tri_finite, EPS};
-use crate::rims::to_surface;
+use crate::prim::{closest_seg_seg, point_tri, seg_tri, tri_finite, EPS};
+use crate::rims::{is_at_triangle, to_surface, triangles_at, triangles_in};
 use crate::skin::skin_depth;
 use plumb_math::{cross, dot, length, normalize, sub, Aabb, Mesh, Vec3};
 use std::collections::BTreeMap;
@@ -26,8 +27,19 @@ const MAX_EDGE_NORMALS: usize = 8;
 /// How far (m) behind a place where two surfaces meet it is looked whether the solids share space
 /// there. Solids that reach into each other by less only touch.
 pub(crate) const PROBE: f64 = 2e-5;
-/// Most places that are looked at.
-const MAX_PLACES: usize = 512;
+/// Most places of one kind that are looked at to find out whether two solids share space.
+const MAX_PLACES: usize = 16_384;
+
+/// What is not farther away (m) than this is in the same place.
+const SAME: f64 = 1e-6;
+/// The sine of the angle between a line and a face that it runs along is not more than this.
+const ALONG: f64 = 1e-4;
+/// How far (m) from a point where faces meet it is looked whether the solids share space there: a
+/// point as far as `PROBE` from the planes of all of them is the farther away, the sharper the
+/// corner is.
+const NEAR: f64 = 100.0 * PROBE;
+/// Most planes of each solid that are looked at where faces meet in a point.
+const MAX_AT_CORNER: usize = 8;
 
 /// Two unit directions closer than this (per coordinate) count as the same direction. A direction
 /// and its opposite are the same direction here, since the width does not depend on the sign.
@@ -45,20 +57,15 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
     let mut hits = Hits::default();
     walk(a, b, &common, &mut hits);
     let Hits {
-        points,
-        in_a,
-        in_b,
-        places,
-        ..
+        in_a, in_b, inside, ..
     } = &mut hits;
-    let of_a = add_inside(a, b, &common, places, in_a);
-    let of_b = add_inside(b, a, &common, places, in_b);
-    points.extend(of_a.iter().chain(&of_b));
-    if hits.points.is_empty() || !share_space(a, b, &hits) {
+    let of_a = add_inside(a, b, &common, inside, in_a);
+    let of_b = add_inside(b, a, &common, inside, in_b);
+    let both = Both::of(a, b);
+    if !share_space(&both, &hits) {
         // The surfaces only touch, be it all around, as a door in a hole of its size.
         return 0.0;
     }
-    sort_points(&mut hits.points);
     hits.in_a.sort_unstable();
     hits.in_a.dedup();
     hits.in_b.sort_unstable();
@@ -75,61 +82,383 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
         let edges = crossings(&dirs);
         dirs.extend(crossings(&edges));
     }
+    dirs.splice(..0, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let mut points: Vec<Vec3> = hits.points.clone();
+    points.extend(of_a.iter().chain(&of_b));
+    sort_points(&mut points);
     // Widths are measured from the first corner, so that the subtraction keeps its digits far
     // from the origin.
-    let origin = hits.points[0];
-    let rel: Vec<Vec3> = hits.points.iter().map(|&p| sub(p, origin)).collect();
-    let mut width = box_overlap;
-    for d in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        .into_iter()
-        .chain(dirs)
-    {
-        // Corners at the end of the range of numbers have no width that can be computed.
-        let spread = spread(&rel, d);
-        if spread.is_finite() {
-            width = width.min(spread);
-        }
-    }
+    let origin = points[0];
+    let corners = Corners::new([a, b], both, &hits, [&of_a, &of_b], origin);
+    let width = corners.width(&dirs, box_overlap);
+    let rel: Vec<Vec3> = points.iter().map(|&p| sub(p, origin)).collect();
+    let width = width.unwrap_or_else(|| {
+        // The solids share space only where that is hard to see.
+        let widths = dirs.iter().map(|&d| spread(&rel, d));
+        let known = widths.filter(|w| w.is_finite());
+        known.fold(box_overlap, f64::min)
+    });
     let to_middle = middle(&rel);
     let centre = [0, 1, 2].map(|k| origin[k] + to_middle[k]);
     skin_depth(a, b, centre, &hits.met, &[of_a, of_b], width).unwrap_or(width)
+}
+
+/// Two solids, the one with fewer triangles first: most points that are looked at are outside of
+/// that one, which takes less time to tell.
+struct Both<'a, 'm> {
+    few: &'a Prep<'m>,
+    many: &'a Prep<'m>,
+}
+
+impl<'a, 'm> Both<'a, 'm> {
+    fn of(a: &'a Prep<'m>, b: &'a Prep<'m>) -> Both<'a, 'm> {
+        let (few, many) = if a.mesh.triangles.len() <= b.mesh.triangles.len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        Both { few, many }
+    }
+
+    /// Whether a ball as large as `PROBE` around the point lies in both solids.
+    fn hold(&self, q: Vec3) -> bool {
+        let in_box = |p: &Prep<'_>| (0..3).all(|k| q[k] >= p.aabb.min[k] && q[k] <= p.aabb.max[k]);
+        let clear = |p: &Prep<'_>| to_surface(q, p, 0.4 * PROBE) >= 0.5 * PROBE;
+        in_box(self.few)
+            && in_box(self.many)
+            && point_in(q, self.few)
+            && point_in(q, self.many)
+            && clear(self.few)
+            && clear(self.many)
+    }
+
+    /// Whether the solids share space in one of the four corners between two planes that meet at a
+    /// place, or on one of the two sides of a plane that is given twice. The point that is looked at
+    /// is `PROBE` away from both planes, so it is far from the place where they are almost
+    /// parallel: right beside it the solids share next to nothing.
+    fn beside(&self, place: Vec3, n: Vec3, m: Vec3) -> bool {
+        let ways = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        ways.iter().any(|&(s, t)| {
+            // This way leads equally fast away from both planes: `off` for each step of 1.
+            let way = [0, 1, 2].map(|k| s * n[k] + t * m[k]);
+            let off = 1.0 + s * t * dot(n, m);
+            off > 1e-12 && self.hold([0, 1, 2].map(|k| place[k] - PROBE / off * way[k]))
+        })
+    }
 }
 
 /// Whether two solids whose surfaces meet have space in common, or only touch. Next to a place
 /// where two faces meet there are four corners between their planes, and next to a common part of
 /// two faces in one plane its two sides: one of them lies inside both solids when they share
 /// space. Which one does not depend on the way that the faces are turned, but it is most often the
-/// one behind both. The point that is looked at is `PROBE` away from both planes, so it is far from
-/// the place where the faces are almost parallel: right beside it the solids share next to nothing.
-/// A ball as large as `PROBE` must fit there.
-fn share_space(a: &Prep<'_>, b: &Prep<'_>, hits: &Hits) -> bool {
-    // Most of the points are outside of the solid with fewer triangles, which takes less time.
-    let (few, many) = if a.mesh.triangles.len() <= b.mesh.triangles.len() {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let in_box =
-        |q: Vec3, p: &Prep<'_>| (0..3).all(|k| q[k] >= p.aabb.min[k] && q[k] <= p.aabb.max[k]);
-    let clear = |q: Vec3, p: &Prep<'_>| to_surface(q, p, 0.4 * PROBE) >= 0.5 * PROBE;
-    let in_both = |q: Vec3| {
-        in_box(q, few)
-            && in_box(q, many)
-            && point_in(q, few)
-            && point_in(q, many)
-            && clear(q, few)
-            && clear(q, many)
-    };
-    let every = hits.places.len().div_ceil(MAX_PLACES).max(1);
-    hits.places.iter().step_by(every).any(|&(place, n, m)| {
-        let ways = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
-        ways.iter().any(|&(s, t)| {
-            // This way leads equally fast away from both planes: `off` for each step of 1.
-            let way = [0, 1, 2].map(|k| s * n[k] + t * m[k]);
-            let off = 1.0 + s * t * dot(n, m);
-            off > 1e-12 && in_both([0, 1, 2].map(|k| place[k] - PROBE / off * way[k]))
+/// one behind both. Two finely meshed solids can touch in very many places and share space in only
+/// a few, so those where that is likely are looked at first, however many others there are.
+fn share_space(both: &Both<'_, '_>, hits: &Hits) -> bool {
+    [&hits.through, &hits.inside, &hits.places]
+        .into_iter()
+        .any(|places| {
+            let every = places.len().div_ceil(MAX_PLACES).max(1);
+            let mut some = places.iter().step_by(every);
+            some.any(|&(place, n, m)| both.beside(place, n, m))
         })
-    })
+}
+
+/// The corners of the common part. Where the solids only touch, they share no space, and what would
+/// be a corner there is none: a column that goes through a wall and stands against another face of
+/// it is not wider in the wall for that. To find out takes time, so it is done only for those on
+/// which the width depends.
+struct Corners<'a, 'm> {
+    solids: [&'a Prep<'m>; 2],
+    both: Both<'a, 'm>,
+    /// Where the places are measured from.
+    origin: Vec3,
+    /// Those that have common space beside them.
+    sure: Vec<Vec3>,
+    /// Those that were not looked at yet.
+    open: Vec<Open>,
+}
+
+/// Places that are corners of the common part if there is common space beside them.
+#[derive(Clone, Copy)]
+enum Open {
+    /// The ends of a line in which two triangles meet.
+    Line([Vec3; 2]),
+    /// A point in which two triangles meet, or a corner of one solid that is inside the other.
+    Point([Vec3; 1]),
+}
+
+impl Open {
+    fn places(&self) -> &[Vec3] {
+        match self {
+            Open::Line(ends) => ends,
+            Open::Point(place) => place,
+        }
+    }
+}
+
+impl<'a, 'm> Corners<'a, 'm> {
+    /// Those of the pairs of triangles that meet, and those of each solid inside the other.
+    fn new(
+        solids: [&'a Prep<'m>; 2],
+        both: Both<'a, 'm>,
+        hits: &Hits,
+        inside: [&[Vec3]; 2],
+        origin: Vec3,
+    ) -> Corners<'a, 'm> {
+        let (mut sure, mut open, mut points) = (Vec::new(), Vec::new(), Vec::new());
+        let mut start = 0;
+        for &(end, how) in &hits.ends {
+            let places = &hits.points[start..end];
+            start = end;
+            // Where the common part has a corner, a face of the one solid meets one of the other that
+            // is not in the same plane.
+            if how == Meet::Flat {
+                continue;
+            }
+            let from = places[0];
+            match farthest(places, |p| length(sub(p, from))) {
+                Some(to) if how == Meet::Through => sure.extend([from, to]),
+                Some(to) => open.push(Open::Line([from, to])),
+                None => points.push(from),
+            }
+        }
+        points.extend(inside[0].iter().chain(inside[1]));
+        sort_points(&mut sure);
+        sort_points(&mut points);
+        open.extend(points.into_iter().map(|q| Open::Point([q])));
+        Corners {
+            solids,
+            both,
+            origin,
+            sure,
+            open,
+        }
+    }
+
+    /// The least width of the common part along one of the directions, or `most` if none is less.
+    /// None if no corner of it is found.
+    fn width(mut self, dirs: &[Vec3], most: f64) -> Option<f64> {
+        // Without the open ones it is at most as wide as with them. So the directions in which it is
+        // narrow then are looked at first.
+        let least = |&d: &Vec3| {
+            let [low, high] = self.ends(d);
+            ((high - low).max(0.0), d)
+        };
+        let mut dirs: Vec<(f64, Vec3)> = dirs.iter().map(least).collect();
+        dirs.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut width = most;
+        for (least, d) in dirs {
+            if least >= width {
+                break;
+            }
+            // Corners at the end of the range of numbers have no width that can be computed.
+            let along = self.along(d, width);
+            if along.is_finite() {
+                width = width.min(along);
+            }
+        }
+        (!self.sure.is_empty()).then_some(width)
+    }
+
+    /// How far a place is along a direction.
+    fn far(&self, p: Vec3, d: Vec3) -> f64 {
+        dot(sub(p, self.origin), d)
+    }
+
+    /// How far the sure ones reach along a direction.
+    fn ends(&self, d: Vec3) -> [f64; 2] {
+        let far = self.sure.iter().map(|&p| self.far(p, d));
+        far.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        })
+    }
+
+    /// How wide the common part is along a direction. Once it is known to be as wide as `enough`,
+    /// the rest is not looked at.
+    fn along(&mut self, d: Vec3, enough: f64) -> f64 {
+        let [mut low, mut high] = self.ends(d);
+        // First to where the direction leads, then back.
+        for sign in [1.0, -1.0] {
+            let end = |low: f64, high: f64| if sign > 0.0 { high } else { -low };
+            // The open ones that are farther than the sure ones, the farthest one last.
+            let mut beyond: Vec<(f64, usize)> = Vec::new();
+            for (i, open) in self.open.iter().enumerate() {
+                let far = open.places().iter().map(|&p| sign * self.far(p, d));
+                let far = far.fold(f64::NEG_INFINITY, f64::max);
+                if far > end(low, high) {
+                    beyond.push((far, i));
+                }
+            }
+            beyond.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let mut seen = Vec::new();
+            while let Some((far, i)) = beyond.pop() {
+                if high - low >= enough || far <= end(low, high) {
+                    break;
+                }
+                seen.push(i);
+                let known = self.sure.len();
+                self.look_at(self.open[i]);
+                for &p in &self.sure[known..] {
+                    let far = self.far(p, d);
+                    (low, high) = (low.min(far), high.max(far));
+                }
+            }
+            seen.sort_unstable();
+            for i in seen.into_iter().rev() {
+                self.open.swap_remove(i);
+            }
+        }
+        high - low
+    }
+
+    /// Adds those of the places to the sure ones that have common space beside them.
+    fn look_at(&mut self, open: Open) {
+        match open {
+            Open::Line([from, to]) => self.look_along(from, to),
+            Open::Point([q]) => {
+                // A corner of one solid that is far enough inside the other one is sure.
+                let is_inside = !self.solids.iter().all(|p| is_at_triangle(q, p, PROBE));
+                if is_inside || self.at_corner(q) {
+                    self.sure.push(q);
+                }
+            }
+        }
+    }
+
+    /// Adds the ends of those parts of a line in which two triangles meet that have common space
+    /// beside them. It may be an edge of both solids, so all their faces that it runs along count.
+    /// Where one of these begins or ends, or another one meets the line, what is beside it changes.
+    fn look_along(&mut self, from: Vec3, to: Vec3) {
+        let whole = length(sub(to, from));
+        let way = normalize(sub(to, from));
+        let along = |p: Vec3| dot(sub(p, from), way).clamp(0.0, whole);
+        let mut faces: Vec<([Vec3; 3], Vec3)> = Vec::new();
+        let mut ends = vec![0.0, whole];
+        for p in self.solids {
+            for t in triangles_at(p, from, to, SAME) {
+                let v = p.corners(t);
+                let Some((n, _)) = unit_normal(&v) else {
+                    continue;
+                };
+                for k in 0..3 {
+                    let (at, _, off) = closest_seg_seg(from, to, v[k], v[(k + 1) % 3]);
+                    ends.extend((off <= SAME).then(|| along(at)));
+                    let aside = length(cross(sub(v[k], from), way));
+                    ends.extend((aside <= SAME).then(|| along(v[k])));
+                }
+                ends.extend(seg_tri(from, to, &v, n).map(along));
+                if dot(n, way).abs() <= ALONG {
+                    faces.push((v, n));
+                }
+            }
+        }
+        ends.sort_by(f64::total_cmp);
+        for w in ends.windows(2).filter(|w| w[1] - w[0] > SAME) {
+            let place = |x: f64| lerp_point(from, to, x / whole);
+            let at = place(0.5 * (w[0] + w[1]));
+            let mut normals: Vec<Vec3> = Vec::new();
+            for &(v, n) in &faces {
+                if point_tri(at, &v, n).1 <= SAME {
+                    push_new(&mut normals, n);
+                }
+            }
+            let beside = |i: usize, k: usize| self.both.beside(at, normals[i], normals[k]);
+            if (0..normals.len()).any(|i| (0..i).any(|k| beside(i, k))) {
+                self.sure.extend([place(w[0]), place(w[1])]);
+            }
+        }
+    }
+
+    /// Whether there is common space beside a point: in one of the eight corners between the planes
+    /// of three faces that meet there.
+    fn at_corner(&self, q: Vec3) -> bool {
+        let zone = Aabb { min: q, max: q }.inflate(SAME);
+        let mut normals: Vec<Vec3> = Vec::new();
+        for p in self.solids {
+            // Any three faces of a pointed tip have such a point in common, so some are enough.
+            let most = normals.len() + MAX_AT_CORNER;
+            for t in triangles_in(p, &zone) {
+                let v = p.corners(t);
+                let Some((n, _)) = unit_normal(&v) else {
+                    continue;
+                };
+                if normals.len() < most && point_tri(q, &v, n).1 <= SAME {
+                    push_new(&mut normals, n);
+                }
+            }
+        }
+        match normals[..] {
+            [n] => return self.both.beside(q, n, n),
+            [n, m] => return self.both.beside(q, n, m),
+            _ => {}
+        }
+        for (k, &l) in normals.iter().enumerate() {
+            for (j, &m) in normals[..k].iter().enumerate() {
+                for &n in &normals[..j] {
+                    // The point as far from all three planes, on the one side of each or on the other.
+                    let across = [cross(m, l), cross(l, n), cross(n, m)];
+                    let whole = dot(n, across[0]);
+                    let ways = (0..8).map(|i: u32| {
+                        let sign = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
+                        [0, 1, 2].map(|x| {
+                            let sum = sign(0) * across[0][x] + sign(1) * across[1][x];
+                            PROBE / whole * (sum + sign(2) * across[2][x])
+                        })
+                    });
+                    // It is far away where the planes are almost parallel to one line.
+                    let mut near = ways.filter(|&w| length(w) <= NEAR);
+                    if near.any(|w| self.both.hold([0, 1, 2].map(|x| q[x] + w[x]))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// How two triangles lie that meet.
+#[derive(Clone, Copy, PartialEq)]
+enum Meet {
+    /// Each of them has corners on both sides of the plane of the other one. If they meet in a line,
+    /// a face of each solid leads through the other face there, so there is common space beside it.
+    Through,
+    /// Both are in one plane.
+    Flat,
+    /// At least one of them ends where they meet.
+    End,
+}
+
+impl Meet {
+    fn of(t: &Tri, u: &Tri) -> Meet {
+        let (Some((n, _)), Some((m, _))) = (t.normal, u.normal) else {
+            return Meet::End;
+        };
+        let off = [(t, u, m), (u, t, n)].map(|(t, u, m)| t.v.map(|p| dot(sub(p, u.v[0]), m)));
+        let is_through =
+            |d: &[f64; 3]| d.iter().any(|&d| d > PROBE) && d.iter().any(|&d| d < -PROBE);
+        if off.iter().all(is_through) {
+            Meet::Through
+        } else if off.iter().flatten().all(|d| d.abs() <= SAME) {
+            Meet::Flat
+        } else {
+            Meet::End
+        }
+    }
+}
+
+/// Adds the normal of a plane, unless one that is parallel to it is known.
+fn push_new(normals: &mut Vec<Vec3>, n: Vec3) {
+    if !normals.iter().any(|m| dot(*m, n).abs() > 1.0 - 1e-9) {
+        normals.push(n);
+    }
+}
+
+/// The place that is the farthest one, if it is not in the same place as what is not far at all.
+fn farthest(places: &[Vec3], far: impl Fn(Vec3) -> f64) -> Option<Vec3> {
+    let far = places.iter().map(|&p| (far(p), p));
+    let far = far.max_by(|p, q| p.0.total_cmp(&q.0));
+    far.filter(|far| far.0 > SAME).map(|far| far.1)
 }
 
 /// Sorts the corners and drops exact repeats: a corner found by several pairs of triangles is
@@ -242,7 +571,7 @@ fn split_edges(edges: &[(u32, u32)], points: &[Vec3]) -> Vec<(u32, u32)> {
 /// What the walk over two hierarchies collects.
 #[derive(Default)]
 struct Hits {
-    /// Corners of the common part found so far.
+    /// The corners of what two triangles that meet have in common, one pair after the other.
     points: Vec<Vec3>,
     /// Triangles of `a` that meet a triangle of `b`.
     in_a: Vec<u32>,
@@ -250,10 +579,19 @@ struct Hits {
     in_b: Vec<u32>,
     /// Which triangle of `a` meets which one of `b`, and the middle of what they have in common.
     met: Vec<(u32, u32, Vec3)>,
-    /// Places where the surfaces meet, with the normals of the faces there; for a corner of one
-    /// solid inside the other, a place close to it on the face and the normal of that twice.
-    places: Vec<(Vec3, Vec3, Vec3)>,
+    /// Where in `points` the corners of each of these pairs end, and how the two lie.
+    ends: Vec<(usize, Meet)>,
+    /// The middle of what those have in common that lead through each other, with both normals.
+    through: Vec<Place>,
+    /// The same for all other pairs.
+    places: Vec<Place>,
+    /// For each face with a corner inside the other solid, a place on it close to that corner.
+    inside: Vec<Place>,
 }
+
+/// A place where two solids may share space, with the normals of a face of each there, or with that
+/// of one face twice.
+type Place = (Vec3, Vec3, Vec3);
 
 /// Records the pairs of leaves under the node pair `(na, nb)` whose boxes overlap, as node
 /// indices `(leaf of a, leaf of b)`.
@@ -316,11 +654,18 @@ fn walk(a: &Prep<'_>, b: &Prep<'_>, common: &Aabb, hits: &mut Hits) {
                 let first = hits.points.len();
                 if overlaps_eps(&p.bounds, &q.bounds) && tri_points(p, q, &mut hits.points) {
                     let at = middle(&hits.points[first..]);
+                    let how = Meet::of(p, q);
                     hits.in_a.push(p.id);
                     hits.in_b.push(q.id);
                     hits.met.push((p.id, q.id, at));
+                    hits.ends.push((hits.points.len(), how));
                     if let (Some((n, _)), Some((m, _))) = (p.normal, q.normal) {
-                        hits.places.push((at, n, m));
+                        let places = if how == Meet::Through {
+                            &mut hits.through
+                        } else {
+                            &mut hits.places
+                        };
+                        places.push((at, n, m));
                     }
                 }
             }
@@ -382,7 +727,7 @@ fn add_inside(
     p: &Prep<'_>,
     other: &Prep<'_>,
     common: &Aabb,
-    places: &mut Vec<(Vec3, Vec3, Vec3)>,
+    places: &mut Vec<Place>,
     tris: &mut Vec<u32>,
 ) -> Vec<Vec3> {
     let inside: Vec<u32> = used_vertices(p.ix)
