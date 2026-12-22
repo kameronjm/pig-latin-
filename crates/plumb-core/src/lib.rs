@@ -156,12 +156,17 @@ fn is_revit_candidate(candidate: &str) -> bool {
 
 /// Rule 3 (v0.4.2): `file` is the end of the chain of `path`. Refused when it is an existing regular
 /// file whose first 8 bytes are `plumb_rvt::CFB_MAGIC`, or when it cannot be opened or read. A
-/// handle that is not a regular file is not read.
+/// handle that is not a regular file is not read. The standard output may be open for writing only
+/// (v0.5.0): macOS then does not let it be read by its name, which says nothing about its contents.
 fn check_content(path: &std::path::Path, file: &std::path::Path) -> Result<(), CoreError> {
     if !std::fs::metadata(file).is_ok_and(|meta| meta.is_file()) {
         return Ok(());
     }
-    let mut handle = open_read_only(file).map_err(|e| unreadable(path, e))?;
+    let mut handle = match open_read_only(file) {
+        Ok(handle) => handle,
+        Err(_) if is_stdout_path(path) => return Ok(()),
+        Err(e) => return Err(unreadable(path, e)),
+    };
     if !handle
         .metadata()
         .map_err(|e| unreadable(path, e))?

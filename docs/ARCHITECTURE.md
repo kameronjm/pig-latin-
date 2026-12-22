@@ -1250,7 +1250,7 @@ Until v0.4.3 a save emptied the target first and then wrote to it, so a full dis
 
 So a save needs room for the old and the new file at once, and other hard links to the old file keep the old contents. It protects against errors, not against a power cut: nothing is synced to the disk by force. What `write` returns is returned.
 
-A path that names the program's own standard output (`is_stdout_path`: `/dev/stdout`, `/dev/fd/1` or `/proc/self/fd/1`, compared as text, on unix) is written to that stream, whatever it is, after the checks of rule 1: `>>` keeps what the file had, and there is no temporary file. When the reader has closed it, the save is an error. In plumb-cli everything that `gen`, `convert`, `edit` and `render` say about the file, text or JSON, goes to stderr then, so the stream holds the file and nothing else.
+A path that names the program's own standard output (`is_stdout_path`: `/dev/stdout`, `/dev/fd/1` or `/proc/self/fd/1`, compared as text, on unix) is written to that stream, whatever it is, after the checks of rule 1: `>>` keeps what the file had, and there is no temporary file. When the reader has closed it, the save is an error. On Linux the name is a link to the file that the shell opened, so the rules for Revit files hold for it; macOS does not say which file it is, so there they cannot. In plumb-cli everything that `gen`, `convert`, `edit` and `render` say about the file, text or JSON, goes to stderr then, so the stream holds the file and nothing else.
 
 A save that a signal stops (Ctrl-C, kill) can leave a `.plumb-*.tmp` file behind, and an incomplete file when it is written in place or to a stream. A file that is written in place changes for its other hard links too.
 

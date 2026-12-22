@@ -227,6 +227,9 @@ fn a_save_stopped_by_a_signal_keeps_the_text_written_so_far() {
     }
 }
 
+/// Only Linux: there the name of the standard output is a link to the file that it goes to. macOS
+/// does not say which file that is, and does not let it be read.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_revit_rules_come_first_for_the_standard_output() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
