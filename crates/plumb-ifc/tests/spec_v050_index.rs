@@ -732,3 +732,64 @@ fn the_first_material_of_an_element_counts() {
     let index = IfcIndex::build(&f);
     assert_eq!(materials_of(&index, &f, 12), [plain("Concrete")]);
 }
+
+#[test]
+fn openings_are_those_of_the_element_and_of_the_whole_it_is_a_part_of() {
+    let opening =
+        |id: EntityId| format!("#{id}=IFCOPENINGELEMENT('{}',$,'O',$,$,$,$,$);\n", gid(id));
+    let voids = |rel: EntityId, host: EntityId, opening: EntityId| {
+        format!(
+            "#{rel}=IFCRELVOIDSELEMENT('{}',$,$,$,#{host},#{opening});\n",
+            gid(rel)
+        )
+    };
+    let aggregates = |rel: EntityId, whole: EntityId, part: EntityId| {
+        format!(
+            "#{rel}=IFCRELAGGREGATES('{}',$,$,$,#{whole},(#{part}));\n",
+            gid(rel)
+        )
+    };
+    let mut body = String::new();
+    for id in [10, 11, 12, 13] {
+        body.push_str(&wall(id, "'W'", "$"));
+    }
+    for id in [20, 21, 22, 23] {
+        body.push_str(&opening(id));
+    }
+    // The wall #10 has the openings #21 and #20, in that order, #20 named twice; its layer #11 has
+    // #22 of its own. #23 is claimed by #12 first, so it is not one of #13.
+    body.push_str(&voids(30, 10, 21));
+    body.push_str(&voids(31, 10, 20));
+    body.push_str(&voids(32, 10, 20));
+    body.push_str(&voids(33, 11, 22));
+    body.push_str(&voids(34, 12, 23));
+    body.push_str(&voids(35, 13, 23));
+    body.push_str(&aggregates(40, 10, 11));
+    let file = file("IFC4", &body);
+    let index = IfcIndex::build(&file);
+    assert_eq!(index.openings(10), [21, 20]);
+    assert_eq!(index.openings(11), [22, 21, 20]);
+    assert_eq!(index.openings(12), [23]);
+    assert!(index.openings(13).is_empty());
+    assert!(index.openings(20).is_empty() && index.openings(999).is_empty());
+}
+
+#[test]
+fn openings_end_in_a_loop_of_parts() {
+    // Two walls that are each a part of the other: malformed, but it must end.
+    let body = format!(
+        "{}{}#20=IFCOPENINGELEMENT('{}',$,'O',$,$,$,$,$);\n\
+         #30=IFCRELVOIDSELEMENT('{}',$,$,$,#11,#20);\n\
+         #40=IFCRELAGGREGATES('{}',$,$,$,#10,(#11));\n#41=IFCRELAGGREGATES('{}',$,$,$,#11,(#10));\n",
+        wall(10, "'A'", "$"),
+        wall(11, "'B'", "$"),
+        gid(20),
+        gid(30),
+        gid(40),
+        gid(41)
+    );
+    let file = file("IFC4", &body);
+    let index = IfcIndex::build(&file);
+    assert_eq!(index.openings(10), [20]);
+    assert_eq!(index.openings(11), [20]);
+}

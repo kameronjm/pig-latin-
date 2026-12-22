@@ -1288,8 +1288,8 @@ fn surface_model_single_open_face_has_its_area() {
 }
 
 #[test]
-fn surface_model_inner_bound_is_ignored() {
-    // Outer 2 x 2 square with a 1 x 1 hole: the hole is ignored, area 4.
+fn surface_model_inner_bound_is_a_hole() {
+    // (v0.5.0) Outer 2 x 2 square with a 1 x 1 hole: area 3.
     let f = model(&[
         pt3(1, 0.0, 0.0, 0.0),
         pt3(2, 2.0, 0.0, 0.0),
@@ -1307,7 +1307,7 @@ fn surface_model_inner_bound_is_ignored() {
         "#14=IFCOPENSHELL((#13));".to_string(),
         "#15=IFCSHELLBASEDSURFACEMODEL((#14));".to_string(),
     ]);
-    close(item(&f, 15).surface_area(), 4.0);
+    close(item(&f, 15).surface_area(), 3.0);
 }
 
 #[test]
@@ -1561,15 +1561,16 @@ fn mapped_item_target_translation_is_scaled_to_metres() {
 }
 
 #[test]
-fn boolean_difference_returns_first_operand_only() {
-    // Subtraction is not computed: the result is the first operand, a 2-cube (volume 8).
+fn boolean_difference_cuts_the_second_operand_out() {
+    // (v0.5.0) The unit cube takes a corner off the 2-cube: volume 8 - 1, and the same area,
+    // because the notch has as much surface as it takes away.
     let f = model(&[
         pt3(1, 0.0, 0.0, 0.0),
         bbox_item(2, 1, 2.0, 2.0, 2.0),
         bbox_item(3, 1, 1.0, 1.0, 1.0),
         "#4=IFCBOOLEANRESULT(.DIFFERENCE.,#2,#3);".to_string(),
     ]);
-    assert_solid(&item(&f, 4), 8.0, 24.0);
+    assert_solid(&item(&f, 4), 7.0, 24.0);
 }
 
 #[test]
@@ -1597,8 +1598,8 @@ fn boolean_union_appends_both_operands() {
 }
 
 #[test]
-fn boolean_clipping_result_ignores_second_operand() {
-    // The second operand is a half-space, which is not meshable here; the first operand is returned.
+fn boolean_clipping_result_ignores_a_second_operand_that_cannot_be_read() {
+    // The second operand is a half-space without a surface; the first operand is returned.
     let f = model(&[
         pt3(1, 0.0, 0.0, 0.0),
         bbox_item(2, 1, 2.0, 2.0, 2.0),

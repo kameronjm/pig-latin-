@@ -2,7 +2,7 @@
 
 use crate::curve::{curve_points, MERGE_TOL};
 use crate::place::{operator2d, optional_axis2};
-use crate::util::{ent, is_absent, nonneg_length, seg_count, target, State};
+use crate::util::{ent, is_absent, list, nonneg_length, seg_count, target, State};
 use crate::{GeomError, GeomOptions};
 use plumb_math::Mat4;
 use plumb_step::{EntityId, StepFile, Value};
@@ -18,6 +18,40 @@ pub(crate) fn profile(
     st.nested(id, |st| {
         let pts = shape(file, id, opts, st)?;
         Ok(clean_outline(pts))
+    })
+}
+
+/// The holes of a profile (v0.5.0), each counter-clockwise, after its Position: the inner curves of
+/// an IfcArbitraryProfileDefWithVoids, also through an IfcDerivedProfileDef. The other profiles
+/// have none; the sections of pipes and hollow beams count as solid. A hole whose curve cannot be
+/// read is left out.
+pub(crate) fn holes(
+    file: &StepFile,
+    id: EntityId,
+    opts: &GeomOptions,
+    st: &mut State,
+) -> Result<Vec<Vec<[f64; 2]>>, GeomError> {
+    st.nested(id, |st| {
+        let e = ent(file, id)?;
+        if e.is("IFCARBITRARYPROFILEDEFWITHVOIDS") {
+            let curves = list(id, e.arg(3), "InnerCurves")?;
+            Ok(curves
+                .iter()
+                .filter_map(Value::as_ref_id)
+                .filter_map(|curve| curve_points(file, curve, opts, st).ok())
+                .map(|points| clean_outline(points.iter().map(|p| [p[0], p[1]]).collect()))
+                .filter(|outline| outline.len() >= 3)
+                .collect())
+        } else if e.is("IFCDERIVEDPROFILEDEF") {
+            let parent = target(file, id, e.arg(2), "ParentProfile")?.id;
+            let op = operator2d(file, target(file, id, e.arg(3), "Operator")?.id, opts)?;
+            Ok(holes(file, parent, opts, st)?
+                .into_iter()
+                .map(|hole| clean_outline(hole.into_iter().map(|p| apply2(&op, p)).collect()))
+                .collect())
+        } else {
+            Ok(Vec::new())
+        }
     })
 }
 

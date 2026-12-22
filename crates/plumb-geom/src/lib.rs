@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! plumb-geom: IFC geometry to world-space triangle meshes in metres.
 
+mod boolean;
 mod curve;
+mod cut;
 mod item;
 mod place;
 mod product;
@@ -9,6 +11,7 @@ mod profile;
 mod tri;
 mod util;
 
+pub use cut::cut_openings;
 pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{EntityId, StepFile};
 use rayon::prelude::*;

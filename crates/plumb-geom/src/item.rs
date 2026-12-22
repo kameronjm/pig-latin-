@@ -1,9 +1,11 @@
-//! Representation items: solids, faceted and tessellated surfaces, mapped items, booleans and
-//! primitives. Each item is meshed in its own representation space, in metres.
+//! Representation items: solids, faceted and tessellated surfaces, mapped items and primitives.
+//! Booleans are in `boolean`. Each item is meshed in its own representation space, in metres.
 
+use crate::boolean::boolean;
 use crate::curve::curve_points;
+use crate::cut::{cut_openings, without_holes};
 use crate::place::{axis2, frame, operator3d, optional_axis2};
-use crate::profile::{ellipse, profile};
+use crate::profile::{ellipse, holes, profile};
 use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
 use crate::util::{
     append_mesh, coord_list, coords, ent, invalid, is_absent, list, nonneg_length, seg_count,
@@ -50,6 +52,10 @@ fn item_body(
         "IFCPOLYGONALFACESET" => polygonal_face_set(file, id, e, ls),
         "IFCMAPPEDITEM" => mapped(file, id, e, opts, st),
         "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => boolean(file, id, e, opts, st),
+        "IFCCSGSOLID" => {
+            let root = target(file, id, e.arg(0), "TreeRootExpression")?.id;
+            item(file, root, opts, st)
+        }
         "IFCBOUNDINGBOX" => bounding_box(file, id, e, ls),
         "IFCBLOCK" => block(file, id, e, opts),
         "IFCRIGHTCIRCULARCYLINDER" => cylinder(file, id, e, opts),
@@ -187,14 +193,29 @@ fn extruded(
         return Ok(Mesh::new());
     }
     let v = scale(dir, depth / dir_len);
-    let bottom: Vec<Vec3> = outline.iter().map(|p| [p[0], p[1], 0.0]).collect();
-    let top: Vec<Vec3> = bottom.iter().map(|p| add(*p, v)).collect();
-    let mut mesh = prism(&bottom, &top, &caps);
+    let mut mesh = swept_outline(&outline, &caps, v);
+    // (v0.5.0) The holes of the profile go through the solid.
+    let through: Vec<Mesh> = holes(file, swept.id, opts, st)?
+        .iter()
+        .map(|hole| swept_outline(hole, &crate::tri::triangulate_polygon(hole), v))
+        .collect();
+    if !through.is_empty() {
+        mesh = cut_openings(&mesh, &through);
+    }
     if let Some(m) = position {
         mesh.transform(&m);
     }
     orient_outward(&mut mesh);
     Ok(mesh)
+}
+
+/// The solid that a counter-clockwise outline in the xy plane sweeps along `v`, turned outwards.
+fn swept_outline(outline: &[[f64; 2]], caps: &[[u32; 3]], v: Vec3) -> Mesh {
+    let bottom: Vec<Vec3> = outline.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let top: Vec<Vec3> = bottom.iter().map(|p| add(*p, v)).collect();
+    let mut mesh = prism(&bottom, &top, caps);
+    orient_outward(&mut mesh);
+    mesh
 }
 
 /// Outward-oriented mesh of an IfcClosedShell or IfcOpenShell (or connected face set).
@@ -207,7 +228,8 @@ fn shell_mesh(file: &StepFile, shell: &Entity, ls: f64) -> Result<Mesh, GeomErro
     Ok(mesh)
 }
 
-/// Triangulates one face: its outer bound (or its first bound), reversed for `.F.`.
+/// Triangulates one face: its outer bound (or its first bound), reversed for `.F.`, without the
+/// inside of its other bounds (v0.5.0).
 fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<(), GeomError> {
     let bounds = list(face.id, face.arg(0), "face bounds")?;
     let resolved = bounds
@@ -228,7 +250,19 @@ fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<
     if reversed {
         pts.reverse();
     }
-    append_loop(mesh, lp.id, &pts)
+    let inner = resolved
+        .iter()
+        .filter(|b| b.id != bound.id)
+        .map(|b| {
+            let inner = target(file, b.id, b.arg(0), "face loop")?;
+            loop_points(file, inner, ls)
+        })
+        .collect::<Result<Vec<Vec<Vec3>>, GeomError>>()?;
+    if inner.is_empty() {
+        append_loop(mesh, lp.id, &pts)
+    } else {
+        append_mesh(mesh, lp.id, &without_holes(&pts, &inner))
+    }
 }
 
 /// The points of an IfcPolyLoop.
@@ -361,6 +395,7 @@ fn polygonal_face_set(
     let count = coords_list.len();
     let pn = pn_map(id, e.arg(3), count)?;
     let mut triangles = Vec::new();
+    let mut pierced = Mesh::new();
     for f in list(id, e.arg(2), "Faces")?.iter() {
         let face = target(file, id, Some(f), "face")?;
         let refs = list(face.id, face.arg(0), "CoordIndex")?;
@@ -372,6 +407,24 @@ fn polygonal_face_set(
             globals.push(map_index(face.id, n, pn.as_deref(), count)?);
         }
         let pts: Vec<Vec3> = globals.iter().map(|&g| coords_list[g as usize]).collect();
+        if face.is("IFCINDEXEDPOLYGONALFACEWITHVOIDS") {
+            // (v0.5.0) The pieces beside the holes get vertices of their own.
+            let mut inner: Vec<Vec<Vec3>> = Vec::new();
+            for hole in list(face.id, face.arg(1), "InnerCoordIndices")?.iter() {
+                let refs = list(face.id, Some(hole), "InnerCoordIndices")?;
+                let mut points = Vec::with_capacity(refs.len());
+                for v in refs.iter() {
+                    let n = v
+                        .as_i64()
+                        .ok_or_else(|| invalid(face.id, "face index must be an integer"))?;
+                    let k = map_index(face.id, n, pn.as_deref(), count)?;
+                    points.push(coords_list[k as usize]);
+                }
+                inner.push(points);
+            }
+            append_mesh(&mut pierced, id, &without_holes(&pts, &inner))?;
+            continue;
+        }
         for t in loop_triangles(&pts) {
             triangles.push([
                 globals[t[0] as usize],
@@ -380,10 +433,12 @@ fn polygonal_face_set(
             ]);
         }
     }
-    Ok(Mesh {
+    let mut mesh = Mesh {
         positions: coords_list,
         triangles,
-    })
+    };
+    append_mesh(&mut mesh, id, &pierced)?;
+    Ok(mesh)
 }
 
 /// IfcMappedItem: the mapped representation transformed by Target * Origin.
@@ -403,29 +458,6 @@ fn mapped(
     let items = list(rep.id, rep.arg(3), "Items")?;
     let mut mesh = collect_items(file, rep.id, &items, opts, st)?;
     mesh.transform(&op.mul(&origin));
-    Ok(mesh)
-}
-
-/// IfcBooleanResult: DIFFERENCE and INTERSECTION give the first operand, UNION both.
-fn boolean(
-    file: &StepFile,
-    id: EntityId,
-    e: &Entity,
-    opts: &GeomOptions,
-    st: &mut State,
-) -> Result<Mesh, GeomError> {
-    let union = match e.arg(0).and_then(Value::as_enum) {
-        Some("UNION") => true,
-        Some("DIFFERENCE") | Some("INTERSECTION") => false,
-        _ => return Err(invalid(id, "unknown boolean operator")),
-    };
-    let first = target(file, id, e.arg(1), "FirstOperand")?.id;
-    let mut mesh = item(file, first, opts, st)?;
-    if union {
-        let second = target(file, id, e.arg(2), "SecondOperand")?.id;
-        let part = item(file, second, opts, st)?;
-        append_mesh(&mut mesh, id, &part)?;
-    }
     Ok(mesh)
 }
 

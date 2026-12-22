@@ -1668,19 +1668,19 @@ fn nonuniform_operator_null_scale2_and_scale3_fall_back_to_scale() {
 }
 
 // ===========================================================================
-// Booleans (first operand only; UNION appends both)
+// Booleans (DIFFERENCE cuts since v0.5.0; INTERSECTION is the first operand; UNION appends both)
 // ===========================================================================
 
 #[test]
-fn boolean_difference_uses_first_operand_only() {
-    // First operand 2^3 (volume 8). The subtraction is not computed.
+fn boolean_difference_cuts_the_second_operand_out() {
+    // First operand 2^3 (volume 8), the second a unit cube inside of it: a cavity, volume 7.
     let mut d = Doc::new();
     let a = box_at_origin(&mut d, [2.0, 2.0, 2.0]);
     let b = bbox_item(&mut d, [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]);
     let br = d.add(&format!("IFCBOOLEANRESULT(.DIFFERENCE.,#{a},#{b})"));
     let f = d.file();
     let m = must_item(&f, br, &opts());
-    assert_close(m.volume(), 8.0, "volume");
+    assert_close(m.volume(), 7.0, "volume");
     assert_bounds(&m, [0.0; 3], [2.0, 2.0, 2.0]);
 }
 
@@ -1711,20 +1711,21 @@ fn boolean_union_appends_both_operands() {
 }
 
 #[test]
-fn boolean_clipping_result_uses_first_operand() {
-    // IFCBOOLEANCLIPPINGRESULT behaves the same: DIFFERENCE gives the first operand, volume 8.
+fn boolean_clipping_result_cuts_like_a_boolean_result() {
+    // IFCBOOLEANCLIPPINGRESULT behaves the same: 8 - 1 = 7.
     let mut d = Doc::new();
     let a = box_at_origin(&mut d, [2.0, 2.0, 2.0]);
     let b = bbox_item(&mut d, [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]);
     let br = d.add(&format!("IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#{a},#{b})"));
     let f = d.file();
     let m = must_item(&f, br, &opts());
-    assert_close(m.volume(), 8.0, "volume");
+    assert_close(m.volume(), 7.0, "volume");
 }
 
 #[test]
 fn nested_union_as_difference_first_operand_is_appended() {
-    // DIFFERENCE(UNION(a, b), c): first operand is the union, appended volume 16.
+    // DIFFERENCE(UNION(a, b), c): the first operand is the union, appended volume 16; the unit
+    // cube c takes the corner off a, so 15 is left.
     let mut d = Doc::new();
     let a = box_at_origin(&mut d, [2.0, 2.0, 2.0]);
     let b = bbox_item(&mut d, [5.0, 0.0, 0.0], [2.0, 2.0, 2.0]);
@@ -1733,7 +1734,7 @@ fn nested_union_as_difference_first_operand_is_appended() {
     let dif = d.add(&format!("IFCBOOLEANRESULT(.DIFFERENCE.,#{u},#{c})"));
     let f = d.file();
     let m = must_item(&f, dif, &opts());
-    assert_close(m.volume(), 16.0, "volume");
+    assert_close(m.volume(), 15.0, "volume");
 }
 
 // ===========================================================================

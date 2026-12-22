@@ -7,7 +7,7 @@ use crate::{
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
-use plumb_geom::{product_mesh, product_meshes, GeomOptions};
+use plumb_geom::{cut_openings, product_meshes, GeomOptions};
 use plumb_ifc::{ElementInfo, IfcIndex};
 use plumb_render::{RenderItem, RenderOptions};
 use plumb_step::{EntityId, StepFile};
@@ -284,13 +284,10 @@ impl Session {
         (bounds, parts.len())
     }
 
-    /// The mesh of an element, cached until the next edit; `None` if it has no geometry or fails.
+    /// The mesh of an element, with its openings cut out (v0.5.0), cached until the next edit;
+    /// `None` if it has no geometry or fails.
     pub fn mesh(&mut self, id: EntityId) -> Option<&Mesh> {
-        if !self.meshes.contains_key(&id) {
-            let opts = self.geom_options();
-            let mesh = product_mesh(self.editor.file(), id, &opts).ok().flatten();
-            self.meshes.insert(id, mesh);
-        }
+        self.ensure_meshes(&[id]);
         self.meshes.get(&id).and_then(Option::as_ref)
     }
 
@@ -647,6 +644,37 @@ impl Session {
         let opts = self.geom_options();
         for (id, result) in product_meshes(self.editor.file(), &missing, &opts) {
             self.meshes.insert(id, result.ok().flatten());
+        }
+        self.cut(&missing, &opts);
+    }
+
+    /// (v0.5.0) Takes the openings of the given elements out of their fresh meshes.
+    fn cut(&mut self, ids: &[EntityId], opts: &GeomOptions) {
+        let voided: Vec<(EntityId, Vec<EntityId>)> = ids
+            .iter()
+            .filter(|id| matches!(self.meshes.get(id), Some(Some(_))))
+            .map(|&id| (id, self.index.openings(id)))
+            .filter(|(_, openings)| !openings.is_empty())
+            .collect();
+        let mut openings: Vec<EntityId> = voided.iter().flat_map(|(_, o)| o).copied().collect();
+        openings.sort_unstable();
+        openings.dedup();
+        let shapes: FxHashMap<EntityId, Mesh> = product_meshes(self.editor.file(), &openings, opts)
+            .into_iter()
+            .filter_map(|(id, result)| Some((id, result.ok().flatten()?)))
+            .collect();
+        for (id, openings) in voided {
+            let holes: Vec<Mesh> = openings
+                .iter()
+                .filter_map(|opening| shapes.get(opening))
+                .cloned()
+                .collect();
+            if let Some(slot) = self.meshes.get_mut(&id) {
+                *slot = slot
+                    .take()
+                    .map(|mesh| cut_openings(&mesh, &holes))
+                    .filter(|mesh| !mesh.is_empty());
+            }
         }
     }
 

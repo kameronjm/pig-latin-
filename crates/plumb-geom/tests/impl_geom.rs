@@ -655,7 +655,7 @@ fn mapped_item_non_uniform_scale_and_self_reference() {
 }
 
 #[test]
-fn boolean_clipping_uses_first_operand_and_union_appends() {
+fn boolean_difference_cuts_intersection_is_the_first_and_union_appends() {
     let f = file(&format!(
         "{PRELUDE}#10=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,2.,2.);\n\
          #20=IFCEXTRUDEDAREASOLID(#10,#2,#3,1.);\n\
@@ -665,7 +665,8 @@ fn boolean_clipping_uses_first_operand_and_union_appends() {
          #32=IFCBOOLEANRESULT(.UNION.,#20,#21);\n\
          #33=IFCBOOLEANRESULT(.XOR.,#20,#21);\n"
     ));
-    assert_close(mesh(&f, 30).signed_volume(), 4.0);
+    // (v0.5.0) The second operand contains the first: nothing is left.
+    assert!(mesh(&f, 30).is_empty());
     assert_close(mesh(&f, 31).signed_volume(), 4.0);
     assert_eq!(mesh(&f, 32).triangles.len(), 24);
     assert!(matches!(
