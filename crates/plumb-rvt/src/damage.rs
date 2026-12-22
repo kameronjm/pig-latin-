@@ -66,7 +66,8 @@ pub(crate) fn damaged_streams(file: &mut RevitFile) -> Vec<(String, String)> {
     let mut looks = Vec::new();
     for name in names {
         match look_at(file, &name, tags.as_ref(), id) {
-            Ok(look) => looks.extend(look.map(|look| (name, look))),
+            // An empty one is not damaged but missing, see below.
+            Ok(look) => looks.extend(look.filter(|look| look.size > 0).map(|look| (name, look))),
             Err(()) => damaged.push((name, "it cannot be read".to_string())),
         }
     }
@@ -78,10 +79,12 @@ pub(crate) fn damaged_streams(file: &mut RevitFile) -> Vec<(String, String)> {
     // Another program than Revit may leave the checksums out; then there is nothing to go by.
     if looks.iter().any(|(_, look)| look.any_whole()) {
         for (name, look) in looks {
-            let (size, lost) = (look.size, look.lost(known));
-            if lost > 0 {
-                damaged.push((name, format!("{lost} of its {size} bytes cannot be read")));
-            }
+            let size = look.size;
+            let what = look.lost(known).map(|lost| match lost {
+                0 => "a part of it is missing".to_string(),
+                _ => format!("{lost} of its {size} bytes cannot be read"),
+            });
+            damaged.extend(what.map(|what| (name, what)));
         }
     }
     let note = |(name, what): (String, String)| {
@@ -91,7 +94,7 @@ pub(crate) fn damaged_streams(file: &mut RevitFile) -> Vec<(String, String)> {
     damaged.into_iter().map(note).collect()
 }
 
-/// The notes for the streams that the file must have and has not, or that hold nothing.
+/// The notes for the streams that the file must have and has not, and for those that hold nothing.
 pub(crate) fn missing_streams(file: &mut RevitFile) -> Vec<String> {
     let release = file.layout_release();
     if !release.is_ok_and(|release| release >= 2015) {
@@ -100,11 +103,16 @@ pub(crate) fn missing_streams(file: &mut RevitFile) -> Vec<String> {
     let table = file.inflated_partition(GLOBAL_DOC_INCREMENT_TABLE).ok();
     let table = table.as_ref().and_then(|table| table.chunks().next());
     let filled = table.and_then(filled_partitions).unwrap_or_default();
+    let filled = filled.iter().map(|number| format!("Partitions/{number}"));
+    let mut partitions: Vec<String> = filled.collect();
     let is_empty = |name: &String| file.stream_size(name) == Some(0);
-    // A file without a model may have empty streams.
-    let any = !filled.is_empty() || !file.partition_stream_names().iter().all(is_empty);
-    let always = ALWAYS.map(String::from).into_iter();
-    let needed = always.chain(filled.iter().map(|number| format!("Partitions/{number}")));
+    let others = file.partition_stream_names().into_iter();
+    let others: Vec<String> = others.filter(|name| !partitions.contains(name)).collect();
+    // A file without a model may have empty streams. In the others, a partition without elements
+    // has markers.
+    let any = !partitions.is_empty() || !others.iter().all(is_empty);
+    partitions.extend(others);
+    let needed = ALWAYS.map(String::from).into_iter().chain(partitions);
     let note = |name: String| {
         let what = match file.stream_size(&name) {
             None => "is missing from the file",
@@ -189,16 +197,17 @@ impl Look {
         self.holes.len() > 1
     }
 
-    /// How many bytes of the stream are lost.
-    fn lost(mut self, known: bool) -> usize {
+    /// How many bytes of the stream are lost, or None. They are 0 when what is missing was cut out
+    /// from the end of a member on.
+    fn lost(mut self, known: bool) -> Option<usize> {
         if !self.any_whole() {
-            return self.size;
+            return Some(self.size);
         }
         for &hole in self.unlike.iter().filter(|_| known) {
             self.holes[hole].lost = true;
         }
         let lost = self.holes.iter().filter(|hole| hole.lost);
-        lost.map(|hole| hole.size).sum()
+        lost.map(|hole| hole.size).reduce(|sum, size| sum + size)
     }
 }
 

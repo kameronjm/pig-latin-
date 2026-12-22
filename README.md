@@ -69,7 +69,7 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 | 2015 to 2022 | 42 | 88,416 | 84% |
 | 2023 to 2027 | 30 | 106,063 | under 1% |
 
-**Damaged files.** A Revit file that lost a part, for example in a download that broke off, often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
+**Damaged files.** A Revit file that was cut off, for example by a download that broke off, does not open, and plumb says that it is not complete. One that is damaged somewhere in the middle often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
 
 **What is not read or done**
 
@@ -177,7 +177,7 @@ clashes: 9 (showing 3)
   #687 IfcDuctSegment 'Duct L1-1' <-> #549 IfcBeam 'B-L1-26'  Hard overlap 0.3000 m at (18.000, 3.000, 3.000)
 ```
 
-Elements that belong together are not checked against each other: a door or a window and the wall or roof it sits in, an element and its own parts, and what the file itself joins, such as a pipe and its fitting, two walls at a corner, or a floor and its finish. In Autodesk's plumbing sample this leaves 30 clashes of 5,386. Many files do not say which walls are joined. Then those that meet at a corner are listed, with an overlap of 0.
+Elements that belong together are not checked against each other: a door or a window and what it sits in, an element and its own parts, and what the file itself joins, such as a pipe and its fitting, two walls at a corner, or a floor and its finish. In Autodesk's plumbing sample this leaves 30 clashes of 5,386. Many files do not say which walls are joined. Then those that meet at a corner are listed, with an overlap of 0.
 
 Openings are cut out of walls and floors, so a pipe that passes through a sleeve or a shaft is no clash.
 

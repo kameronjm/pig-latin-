@@ -24,6 +24,8 @@ const LUMP: f64 = 0.25;
 const FILLED: f64 = 0.8;
 /// Two solids end in the same place when the one reaches so much as far as the other.
 const AS_FAR: f64 = 0.95;
+/// What is nearer than this share of the way from the middle of a solid to its end is near.
+const NEAR: f64 = 0.5;
 /// Most triangles of each solid whose sides are looked at, and most places where one of them meets
 /// the other solid that are joined with each other.
 const MAX_TRIANGLES: usize = 128;
@@ -209,31 +211,51 @@ fn behind(p: &Whole<'_, '_>, other: &Whole<'_, '_>, at: Vec3, n: Vec3, known: f6
             ball = ball.min(2.0 * solid.to_surface(middle, enough));
         }
     }
-    if filled && ball >= FILLED * thick && goes_through(p.solid, other.solid, middle, n) {
+    let filled = filled && ball >= FILLED * thick;
+    // Where the way runs along a face, its end can be missed. Then this is not the middle.
+    if !(filled || ball > known) || !inside(middle) {
+        return Some(known);
+    }
+    if filled && goes_through(p.solid, other, middle, n, thick) {
         return None;
     }
     Some(ball.max(known))
 }
 
 /// Whether `p` goes on, or ends as well, where `other` ends on two opposite sides of a point inside
-/// both, seen across `n`. A flange that crosses another one does; a lug that sticks in a wall ends
-/// inside of it.
-fn goes_through(p: &Prep<'_>, other: &Prep<'_>, from: Vec3, n: Vec3) -> bool {
+/// both, seen across `n`, along which `p` is `thick`. A flange that crosses another one does; a lug
+/// that sticks in a wall ends inside of it. But the sheet of a duct in a hole that is too small only
+/// follows the surface of that hole. So halfway between the two sides nothing else of the surface of
+/// `other` may be near, unless `other` is as thin there as `p`: then it is the same plate twice.
+fn goes_through(p: &Prep<'_>, other: &Whole<'_, '_>, from: Vec3, n: Vec3, thick: f64) -> bool {
     let least = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
     let mut axis = [0.0; 3];
     axis[least] = 1.0;
     let u = normalize(cross(n, axis));
     let v = cross(n, u);
+    // How far it is from one end of `other` to the opposite one, and from the place to halfway, if
+    // it ends no farther than `far` says for each way.
+    let across = |at: Vec3, way: Vec3, far: &dyn Fn(Vec3) -> f64| {
+        let back = way.map(|x| -x);
+        let ahead = end_of(other.solid, at, way, far(way))?;
+        let behind = end_of(other.solid, at, back, far(back))?;
+        Some((ahead + behind, 0.5 * (ahead - behind)))
+    };
     let reach = 1.0 + length(p.aabb.size());
-    let ends_first = |way: Vec3| {
-        let own = end_of(p, from, way, reach).unwrap_or(reach);
-        end_of(other, from, way, own / AS_FAR).is_some()
+    let own = |way: Vec3| end_of(p, from, way, reach).unwrap_or(reach) / AS_FAR;
+    let as_thin = |at: Vec3| {
+        let whole = across(at, n, &|_| thick / FILLED);
+        whole.is_some_and(|(whole, _)| FILLED * whole <= thick)
     };
     [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0)]
         .iter()
         .any(|&(s, t)| {
             let way = normalize([0, 1, 2].map(|k| s * u[k] + t * v[k]));
-            ends_first(way) && ends_first(way.map(|x| -x))
+            across(from, way, &own).is_some_and(|(whole, to_halfway)| {
+                let halfway = [0, 1, 2].map(|k| from[k] + to_halfway * way[k]);
+                let near = 0.5 * NEAR * whole;
+                other.to_surface(halfway, near) >= near || as_thin(halfway)
+            })
         })
 }
 

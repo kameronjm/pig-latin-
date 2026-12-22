@@ -193,14 +193,108 @@ fn a_hollow_pipe_in_a_narrow_sleeve() {
     );
     let found = depth(&sleeve(0.2), &pipe);
     assert!(found > 0.0009 && found < 0.00101, "{found}");
-    // The whole wall of this one is in the material: then it goes through, and that is a clash as
-    // deep as the wall is thick.
+    // The whole wall of this one is in the material. The sleeve is 10 mm too narrow for it, as it is
+    // for a solid one of this size.
     let pipe = hollow(
         &circle(0.110, 32, 0.0),
         &circle(0.104, 32, 0.0),
         [-1.0, 1.0],
     );
-    assert_depth("a pipe in the material", &sleeve(0.2), &pipe, 0.2);
+    assert_depth("a pipe in the material", &sleeve(0.2), &pipe, 0.01);
+    // Where there is no sleeve at all, it is as deep in the wall as the wall is thick.
+    let wall = cuboid([-1.5, -1.5, 0.0], [1.5, 1.5, 0.2]);
+    assert_depth("a pipe without a sleeve", &wall, &pipe, 0.2);
+}
+
+#[test]
+fn far_from_the_origin_the_depth_is_the_same() {
+    // A short tube and a box that meet at any angle, 6,400 km away. There the coordinates of a model
+    // are rounded to a nanometre, and the normals of the triangles of one face differ in the eighth
+    // digit. They are one direction all the same, so the width across two edges is found as well.
+    let tube = hollow(&square(0.2), &square(0.194), [-0.25, 0.25]);
+    let box_ = cuboid([-0.6, -0.2, -0.15], [0.05, 0.2, 0.15]);
+    for k in 0..60 {
+        let k = f64::from(k);
+        let tube = placed(&tube, [0.4 + 1.1 * k, 0.3], [0.0; 3]);
+        let box_ = placed(&box_, [0.7 * k, 1.9 * k], [0.03, 0.01, 0.02]);
+        let away = |m: &Mesh| placed(m, [0.0; 2], [4_000_000.0, -5_000_000.0, 300.0]);
+        let (near, far) = (depth(&tube, &box_), depth(&away(&tube), &away(&box_)));
+        assert!((near - far).abs() < 1e-5, "{k}: {near}, far away {far}");
+    }
+}
+
+/// Four plates that make a duct along x, with this half width and this thickness, around the axis.
+fn duct(half: f64, sheet: f64, x: [f64; 2]) -> Mesh {
+    let inner = half - sheet;
+    let plate = |y: [f64; 2], z: [f64; 2]| cuboid([x[0], y[0], z[0]], [x[1], y[1], z[1]]);
+    together(&[
+        plate([-half, half], [inner, half]),
+        plate([-half, half], [-half, -inner]),
+        plate([-half, -inner], [-inner, inner]),
+        plate([inner, half], [-inner, inner]),
+    ])
+}
+
+#[test]
+fn a_duct_is_as_deep_in_a_narrow_hole_however_thin_its_sheet_is() {
+    // A square hole of 0.2 m in a wall, as one solid and as four boxes. The sheet can lie with its
+    // whole thickness in the wall, just below the surface of the hole.
+    let around_x = |m: &Mesh| placed(m, [0.0, PI / 2.0], [0.0; 3]);
+    let one = around_x(&hollow(&square(1.0), &square(0.1), [0.0, 0.2]));
+    let at = [-1.0, -1.0, -0.1, 0.1, 1.0, 1.0];
+    let four = [[0, 2, 0, 5], [3, 5, 0, 5], [2, 3, 0, 2], [2, 3, 3, 5]];
+    let four = wall_of(&four, at, [0.0, 0.2]);
+    for more in [0.0005, 0.002, 0.02] {
+        for sheet in [0.0005, 0.001, 0.002, 0.005, 0.02] {
+            let half = 0.1 + more;
+            let x = [-0.5, 0.7];
+            let round = around_x(&hollow(&square(half), &square(half - sheet), x));
+            for wall in [&one, &four] {
+                for duct in [&duct(half, sheet, x), &round] {
+                    let what = format!("sheet {sheet} m, hole {more} m too small");
+                    // At the corners it reaches the farthest into the wall.
+                    assert_depth(&what, wall, duct, more * 2.0_f64.sqrt());
+                }
+            }
+        }
+    }
+    // In a wall without a hole it is as deep as the wall is thick.
+    let wall = cuboid([0.0, -1.0, -1.0], [0.2, 1.0, 1.0]);
+    assert_depth("no hole", &wall, &duct(0.1, 0.001, [-0.5, 0.7]), 0.2);
+}
+
+/// An I-beam along x with its top at z = 0: its height, its width, and how thick its flanges and
+/// its web are.
+fn i_beam(height: f64, width: f64, flange: f64, web: f64, x: [f64; 2]) -> Mesh {
+    let (w, t) = (width / 2.0, web / 2.0);
+    together(&[
+        cuboid([x[0], -w, -flange], [x[1], w, 0.0]),
+        cuboid([x[0], -t, flange - height], [x[1], t, -flange]),
+        cuboid([x[0], -w, -height], [x[1], w, flange - height]),
+    ])
+}
+
+#[test]
+fn a_joist_that_is_a_little_too_high_for_the_steel_beam_that_it_ends_in() {
+    // As in many models it ends in the middle of the web, and its top is level with the steel. So it
+    // is a flange, 7.8 mm, too high to fit in between, and half the web, 2.9 mm, too long.
+    let steel = i_beam(0.203, 0.133, 0.0078, 0.0058, [-3.0, 3.0]);
+    let joist = cuboid([-0.025, 0.0, -0.194], [0.025, 3.0, 0.0]);
+    assert_depth("a joist", &steel, &joist, 0.0078);
+    // One that goes on to the other side of the web is as deep as it is wide.
+    let joist = cuboid([-0.025, -3.0, -0.194], [0.025, 3.0, 0.0]);
+    assert_depth("a joist through the web", &steel, &joist, 0.05);
+}
+
+#[test]
+fn a_sliver_at_the_edge_of_a_board_is_as_deep_as_it_is_thick() {
+    // The notch in this board leaves 0.05 mm of it beside the ceiling board that lies in the notch.
+    let board = together(&[
+        cuboid([0.0, 0.0, 0.0], [3.0, 0.01, 2.7]),
+        cuboid([0.0, 0.0, 2.6], [0.000_05, 0.01, 2.8]),
+    ]);
+    let ceiling = cuboid([0.0, -2.0, 2.7], [4.0, 1.0, 2.715]);
+    assert_depth("a sliver", &board, &ceiling, 0.000_05);
 }
 
 /// A wall across x with a square hole of 0.1 m around the x axis, made of boxes. Each is given by
@@ -337,4 +431,27 @@ fn nearly_the_same_solid_twice_is_as_deep_as_it_is_thick() {
     let turned = bar(&circle(0.015, 16, PI / 16.0), [0.001, 2.001]);
     let found = depth(&bar_, &turned);
     assert!((found - 0.03).abs() < 0.001, "{found}");
+}
+
+#[test]
+fn the_same_thin_profile_twice_is_as_deep_as_it_is_wide() {
+    // The common part of an I-beam, a tube or a duct and a copy of it a little beside is thin, but
+    // only because they are. A copy must not be taken for a pipe in a narrow sleeve.
+    let x = [0.0, 3.0];
+    let along = |m: Mesh| placed(&m, [0.0, PI / 2.0], [0.0; 3]);
+    let tube = |sheet: f64| along(hollow(&square(0.1), &square(0.1 - sheet), x));
+    let profiles = [
+        ("an I-beam", i_beam(0.2, 0.1, 0.008, 0.006, x), 0.1),
+        ("a tube", tube(0.005), 0.2),
+        ("a duct", duct(0.1, 0.001, x), 0.2),
+        ("a duct of one solid", tube(0.001), 0.2),
+    ];
+    for (what, one, width) in &profiles {
+        for by in [[0.0; 3], [0.0001; 3], [0.0, 0.0, 0.000_15], [0.4, 0.0, 0.0]] {
+            let other = placed(one, [0.0; 2], by);
+            let found = depth(one, &other);
+            let what = format!("{what}, moved by {by:?}");
+            assert!((found - width).abs() < 0.001, "{what}: {found}");
+        }
+    }
 }

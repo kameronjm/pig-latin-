@@ -26,8 +26,9 @@ const MAX_IMAGE_SIDE: u32 = 4096;
 /// Default image width and height, pixels.
 const DEFAULT_WIDTH: u32 = 800;
 const DEFAULT_HEIGHT: u32 = 600;
-/// (v0.5.0) What sits in a wall or a roof.
+/// (v0.5.0) What sits in a wall or a roof, and what it sits in.
 const DOORS: [&str; 2] = ["IfcDoor", "IfcWindow"];
+const HOSTS: [&str; 4] = ["IfcWall", "IfcRoof", "IfcSlab", "IfcCurtainWall"];
 
 /// An open IFC model with its index, geometry cache, edit history and file path.
 pub struct Session {
@@ -43,6 +44,8 @@ pub struct Session {
     /// (v0.5.0) The doors and windows that rvt-rs did not know the host of. None in a file that
     /// another program wrote.
     without_host: FxHashSet<EntityId>,
+    /// (v0.5.0) Where those, and all that they may sit in, were when the model was opened.
+    opened_at: FxHashMap<EntityId, [f64; 3]>,
     meshes: FxHashMap<EntityId, Option<Mesh>>,
 }
 
@@ -109,22 +112,52 @@ impl Session {
     pub fn from_file(file: StepFile) -> Session {
         let editor = Editor::new(file);
         let index = IfcIndex::build(editor.file());
-        let mut without_host = FxHashSet::default();
-        if is_from_rvt_rs(editor.file()) {
-            let doors = index.elements().iter().filter(|info| is_door(info));
-            let alone = doors.filter(|info| index.host(info.id).is_none());
-            without_host.extend(alone.map(|info| info.id));
-        }
-        Session {
+        let mut session = Session {
             path: None,
             source: None,
             stamp: Mutex::new(None),
             pristine: None,
             editor,
             index,
-            without_host,
+            without_host: FxHashSet::default(),
+            opened_at: FxHashMap::default(),
             meshes: FxHashMap::default(),
+        };
+        if is_from_rvt_rs(session.file()) {
+            session.note_doors_without_host();
         }
+        session
+    }
+
+    /// (v0.5.0) Fills `without_host` and `opened_at`.
+    fn note_doors_without_host(&mut self) {
+        let elements = || self.index.elements().iter();
+        let doors = elements().filter(|info| is_one_of(&DOORS, info));
+        let alone = doors.filter(|info| self.index.host(info.id).is_none());
+        let doors: FxHashSet<EntityId> = alone.map(|info| info.id).collect();
+        if !doors.is_empty() {
+            let hosts = elements().filter(|info| is_one_of(&HOSTS, info));
+            let ids = doors.iter().copied().chain(hosts.map(|info| info.id));
+            self.opened_at = ids.map(|id| (id, self.origin(id))).collect();
+        }
+        self.without_host = doors;
+    }
+
+    /// (v0.5.0) The origin of an element's placement in the model, metres.
+    fn origin(&self, id: EntityId) -> [f64; 3] {
+        let placement = self.file().get(id).and_then(|element| element.ref_at(5));
+        placement
+            .and_then(|id| {
+                plumb_geom::placement_transform(self.file(), id, &self.geom_options()).ok()
+            })
+            .map_or([0.0; 3], |place| place.transform_point([0.0; 3]))
+    }
+
+    /// (v0.5.0) How far one of `opened_at` has moved since the model was opened, metres.
+    fn moved(&self, id: EntityId) -> [f64; 3] {
+        let now = self.origin(id);
+        let then = self.opened_at.get(&id).unwrap_or(&now);
+        std::array::from_fn(|k| now[k] - then[k])
     }
 
     /// The path the session was opened from, if any.
@@ -873,17 +906,17 @@ impl Session {
     /// (v0.5.0) Two kinds of pairs that belong together although the file does not say so, as in
     /// much of what rvt-rs writes: a stair and the flights and landings inside of its bounding
     /// box, and a door or a window that came without a host, such as a skylight, and the wall, roof
-    /// or slab that it sits in. One that lost its host since the model was opened is in no hole.
+    /// or slab that it sits in. One that lost its host since the model was opened, or was moved into
+    /// another wall, is in no hole.
     fn pairs_the_file_does_not_name(&self, members: &[EntityId]) -> Vec<(EntityId, EntityId)> {
         const STAIRS: [&str; 2] = ["IfcStair", "IfcRamp"];
         const FLIGHTS: [&str; 3] = ["IfcStairFlight", "IfcRampFlight", "IfcSlab"];
-        const HOSTS: [&str; 4] = ["IfcWall", "IfcRoof", "IfcSlab", "IfcCurtainWall"];
         /// Boxes that are equal in the drawing can differ by rounding.
         const SLACK: f64 = 1e-3;
         let of_type = |types: &[&str]| -> Vec<(EntityId, Aabb)> {
             let is_one = |id: EntityId| {
-                let ty = self.index.element(id).map(|info| info.ifc_type.as_str());
-                ty.is_some_and(|ty| types.iter().any(|t| plumb_ifc::type_matches(t, ty)))
+                let info = self.index.element(id);
+                info.is_some_and(|info| is_one_of(types, info))
             };
             members
                 .iter()
@@ -892,32 +925,35 @@ impl Session {
                 .collect()
         };
         let mut out = Vec::new();
-        let mut pair = |outer: Vec<(EntityId, Aabb)>, inner: Vec<(EntityId, Aabb)>| {
-            for (a, around) in outer {
-                let around = around.inflate(SLACK);
-                for (b, within) in &inner {
-                    if (0..3)
-                        .all(|k| around.min[k] <= within.min[k] && within.max[k] <= around.max[k])
-                    {
-                        out.push((a, *b));
-                    }
-                }
-            }
-        };
         let mut stairs = of_type(&STAIRS);
         stairs.retain(|(id, _)| self.index.parts(*id).is_empty());
         if !stairs.is_empty() {
-            pair(stairs, of_type(&FLIGHTS));
+            let flights = of_type(&FLIGHTS);
+            for (stair, bounds) in stairs {
+                let around = bounds.inflate(SLACK);
+                let is_inside = |part: &Aabb| {
+                    around.contains_point(part.min) && around.contains_point(part.max)
+                };
+                let inside = flights.iter().filter(|(_, part)| is_inside(part));
+                out.extend(inside.map(|&(part, _)| (stair, part)));
+            }
         }
         if !self.without_host.is_empty() {
-            let mut doors = of_type(&DOORS);
+            let hosts: Vec<(EntityId, Aabb, [f64; 3])> = of_type(&HOSTS)
+                .into_iter()
+                .map(|(id, bounds)| (id, bounds.inflate(SLACK), self.moved(id)))
+                .collect();
             let is_alone = |id| self.without_host.contains(&id) && self.index.host(id).is_none();
-            doors.retain(|&(id, _)| is_alone(id));
-            let centres = doors.into_iter().map(|(id, bounds)| {
-                let c: [f64; 3] = std::array::from_fn(|k| 0.5 * (bounds.min[k] + bounds.max[k]));
-                (id, Aabb { min: c, max: c })
-            });
-            pair(of_type(&HOSTS), centres.collect());
+            for (door, bounds) in of_type(&DOORS).into_iter().filter(|&(id, _)| is_alone(id)) {
+                let (centre, moved) = (bounds.center(), self.moved(door));
+                for (host, around, by) in &hosts {
+                    // Where the door was in this wall when the model was opened, if it was in it.
+                    let before = std::array::from_fn(|k| centre[k] - moved[k] + by[k]);
+                    if around.contains_point(centre) && around.contains_point(before) {
+                        out.push((*host, door));
+                    }
+                }
+            }
         }
         out
     }
@@ -966,10 +1002,10 @@ impl Session {
     }
 }
 
-/// (v0.5.0) Whether it is a door or a window.
-fn is_door(info: &ElementInfo) -> bool {
-    let mut types = DOORS.iter();
-    types.any(|door| plumb_ifc::type_matches(door, &info.ifc_type))
+/// (v0.5.0) Whether it has one of these types, each of which stands for its group.
+fn is_one_of(types: &[&str], info: &ElementInfo) -> bool {
+    let mut types = types.iter();
+    types.any(|ty| plumb_ifc::type_matches(ty, &info.ifc_type))
 }
 
 /// (v0.5.0) Whether rvt-rs wrote the model, be it just now or in an earlier `convert`: the header

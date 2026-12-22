@@ -3,9 +3,11 @@
 //! It only reads the bytes of a compound file. It follows the FAT and DIFAT chains the way the
 //! `cfb` crate 0.16.0 does when rvt-rs opens a file (permissive validation), finds the allocated
 //! directory entries that the root cannot reach, and finds the reachable streams that declare
-//! more bytes than the file has. It uses std only, has no unsafe code and never panics: every
+//! more bytes than the file has or (v0.5.0) start where another one does. It uses std only, has no unsafe code and never panics: every
 //! read goes through `get`, every arithmetic step is checked, and every loop visits each sector
 //! or directory entry at most once.
+
+use std::collections::HashMap;
 
 /// Length of the compound file header.
 const HEADER_LEN: usize = 512;
@@ -21,6 +23,9 @@ const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
 const FREE_SECTOR: u32 = 0xFFFF_FFFF;
 /// The largest regular sector number (MS-CFB MAXREGSECT); larger words are markers.
 const MAX_REGULAR_SECTOR: u32 = 0xFFFF_FFFA;
+/// (v0.5.0) A stream shorter than this is in the mini stream, whose sectors have numbers of their
+/// own.
+const MINI_STREAM_CUTOFF: u64 = 4096;
 /// Object type of the root entry.
 const ROOT_TYPE: u8 = 5;
 /// Object type of a storage.
@@ -174,6 +179,7 @@ fn check(bytes: &[u8]) -> Result<Vec<String>, String> {
 
     // The findings, in entry-id order, at most one per entry.
     let mut notes = Vec::new();
+    let mut starts: HashMap<(bool, u32), usize> = HashMap::new();
     for id in 1..count {
         let Some(e) = entry(id) else {
             continue;
@@ -202,10 +208,89 @@ fn check(bytes: &[u8]) -> Result<Vec<String>, String> {
                     "directory entry {id} {name:?} (stream) declares {size} bytes, more than the file's {len} bytes, so the directory entry is corrupt and the stream is not read",
                     name = entry_name(e),
                 ));
+                continue;
+            }
+            // (v0.5.0) Each stream has sectors of its own.
+            let start = le_u32(e, 0x74).filter(|&start| start <= MAX_REGULAR_SECTOR && size > 0);
+            let place = start.map(|start| (size < MINI_STREAM_CUTOFF, start));
+            let other = place.and_then(|place| match starts.get(&place) {
+                Some(&other) => Some(other),
+                None => starts.insert(place, id),
+            });
+            if let Some((other, first)) = other.and_then(|id| Some((id, entry(id)?))) {
+                notes.push(format!(
+                    "directory entry {id} {name:?} (stream) starts at the same sector as directory entry {other} {first:?}, so one of them is corrupt and has the content of the other",
+                    name = entry_name(e),
+                    first = entry_name(first),
+                ));
             }
         }
     }
     Ok(notes)
+}
+
+/// (v0.5.0) How long the file should be at least, when it was cut off: it ends before the last sector
+/// that its FAT has in use, or inside of the FAT. None when it does not, and when the FAT makes no
+/// sense: then the file is damaged in another way.
+pub(crate) fn length_of_whole(bytes: &[u8]) -> Option<usize> {
+    let header = bytes.get(..HEADER_LEN)?;
+    let shift = u32::from(le_u16(header, 0x1E)?);
+    if shift != 9 && shift != 12 {
+        return None;
+    }
+    let sector_len = 1usize << shift;
+    let file = File {
+        bytes,
+        sector_len,
+        sectors: bytes.len().div_ceil(sector_len).saturating_sub(1),
+    };
+    // A sector of the FAT or the DIFAT: its number and its bytes, which are None when the file ends
+    // before their end. None when it is not one, and when it was read before.
+    let mut seen = vec![false; file.sectors];
+    let mut read = |sector: u32| {
+        let index = usize::try_from(sector).ok()?;
+        let data = file.sector(sector).ok();
+        let new = data.is_none() || first_visit(&mut seen, index);
+        (sector <= MAX_REGULAR_SECTOR && new).then_some((index, data))
+    };
+    let (per_fat, mut last, mut inside) = (sector_len / 4, 0, false);
+    let first = (0..DIFAT_IN_HEADER).filter_map(|i| le_u32(header, 0x4C + 4 * i));
+    let mut fat: Vec<u32> = first.take_while(|&word| word != FREE_SECTOR).collect();
+    let mut difat = le_u32(header, 0x44)?;
+    while difat != END_OF_CHAIN && difat != FREE_SECTOR && !inside {
+        let (index, data) = read(difat)?;
+        last = last.max(index);
+        inside = data.is_none();
+        let word = |i| data.and_then(|data| le_u32(data, 4 * i));
+        fat.extend((0..per_fat - 1).filter_map(word));
+        difat = word(per_fat - 1).unwrap_or(END_OF_CHAIN);
+    }
+    // Which sectors other ones go on with. In a FAT that makes sense, no two go on with the same.
+    let mut next: Vec<usize> = Vec::new();
+    for (nth, &sector) in fat
+        .iter()
+        .enumerate()
+        .filter(|(_, &fat)| fat != FREE_SECTOR)
+    {
+        let (index, data) = read(sector)?;
+        last = last.max(index);
+        inside |= data.is_none();
+        let words = (0..per_fat).filter_map(|i| Some((i, le_u32(data?, 4 * i)?)));
+        for (i, word) in words.filter(|&(_, word)| word != FREE_SECTOR) {
+            last = last.max(nth * per_fat + i);
+            next.extend(
+                usize::try_from(word)
+                    .ok()
+                    .filter(|_| word <= MAX_REGULAR_SECTOR),
+            );
+        }
+    }
+    next.sort_unstable();
+    let twice = next.windows(2).any(|pair| pair[0] == pair[1]);
+    let highest = last.max(next.last().copied().unwrap_or(0));
+    let end = last.checked_add(2)?.checked_mul(sector_len)?;
+    let short = inside || bytes.len() <= end - sector_len;
+    (short && !twice && highest < fat.len() * per_fat).then_some(end)
 }
 
 /// The sectors of a file as the check reads them: a sector is in the file when its number is
@@ -287,7 +372,7 @@ fn le_u64(b: &[u8], at: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::directory_notes;
+    use super::{directory_notes, length_of_whole};
 
     const FREE: u32 = 0xFFFF_FFFF;
     const END: u32 = 0xFFFF_FFFE;
@@ -406,6 +491,30 @@ mod tests {
             &0x0000_0001_0000_0010u64.to_le_bytes(),
         );
         assert!(directory_notes(&b).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_starts_where_another_one_does_gets_one_note() {
+        let mut b = sound();
+        // Both streams are short, and their first sector is 0 of the mini stream.
+        put(&mut b, DIR + 256 + 0x78, &9u64.to_le_bytes());
+        let note = r#"directory entry 2 "Lost" (stream) starts at the same sector as directory entry 1 "Latest", so one of them is corrupt and has the content of the other"#;
+        assert_eq!(directory_notes(&b), vec![note.to_string()]);
+        // Another sector, or the one of the file with the same number.
+        put(&mut b, DIR + 256 + 0x74, &1u32.to_le_bytes());
+        assert!(directory_notes(&b).is_empty());
+        let mut long = b.clone();
+        long.resize(8192, 0);
+        put(&mut long, DIR + 128 + 0x74, &1u32.to_le_bytes());
+        put(&mut long, DIR + 256 + 0x78, &4096u64.to_le_bytes());
+        assert!(directory_notes(&long).is_empty());
+        put(&mut long, DIR + 128 + 0x78, &5000u64.to_le_bytes());
+        assert_eq!(directory_notes(&long), vec![note.to_string()]);
+        // An end of a chain is no sector.
+        for id in [1, 2] {
+            put(&mut long, DIR + 128 * id + 0x74, &END.to_le_bytes());
+        }
+        assert!(directory_notes(&long).is_empty());
     }
 
     #[test]
@@ -554,5 +663,113 @@ mod tests {
                     .to_string()
             ]
         );
+    }
+
+    /// The sound file with these sectors in use as well.
+    fn in_use(sectors: &[usize]) -> Vec<u8> {
+        let mut b = sound();
+        for sector in sectors {
+            put(&mut b, 512 + 4 * sector, &END.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn a_file_that_ends_before_its_last_sector_in_use_is_not_whole() {
+        assert_eq!(length_of_whole(&sound()), None);
+        // Sector 4 is in use, so the file should have the header and 5 sectors.
+        let mut b = in_use(&[3, 4]);
+        assert_eq!(length_of_whole(&b), Some(3072));
+        // When it ends inside of that sector, it can still be opened.
+        for (length, whole) in [(2559, Some(3072)), (2560, Some(3072)), (2561, None)] {
+            b.resize(length, 0);
+            assert_eq!(length_of_whole(&b), whole, "{length}");
+        }
+        // Free sectors at the end are not missed.
+        b.resize(3072, 0);
+        assert_eq!(length_of_whole(&b), None);
+        // The file ends inside of its FAT, of which only the header says where it is.
+        for length in [512, 513, 1023] {
+            assert_eq!(length_of_whole(&sound()[..length]), Some(1024), "{length}");
+        }
+        assert_eq!(length_of_whole(&sound()[..511]), None);
+    }
+
+    #[test]
+    fn a_file_without_some_sector_of_its_fat_is_not_whole() {
+        // The second sector of the FAT is sector 9.
+        let mut b = sound();
+        put(&mut b, 0x4C + 4, &9u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(11 * 512));
+        // The FAT goes on in the DIFAT sector 6, of which nothing more is known.
+        let mut b = sound();
+        put(&mut b, 0x44, &6u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(8 * 512));
+        // A DIFAT sector that is there names the FAT sector 5, and is the last one.
+        let mut b = in_use(&[2]);
+        b.resize(2048, 0xff);
+        put(&mut b, 0x44, &2u32.to_le_bytes());
+        put(&mut b, 1536, &5u32.to_le_bytes());
+        for end in [END, FREE] {
+            put(&mut b, 2044, &end.to_le_bytes());
+            assert_eq!(length_of_whole(&b), Some(7 * 512));
+        }
+        // Another one follows, sector 8, which is not there either.
+        put(&mut b, 2044, &8u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(10 * 512));
+    }
+
+    #[test]
+    fn a_fat_that_makes_no_sense_does_not_say_how_long_the_file_was() {
+        // The DIFAT goes round in a circle.
+        let mut b = in_use(&[2, 9]);
+        b.resize(2048, 0xff);
+        put(&mut b, 0x44, &2u32.to_le_bytes());
+        put(&mut b, 2044, &END.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(11 * 512));
+        put(&mut b, 2044, &2u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+        // The same sector is twice one of the FAT.
+        let mut b = in_use(&[9]);
+        put(&mut b, 0x4C + 4, &0u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+        // The FAT is all zeros: 128 sectors would go on with sector 0.
+        let mut b = sound();
+        b[512..1024].fill(0);
+        assert_eq!(length_of_whole(&b), None);
+        // Sector 9 goes on with one that is out of the range of the FAT.
+        let mut b = in_use(&[9]);
+        put(&mut b, 512 + 36, &127u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), Some(11 * 512));
+        put(&mut b, 512 + 36, &128u32.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+    }
+
+    #[test]
+    fn a_number_out_of_the_range_of_the_fat_does_not_say_how_long_the_file_was() {
+        for at in [0x44, 0x4C + 4] {
+            let mut b = in_use(&[4]);
+            put(&mut b, at, &100_000u32.to_le_bytes());
+            assert_eq!(length_of_whole(&b), None);
+            put(&mut b, at, &0xFFFF_FFFAu32.to_le_bytes());
+            assert_eq!(length_of_whole(&b), None);
+        }
+        let mut b = in_use(&[4]);
+        put(&mut b, 0x1E, &10u16.to_le_bytes());
+        assert_eq!(length_of_whole(&b), None);
+    }
+
+    #[test]
+    fn a_file_with_long_sectors_is_measured_in_them() {
+        // The header takes a sector of 4,096 bytes; the FAT is sector 0, and sector 2 is in use.
+        let mut b = sound();
+        b.resize(3 * 4096, 0xff);
+        put(&mut b, 0x1E, &12u16.to_le_bytes());
+        for i in 0..3 {
+            put(&mut b, 4096 + 4 * i, &END.to_le_bytes());
+        }
+        assert_eq!(length_of_whole(&b), Some(4 * 4096));
+        b.push(0);
+        assert_eq!(length_of_whole(&b), None);
     }
 }

@@ -74,6 +74,32 @@ impl Work<'_> {
             let placement = now.get(&place.placement).copied();
             self.set_arg(placement.unwrap_or(place.placement), 1, Value::Ref(axis))?;
         }
+        self.lift_storeys(id, &along, delta)
+    }
+
+    /// (v0.5.0) A storey also gives its height above the 0.00 of the building, in a number of its
+    /// own. It changes when the storey moves, but not when the whole building does.
+    fn lift_storeys(
+        &mut self,
+        id: EntityId,
+        along: &BTreeSet<EntityId>,
+        delta: [f64; 3],
+    ) -> Result<(), EditError> {
+        let is_storey = |entity: &&Entity| entity.is("IFCBUILDINGSTOREY");
+        if delta[2] == 0.0 || self.file.get(id).filter(is_storey).is_none() {
+            return Ok(());
+        }
+        // A storey may have others as its parts.
+        for &storey in along {
+            let entity = self.file.get(storey).filter(is_storey);
+            if let Some(elevation) = entity.and_then(|entity| entity.f64_at(9)) {
+                let elevation = elevation + delta[2];
+                if !elevation.is_finite() {
+                    return Err(beyond_numbers(storey, delta));
+                }
+                self.set_arg(storey, 9, Value::Real(elevation))?;
+            }
+        }
         Ok(())
     }
 
@@ -171,14 +197,17 @@ impl Place {
             *coord += d;
         }
         if self.coords.iter().any(|coord| !coord.is_finite()) {
-            // (v0.5.0) Refused before anything changes, rather than written as 0.
-            return Err(EditError::Invalid(format!(
-                "moving #{} by {delta:?} goes beyond the range of numbers",
-                self.product
-            )));
+            return Err(beyond_numbers(self.product, delta));
         }
         Ok(())
     }
+}
+
+/// (v0.5.0) A number that no f64 holds is refused, rather than written as 0.
+fn beyond_numbers(product: EntityId, delta: [f64; 3]) -> EditError {
+    EditError::Invalid(format!(
+        "moving #{product} by {delta:?} goes beyond the range of numbers"
+    ))
 }
 
 /// The place of a product by its own placement.

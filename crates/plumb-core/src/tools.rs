@@ -390,7 +390,11 @@ impl PlumbTools {
         match self.session.save(path) {
             Ok(bytes) => {
                 self.changed = false;
-                json_result(&SaveReply { saved: path, bytes })
+                json_result(&SaveReply {
+                    saved: path,
+                    bytes,
+                    hints: self.partial_hint().into_iter().collect(),
+                })
             }
             // (v0.5.0) The same words as plumb-cli's save error.
             Err(e) => ToolResult::error(format!("cannot write '{path}': {e}")),
@@ -502,6 +506,9 @@ struct EditReply<'a> {
 struct SaveReply<'a> {
     saved: &'a str,
     bytes: u64,
+    /// (v0.5.0) That the file does not have the whole model; not serialized when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hints: Vec<String>,
 }
 
 /// An argument that is present and not null.

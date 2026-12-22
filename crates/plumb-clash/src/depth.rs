@@ -31,7 +31,7 @@ const MAX_PLACES: usize = 512;
 
 /// Two unit directions closer than this (per coordinate) count as the same direction. A direction
 /// and its opposite are the same direction here, since the width does not depend on the sign.
-const SAME_DIR: f64 = 1e-9;
+const SAME_DIR: f64 = 1e-6;
 
 /// Overlap of two prepared meshes that already meet: the smaller of `box_overlap` (the smallest
 /// side of the common box) and the narrowest width of the common part. When either mesh is not
@@ -490,16 +490,19 @@ fn tri_points(t: &Tri, u: &Tri, out: &mut Vec<Vec3>) -> bool {
 
 /// Two triangles that are not degenerate. Each one is cut by the plane of the other, giving a
 /// segment in each plane; the common part is the overlap of the two segments along the line where
-/// the planes meet. Planes that are the same go to `coplanar_points`.
+/// the planes meet. When one of the triangles lies in the plane of the other, there is no such line,
+/// or it may be anywhere, and they go to `coplanar_points`.
 fn plane_points(t: &Tri, u: &Tri, nt: Vec3, nu: Vec3, out: &mut Vec<Vec3>) -> bool {
+    let eps = EPS.max(rounding(&t.bounds)).max(rounding(&u.bounds));
     let (t, u) = (&t.v, &u.v);
     let du = u.map(|p| dot(sub(p, t[0]), nt));
     let dt = t.map(|p| dot(sub(p, u[0]), nu));
     if all_beyond(&du) || all_beyond(&dt) {
         return false;
     }
-    if du.iter().all(|d| d.abs() <= EPS) {
-        return coplanar_points(t, u, nt, nu, out);
+    let in_plane = |d: &[f64; 3]| d.iter().all(|d| d.abs() <= eps);
+    if in_plane(&du) || in_plane(&dt) {
+        return coplanar_points(t, u, nt, nu, eps, out);
     }
     let line = cross(nt, nu);
     let len = length(line);
@@ -520,6 +523,13 @@ fn plane_points(t: &Tri, u: &Tri, nt: Vec3, nu: Vec3, out: &mut Vec<Vec3>) -> bo
     out.push(lower);
     out.push(upper);
     true
+}
+
+/// How far (m) a place in this box can be from the plane that it belongs to, by the rounding of its
+/// coordinates: less than `EPS` up to 500 km from the origin.
+fn rounding(bounds: &Aabb) -> f64 {
+    let far = |x: f64, y: &f64| x.max(y.abs());
+    8.0 * f64::EPSILON * bounds.min.iter().chain(&bounds.max).fold(0.0, far)
 }
 
 /// True if every value is strictly on one side of zero, beyond `EPS`.
@@ -565,12 +575,19 @@ fn lerp_point(a: Vec3, b: Vec3, s: f64) -> Vec3 {
 }
 
 /// Common part of two triangles in one plane with unit normal `n`: the corners of one inside the
-/// other, and the crossings of their sides. Returns true if any was found.
-fn coplanar_points(t: &[Vec3; 3], u: &[Vec3; 3], nt: Vec3, nu: Vec3, out: &mut Vec<Vec3>) -> bool {
+/// other, up to `eps`, and the crossings of their sides. Returns true if any was found.
+fn coplanar_points(
+    t: &[Vec3; 3],
+    u: &[Vec3; 3],
+    nt: Vec3,
+    nu: Vec3,
+    eps: f64,
+    out: &mut Vec<Vec3>,
+) -> bool {
     let (lt, lu) = (edge_lengths(t), edge_lengths(u));
     let start = out.len();
-    out.extend(u.iter().copied().filter(|&p| in_triangle(p, t, &lt, nt)));
-    out.extend(t.iter().copied().filter(|&p| in_triangle(p, u, &lu, nu)));
+    out.extend(u.iter().filter(|&&p| in_triangle(p, t, &lt, nt, eps)));
+    out.extend(t.iter().filter(|&&p| in_triangle(p, u, &lu, nu, eps)));
     for i in 0..3 {
         for k in 0..3 {
             if let Some(p) = side_crossing(t[i], t[(i + 1) % 3], u[k], u[(k + 1) % 3], nt) {
@@ -587,12 +604,12 @@ fn edge_lengths(tri: &[Vec3; 3]) -> [f64; 3] {
 }
 
 /// True if `p` is in the closed triangle `tri` (sides of lengths `len`) whose unit normal is `n`,
-/// up to `EPS`.
-fn in_triangle(p: Vec3, tri: &[Vec3; 3], len: &[f64; 3], n: Vec3) -> bool {
+/// up to `eps`.
+fn in_triangle(p: Vec3, tri: &[Vec3; 3], len: &[f64; 3], n: Vec3, eps: f64) -> bool {
     (0..3).all(|i| {
         let (a, b) = (tri[i], tri[(i + 1) % 3]);
         let side = dot(cross(sub(b, a), sub(p, a)), n);
-        side >= -EPS * len[i]
+        side >= -eps * len[i]
     })
 }
 

@@ -389,6 +389,17 @@ fn a_revit_file_read_only_in_part_says_so_last() {
     assert_eq!(hints_of(&found).last().map(String::as_str), Some(PARTIAL));
     let report = reply(&mut tools, "clash", json!({"a": {"types": ["IfcWall"]}}));
     assert_eq!(hints_of(&report).last().map(String::as_str), Some(PARTIAL));
+    // The saved file is an IFC file like any other: only this reply says that it is not whole.
+    assert_eq!(hints_of(&saved(&mut tools, "partial")), [PARTIAL]);
+}
+
+/// The reply of a save into a file of its own, which is removed again.
+fn saved(tools: &mut PlumbTools, name: &str) -> Value {
+    let name = format!("plumb-behind-{name}-{}.ifc", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let answer = reply(tools, "edit", json!({"save": path}));
+    std::fs::remove_file(&path).expect("the file was saved");
+    answer
 }
 
 #[test]
@@ -407,6 +418,8 @@ fn a_whole_revit_file_and_an_ifc_file_have_no_partial_hint() {
             !hints_of(&found).iter().any(|hint| hint == PARTIAL),
             "{found}"
         );
+        let saved = saved(&mut tools, "whole");
+        assert!(saved.get("hints").is_none(), "{saved}");
     }
 }
 

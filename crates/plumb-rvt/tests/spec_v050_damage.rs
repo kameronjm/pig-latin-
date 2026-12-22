@@ -995,6 +995,45 @@ fn a_stream_that_the_file_has_not_all_of_is_damaged() {
     assert!(import.source.partial, "{:?}", import.source.notes);
 }
 
+#[test]
+fn a_partition_that_ends_behind_a_whole_member_is_told() {
+    // Nothing is left of what is missing, not even the marker behind the member.
+    let missing =
+        "Partitions/1 is damaged: a part of it is missing, so elements may be missing or \
+                   wrong";
+    let sound = marked();
+    // Fewer than four are shorter than 4,096 bytes and would need a mini FAT.
+    for members in 4..=7 {
+        assert_eq!(told(&sound[..2 * members]), vec![missing], "{members}");
+    }
+    // Of the marker behind it, there is something to count.
+    let mut partition = sound[..9].to_vec();
+    partition[8].truncate(4);
+    assert_eq!(told(&partition), lost_hole(&partition, 4));
+}
+
+#[test]
+fn a_file_that_was_cut_off_is_not_opened_and_the_error_says_so() {
+    let whole = revit(vec![("1", marked().concat())]);
+    let length = whole.len();
+    for cut in [512, 513, 1024, 5000, length - 1024] {
+        let error = import_bytes(whole[..length - cut].to_vec()).unwrap_err();
+        let text = error.to_string();
+        let start = format!(
+            "cannot read the Revit file: the file is not complete: it has {} bytes, but should \
+             have {length} or more; copy or download it again (",
+            length - cut
+        );
+        assert!(text.starts_with(&start), "{cut}: {text}");
+        assert!(text.ends_with(')'), "{cut}: {text}");
+    }
+    // One that is as long as it should be is damaged in another way.
+    let mut damaged = whole.clone();
+    damaged[512..1024].fill(0);
+    let text = import_bytes(damaged).unwrap_err().to_string();
+    assert!(!text.contains("not complete"), "{text}");
+}
+
 /// The note of the contract for a stream that the file has not.
 fn missing_note(stream: &str) -> String {
     format!("{stream} is missing from the file, so elements may be missing or wrong")
@@ -1036,6 +1075,13 @@ fn an_empty_stream_is_missed_too_when_the_file_has_a_model() {
         notes_with(streams, " is empty"),
         vec![empty("Partitions/1")]
     );
+    // Another one, of which the table says nothing: Revit writes markers into it all the same.
+    for number in [0, 2] {
+        let path = format!("Partitions/{number}");
+        let mut streams = with_partitions(table(&[0, 3]), &[1]);
+        streams.push((path.clone(), Vec::new()));
+        assert_eq!(notes_with(streams, " is empty"), vec![empty(&path)]);
+    }
     // A file without a model.
     let mut nothing = streams_of_nothing();
     assert_eq!(notes_with(nothing.clone(), " is empty"), NOTHING);

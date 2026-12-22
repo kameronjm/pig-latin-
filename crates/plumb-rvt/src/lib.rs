@@ -49,12 +49,15 @@ pub struct RevitSource {
     /// The import is incomplete (v0.4.2): rvt-rs reported that it could not read every stream
     /// whole, or BasicFileInfo could not be read, or the CFB directory has an unreachable
     /// allocated entry or a reachable stream larger than the file, or the directory could not be
-    /// checked. A missing build, a version of 0 and a damaged build tag do not make the import
-    /// partial: the model itself was read whole.
+    /// checked. (v0.5.0) Also when two streams start at the same sector, when a stream that holds
+    /// the model is damaged, missing or empty, and when rvt-rs left out a step because of an error.
+    /// A missing build, a version of 0 and a damaged build tag do not make the import partial: the
+    /// model itself was read whole.
     pub partial: bool,
     /// The reasons, in order (v0.4.2): the BasicFileInfo notes, then what rvt-rs reported while
-    /// reading, then the streams it could not read whole, then the CFB directory notes. A partial
-    /// import always has at least one note.
+    /// reading, then the streams it could not read whole, then those that are damaged and those that
+    /// are missing or empty (v0.5.0), then the CFB directory notes. A partial import always has at
+    /// least one note.
     pub notes: Vec<String>,
 }
 
@@ -110,8 +113,9 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
     }
     // The directory check reads the bytes, so it runs before step 1 consumes them.
     let directory = directory::directory_notes(&bytes);
-    let limits = limits(bytes.len());
-    let mut file = guarded_read(|| rvt::RevitFile::open_bytes_with_limits(bytes, limits))?;
+    let (length, whole) = (bytes.len(), directory::length_of_whole(&bytes));
+    let mut file = guarded_read(|| rvt::RevitFile::open_bytes_with_limits(bytes, limits(length)))
+        .map_err(|error| not_complete(error, length, whole))?;
     let mut notes = Vec::new();
     // A file whose BasicFileInfo cannot be read is partial even if rvt-rs reports no gap.
     let mut partial = !directory.is_empty();
@@ -156,6 +160,8 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
     let run =
         guarded_read(|| rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default()))?;
     partial |= run.diagnostics.is_partial() || !damaged.is_empty() || !missing.is_empty();
+    // (v0.5.0) A step that rvt-rs left out because it could not read something.
+    partial |= run.notes.iter().any(|note| note.skipped().is_some());
     notes.extend(run.notes.iter().map(ToString::to_string));
     notes.extend(run.unread.iter().map(ToString::to_string));
     // A stream that a limit has cut short has its note already.
@@ -191,6 +197,18 @@ fn limits(length: usize) -> OpenLimits {
     let mut limits = OpenLimits::default();
     limits.max_stream_bytes = limits.max_stream_bytes.max(length as u64);
     limits
+}
+
+/// (v0.5.0) The error of a file that cannot be opened, with the reason that most of them have: the
+/// download broke off. `whole` is the least length that the file should have when it is shorter.
+fn not_complete(error: RvtError, length: usize, whole: Option<usize>) -> RvtError {
+    match (error, whole) {
+        (RvtError::Read(text), Some(whole)) => RvtError::Read(format!(
+            "the file is not complete: it has {length} bytes, but should have {whole} or more; \
+             copy or download it again ({text})"
+        )),
+        (error, _) => error,
+    }
 }
 
 /// True if `build` holds a character for which `char::is_control` is true.

@@ -268,6 +268,84 @@ fn moving_a_storey_takes_what_it_contains_and_not_what_another_storey_contains()
     assert_at(after, 340, [0.0, 2.0, 3.0]);
 }
 
+/// Building #300 with storey #310, which has the storey #320 as its part and no elevation of its
+/// own, and storey #330. All stand on placement #200, and the wall #340 is in #330.
+fn storeys_with(elevations: [&str; 3]) -> StepFile {
+    let storey = |id: EntityId, elevation: &str| {
+        let args = format!("@,#2,'L',$,$,#200,$,$,.ELEMENT.,{elevation}");
+        ent(id, "IFCBUILDINGSTOREY", &args)
+    };
+    let [first, part, other] = elevations;
+    build(&[
+        place(200, "$", [0.0, 0.0, 0.0]),
+        ent(300, "IFCBUILDING", "@,#2,'B',$,$,#200,$,$,$,3000.,$"),
+        storey(310, first),
+        storey(320, part),
+        storey(330, other),
+        ent(340, "IFCWALL", "@,#2,'W',$,$,#200,$,$,3000."),
+        ent(350, "IFCRELAGGREGATES", "@,#2,$,$,#300,(#310,#330)"),
+        ent(360, "IFCRELAGGREGATES", "@,#2,$,$,#310,(#320)"),
+        ent(370, CONTAINED, "@,#2,$,$,(#340),#330"),
+    ])
+}
+
+/// The elevations of the three storeys.
+fn elevations(file: &StepFile) -> [Option<f64>; 3] {
+    [310, 320, 330].map(|id| node(file, id).f64_at(9))
+}
+
+#[test]
+fn a_storey_that_moves_up_has_a_higher_elevation() {
+    let mut ed = Editor::new(storeys_with(["0.", "1500.", "3000"]));
+    let before = ed.file().clone();
+    let changes = move_by(&mut ed, 330, [10.0, 0.0, -250.0]);
+    assert_eq!(
+        elevations(ed.file()),
+        [Some(0.0), Some(1500.0), Some(2750.0)]
+    );
+    assert!(changes.modified.contains(&330), "{changes:?}");
+    // One that has another one as its part takes that along.
+    let changes = move_by(&mut ed, 310, [0.0, 0.0, 100.0]);
+    assert_eq!(
+        elevations(ed.file()),
+        [Some(100.0), Some(1600.0), Some(2750.0)]
+    );
+    assert_eq!(changes.modified, [310, 320]);
+    // To the side, and up in a move of its own that is taken back.
+    move_by(&mut ed, 310, [5.0, 5.0, 0.0]);
+    assert_eq!(elevations(ed.file())[0], Some(100.0));
+    while ed.undo().is_some() {}
+    assert_eq!(*ed.file(), before);
+}
+
+#[test]
+fn the_elevations_stay_when_the_building_or_a_wall_moves() {
+    let mut ed = Editor::new(storeys_with(["0.", "1500.", "3000."]));
+    move_by(&mut ed, 300, [0.0, 0.0, 500.0]);
+    move_by(&mut ed, 340, [0.0, 0.0, 500.0]);
+    assert_eq!(
+        elevations(ed.file()),
+        [Some(0.0), Some(1500.0), Some(3000.0)]
+    );
+    // The building's own argument 9 is a height too: that of its 0.00.
+    assert_eq!(node(ed.file(), 300).f64_at(9), Some(3000.0));
+}
+
+#[test]
+fn an_elevation_that_is_not_given_stays_so_and_one_beyond_all_numbers_is_refused() {
+    let mut ed = Editor::new(storeys_with(["$", "7.", "1.7E308"]));
+    move_by(&mut ed, 310, [0.0, 0.0, 1.0]);
+    assert_eq!(elevations(ed.file()), [None, Some(8.0), Some(1.7e308)]);
+    let before = ed.file().clone();
+    let delta = [0.0, 0.0, 1.0e308];
+    let error = ed.apply(&[EditOp::Move { id: 330, delta }]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("invalid edit: moving #330 by {delta:?} goes beyond the range of numbers")
+    );
+    assert_eq!(*ed.file(), before);
+}
+
 #[test]
 fn a_placement_between_the_shared_one_and_a_part_is_copied_when_another_element_uses_it() {
     let mut ed = Editor::new(copy_between_shared_and_part());

@@ -142,6 +142,43 @@ fn a_door_that_rvt_rs_knows_no_host_of_is_not_checked_against_what_is_built_arou
 }
 
 #[test]
+fn a_door_that_is_moved_into_another_wall_clashes_with_that_one() {
+    let near = (300, "IFCWALL", [0.0, 0.0, 0.0], [10.0, 0.3, 3.0]);
+    let far = (500, "IFCWALL", [0.0, 6.0, 0.0], [10.0, 0.3, 3.0]);
+    let door = (400, "IFCDOOR", [2.0, -0.1, 0.0], [1.0, 0.5, 2.0]);
+    let free = (600, "IFCWINDOW", [7.0, 3.0, 1.0], [1.0, 0.5, 1.0]);
+    let open = || model_by("rvt-rs 0.29.0", &[near, far, door, free], "");
+    let moved = |session: &mut Session, moves: &[(u64, [f64; 3])]| {
+        let ops = moves.iter().map(|&(id, delta)| EditOp::Move { id, delta });
+        let ops: Vec<EditOp> = ops.collect();
+        session.apply(&ops).expect("the moves are made");
+        pairs(session)
+    };
+    let mut session = open();
+    assert!(pairs(&mut session).is_empty());
+    // Along its wall, or together with it, it is still in the hole that nobody has named.
+    assert!(moved(&mut session, &[(400, [4.0, 0.0, 0.0])]).is_empty());
+    let both = [(400, [1.0, 2.0, 0.5]), (300, [1.0, 2.0, 0.5])];
+    assert!(moved(&mut session, &both).is_empty());
+    // The other wall has no hole, whichever of the two moves to the other. An undo takes it back.
+    assert_eq!(
+        moved(&mut session, &[(400, [0.0, 4.0, -0.5])]),
+        [(400, 500)]
+    );
+    session.undo().expect("there is an edit to undo");
+    assert!(pairs(&mut session).is_empty());
+    let mut session = open();
+    let swapped = [(300, [0.0, 20.0, 0.0]), (500, [0.0, -6.0, 0.0])];
+    assert_eq!(moved(&mut session, &swapped), [(400, 500)]);
+    // A window that stood in no wall.
+    let mut session = open();
+    assert_eq!(
+        moved(&mut session, &[(600, [0.0, -3.1, 0.0])]),
+        [(300, 600)]
+    );
+}
+
+#[test]
 fn a_door_whose_opening_is_deleted_clashes_with_its_wall() {
     let wall = (300, "IFCWALL", [0.0, 0.0, 0.0], [10.0, 0.3, 3.0]);
     let door = (400, "IFCDOOR", [2.0, -0.1, 0.0], [1.0, 0.5, 2.0]);
