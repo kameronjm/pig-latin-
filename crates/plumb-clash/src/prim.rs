@@ -273,7 +273,7 @@ fn closest_point_on_seg(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
 
 /// Closest point on the closed triangle `v` (unit normal `n`) to `p`, and the
 /// distance from `p` to it.
-fn point_tri(p: Vec3, v: &[Vec3; 3], n: Vec3) -> (Vec3, f64) {
+pub(crate) fn point_tri(p: Vec3, v: &[Vec3; 3], n: Vec3) -> (Vec3, f64) {
     let d = dot(n, sub(p, v[0]));
     let q = sub(p, scale(n, d));
     let inside = (0..3).all(|i| dot(cross(sub(v[(i + 1) % 3], v[i]), sub(q, v[i])), n) >= 0.0);

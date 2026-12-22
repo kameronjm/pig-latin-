@@ -1,4 +1,5 @@
-//! How deep a hard clash is (v0.5.0): the narrowest width of the common part of two meshes.
+//! How deep a hard clash is (v0.5.0): the narrowest width of the common part of two meshes, or how
+//! deep one lies in the other when the common part is only a skin (see [`crate::skin`]).
 //!
 //! The common part of two closed solids is cut off by where their surfaces meet, so its corners
 //! are the end points of the segments in which triangles of the two meshes meet (or the corners
@@ -9,6 +10,7 @@
 use crate::bvh::{Node, LEAF_SIZE};
 use crate::prep::{overlaps_eps, point_in, used_vertices, Prep};
 use crate::prim::{tri_finite, EPS};
+use crate::skin::skin_depth;
 use plumb_math::{cross, dot, length, normalize, sub, Aabb, Mesh, Vec3};
 use std::collections::BTreeMap;
 
@@ -22,7 +24,7 @@ const MAX_EDGE_NORMALS: usize = 8;
 
 /// How far (m) behind a place where two surfaces meet it is looked whether the solids share space
 /// there. Solids that reach into each other by less only touch.
-const PROBE: f64 = 2e-5;
+pub(crate) const PROBE: f64 = 2e-5;
 /// Most places that are looked at.
 const MAX_PLACES: usize = 512;
 
@@ -46,6 +48,7 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
         in_a,
         in_b,
         places,
+        ..
     } = &mut hits;
     add_inside(a, b, &common, points, places, in_a);
     add_inside(b, a, &common, points, places, in_b);
@@ -79,9 +82,15 @@ pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool
         .into_iter()
         .chain(dirs)
     {
-        width = width.min(spread(&rel, d));
+        // Corners at the end of the range of numbers have no width that can be computed.
+        let spread = spread(&rel, d);
+        if spread.is_finite() {
+            width = width.min(spread);
+        }
     }
-    width
+    let to_middle = middle(&rel);
+    let centre = [0, 1, 2].map(|k| origin[k] + to_middle[k]);
+    skin_depth(a, b, centre, &hits.met, width).unwrap_or(width)
 }
 
 /// Whether two solids whose surfaces meet have space in common, or only touch. Next to a place
@@ -221,6 +230,8 @@ struct Hits {
     in_a: Vec<u32>,
     /// Triangles of `b` that meet a triangle of `a`.
     in_b: Vec<u32>,
+    /// Which triangle of `a` meets which one of `b`, and the middle of what they have in common.
+    met: Vec<(u32, u32, Vec3)>,
     /// Places where the surfaces meet, with the normals of the faces there; for a corner of one
     /// solid inside the other, a place close to it on the face and the normal of that twice.
     places: Vec<(Vec3, Vec3, Vec3)>,
@@ -286,10 +297,12 @@ fn walk(a: &Prep<'_>, b: &Prep<'_>, common: &Aabb, hits: &mut Hits) {
             for q in yt[j].iter().flatten() {
                 let first = hits.points.len();
                 if overlaps_eps(&p.bounds, &q.bounds) && tri_points(p, q, &mut hits.points) {
+                    let at = middle(&hits.points[first..]);
                     hits.in_a.push(p.id);
                     hits.in_b.push(q.id);
+                    hits.met.push((p.id, q.id, at));
                     if let (Some((n, _)), Some((m, _))) = (p.normal, q.normal) {
-                        hits.places.push((middle(&hits.points[first..]), n, m));
+                        hits.places.push((at, n, m));
                     }
                 }
             }

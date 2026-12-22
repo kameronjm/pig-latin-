@@ -541,6 +541,7 @@ dependencies = [
 name = "plumb-rvt"
 version = "0.5.0"
 dependencies = [
+ "crc32fast",
  "rvt",
  "serde",
  "thiserror",

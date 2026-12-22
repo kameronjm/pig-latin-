@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::sync::Once;
 
+mod damage;
 mod directory;
 
 /// The signature of an OLE compound file, the container of every Revit file.
@@ -143,11 +144,17 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
             (None, None)
         }
     };
+    // (v0.5.0) A panic here is left to the export, which reads the same streams.
+    let damaged = guard(|| damage::damaged_streams(&mut file)).unwrap_or_default();
     let run =
         guarded_read(|| rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default()))?;
-    partial |= run.diagnostics.is_partial();
+    partial |= run.diagnostics.is_partial() || !damaged.is_empty();
     notes.extend(run.notes.iter().map(ToString::to_string));
     notes.extend(run.unread.iter().map(ToString::to_string));
+    // A stream that a limit has cut short has its note already.
+    let told = |name: &str| run.unread.iter().any(|unread| unread.name == name);
+    let damaged = damaged.into_iter().filter(|(name, _)| !told(name));
+    notes.extend(damaged.map(|(_, note)| note));
     notes.extend(directory);
     if partial && notes.is_empty() {
         notes.push("rvt-rs reported the import as partial without a reason".to_string());

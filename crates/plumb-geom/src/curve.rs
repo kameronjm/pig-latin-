@@ -490,26 +490,24 @@ fn angle_of(owner: EntityId, c: &Conic, x: Trim, opts: &GeomOptions) -> Result<f
     }
 }
 
-/// The signed sweep from `from` to `to`: counter-clockwise (in (0, 2pi]) when `forward`, else
-/// clockwise (in [-2pi, 0)).
+/// An arc of a smaller angle is a full circle whose end is rounded: 360 degrees at
+/// 0.0174532925199433 each are a little more than a full circle.
+const NO_ARC: f64 = 1e-9;
+
+/// The signed sweep from `from` to `to`: counter-clockwise (above 0, up to 2pi) when `forward`,
+/// else clockwise (below 0, down to -2pi).
 fn sweep(owner: EntityId, from: f64, to: f64, forward: bool) -> Result<f64, GeomError> {
     let raw = to - from;
     if !raw.is_finite() {
         return Err(invalid(owner, "trim angles overflow"));
     }
-    let r = raw.rem_euclid(TAU);
-    let r = if r >= TAU { 0.0 } else { r };
-    Ok(if forward {
-        if r <= 0.0 {
-            TAU
-        } else {
-            r
-        }
-    } else if r <= 0.0 {
-        -TAU
+    let turn = raw.rem_euclid(TAU);
+    let (sweep, full) = if forward {
+        (turn, TAU)
     } else {
-        r - TAU
-    })
+        (turn - TAU, -TAU)
+    };
+    Ok(if sweep.abs() < NO_ARC { full } else { sweep })
 }
 
 /// A circle or ellipse arc: `m = max(2, ceil(circle_segments * |d| / 2pi))` segments.
@@ -545,5 +543,13 @@ mod tests {
         assert!((sweep(1, 0.0, q, false).unwrap() + (TAU - q)).abs() < 1e-15);
         assert_eq!(sweep(1, 1.0, 1.0, true).unwrap(), TAU);
         assert_eq!(sweep(1, 1.0, 1.0, false).unwrap(), -TAU);
+        // 360 degrees, and two pi with twelve digits: a little more than a full circle.
+        for end in [360.0 * 0.0174532925199433, TAU + 4e-13] {
+            assert!(end > TAU);
+            assert_eq!(sweep(1, 0.0, end, true).unwrap(), TAU);
+            assert!((sweep(1, 0.0, end, false).unwrap() + TAU).abs() < 1e-9);
+            assert_eq!(sweep(1, end, 0.0, false).unwrap(), -TAU);
+            assert!((sweep(1, end, 0.0, true).unwrap() - TAU).abs() < 1e-9);
+        }
     }
 }

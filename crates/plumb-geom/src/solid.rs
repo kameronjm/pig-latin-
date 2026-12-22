@@ -148,13 +148,8 @@ impl Solid {
                 })
             })
             .collect();
-        // Closed: every directed side belongs to one triangle, and its reverse to another.
-        let mut directed: FxHashSet<(u32, u32)> = FxHashSet::default();
-        let all_once = tris
-            .iter()
-            .flat_map(|t| sides(*t))
-            .all(|side| directed.insert(side));
-        if !all_once || directed.iter().any(|&(a, b)| !directed.contains(&(b, a))) {
+        // A solid that touches itself along an edge has four triangles there.
+        if !is_closed(&tris) {
             return None;
         }
         let volume = volume(&tris, &points);

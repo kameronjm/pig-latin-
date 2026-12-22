@@ -446,17 +446,18 @@ impl Session {
     /// move is in metres along the axes of the model, as everything else that plumb takes and gives;
     /// plumb-edit has it in the file's unit along the axes of the element's parent.
     pub fn apply(&mut self, ops: &[EditOp]) -> Result<Changeset, CoreError> {
-        let ops: Vec<EditOp> = ops.iter().map(|op| self.in_file_terms(op)).collect();
-        let changeset = self.editor.apply(&ops)?;
+        let ops: Result<Vec<EditOp>, CoreError> =
+            ops.iter().map(|op| self.in_file_terms(op)).collect();
+        let changeset = self.editor.apply(&ops?)?;
         self.rebuild();
         Ok(changeset)
     }
 
     /// An operation as plumb-edit takes it: a move in the file's unit, along the axes of the
-    /// placement that the element's own is relative to.
-    fn in_file_terms(&self, op: &EditOp) -> EditOp {
+    /// placement that the element's own is relative to. An error if the numbers are too large for it.
+    fn in_file_terms(&self, op: &EditOp) -> Result<EditOp, CoreError> {
         let EditOp::Move { id, delta } = op else {
-            return op.clone();
+            return Ok(op.clone());
         };
         let file = self.file();
         let parent = file
@@ -469,12 +470,19 @@ impl Session {
             .and_then(|place| place.inverse())
             .map_or(*delta, |back| back.transform_vector(*delta));
         // What a turn leaves of a zero is no move.
-        let rounding = 1e-12 * plumb_math::length(*delta);
+        let rounding = 1e-12 * delta.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
         let scale = self.index.length_scale();
-        EditOp::Move {
-            id: *id,
-            delta: turned.map(|x| if x.abs() <= rounding { 0.0 } else { x / scale }),
+        let in_file = turned.map(|x| if x.abs() <= rounding { 0.0 } else { x / scale });
+        let finite = |delta: &[f64; 3]| delta.iter().all(|x| x.is_finite());
+        if finite(delta) && !finite(&in_file) {
+            return Err(CoreError::Invalid(format!(
+                "moving #{id} by {delta:?} goes beyond the range of numbers"
+            )));
         }
+        Ok(EditOp::Move {
+            id: *id,
+            delta: in_file,
+        })
     }
 
     /// (v0.5.0) A sentence on the doors and windows that an edit has left behind: `fills` are the

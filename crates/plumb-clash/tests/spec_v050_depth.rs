@@ -727,10 +727,11 @@ fn what_fits_into_a_hole_only_touches_it() {
             (0.5, 0.0, 0.5, 0.0),
             (0.5, 0.1, 0.4, 0.0),
             (0.5, 0.5, 3.0, 0.0),
-            // It is too wide by 1 mm, 1 cm and 10 cm on each side: as deep as the slab is thick, or
-            // as the column is wide, whatever the ring around the hole is.
-            (0.501, -1.0, 2.0, 0.5),
-            (0.51, 0.0, 0.5, 0.5),
+            // It is too wide by 1 mm and 1 cm on each side: what they have in common is a ring,
+            // and the edges of the column lie the deepest in the slab. At 10 cm it is a lump, as
+            // deep as the part of the column in the slab is high.
+            (0.501, -1.0, 2.0, 0.001 * 2.0_f64.sqrt()),
+            (0.51, 0.0, 0.5, 0.01 * 2.0_f64.sqrt()),
             (0.6, 0.1, 0.4, 0.3),
             // It stands on the slab.
             (0.7, 0.5, 3.0, 0.0),

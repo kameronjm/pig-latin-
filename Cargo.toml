@@ -19,3 +19,4 @@ base64 = "0.22"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 rvt = "=0.29.0"
+crc32fast = "1"

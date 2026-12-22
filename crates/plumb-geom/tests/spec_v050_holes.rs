@@ -24,14 +24,17 @@ fn mesh(data: &str, id: u64) -> Mesh {
     item_mesh(&file(data), id, &GeomOptions::default()).expect("the item has a mesh")
 }
 
-/// The volume, and that every side of the mesh belongs to two triangles.
+/// The volume, and that every side of the mesh belongs to two triangles that run along it in
+/// opposite directions. Faces may have corners of their own in the same places.
 fn assert_volume(mesh: &Mesh, want: f64) {
     let got = mesh.signed_volume();
     assert!((got - want).abs() < 1e-9 * want.max(1.0), "{got} != {want}");
     let mut sides = std::collections::HashMap::new();
-    for t in &mesh.triangles {
+    for k in 0..mesh.triangles.len() {
+        // Adding 0 turns a negative zero into a positive one.
+        let corners = mesh.triangle(k).map(|p| p.map(|x| (x + 0.0).to_bits()));
         for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
             *sides.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
         }
     }

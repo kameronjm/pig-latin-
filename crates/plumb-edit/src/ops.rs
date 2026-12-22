@@ -6,6 +6,7 @@ use plumb_ifc::{canonical_type_name, is_product_type, starts_with_text, type_mat
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::holders::Holders;
 use crate::journal::{self, Tx};
@@ -194,7 +195,8 @@ impl<'a> Work<'a> {
         let chain = placement_chain(&*self.file, id)?;
         if delta[2] != 0.0 && (chain.two_d || chain.coords.len() < 3) {
             return Err(EditError::Invalid(format!(
-                "entity #{id} has a 2D placement; delta[2] must be 0"
+                "entity #{id} has a 2D placement, so it can only move in the plane of that one; \
+                 this move leads out of it"
             )));
         }
         if delta == [0.0; 3] {
@@ -221,14 +223,11 @@ impl<'a> Work<'a> {
             entity.id != id
                 && entity.args.get(5).and_then(Value::as_ref_id) == Some(chain.placement)
         });
-
-        let mut placement = chain.placement;
-        if shared {
-            // Copy-on-write: the product gets its own placement; the shared one stays as it was.
-            let copy = Entity::new(0, "IFCLOCALPLACEMENT", chain.placement_args.clone());
-            placement = self.alloc(copy)?;
-            self.set_arg(id, 5, Value::Ref(placement))?;
-        }
+        let placement = if shared {
+            self.own_placement(id, chain.placement)?
+        } else {
+            chain.placement
+        };
         let coords: Vec<Value> = moved.into_iter().map(Value::Real).collect();
         let point = self.alloc(Entity::new(
             0,
@@ -241,6 +240,66 @@ impl<'a> Work<'a> {
         }
         let axis = self.alloc(Entity::new(0, &chain.axis_type, axis_args))?;
         self.set_arg(placement, 1, Value::Ref(axis))
+    }
+
+    /// Copy-on-write for a move: gives a product a placement of its own when `placement` is also
+    /// the one of a product that does not belong to it, and returns the one to change. What belongs
+    /// to the product (v0.5.0) follows it, if it is placed by the same placement or relative to it;
+    /// placements that other products use are copied for that, and stay as they were.
+    fn own_placement(&mut self, id: EntityId, placement: EntityId) -> Result<EntityId, EditError> {
+        let own = with_belongings(&*self.file, id);
+        let mut others: BTreeSet<EntityId> = BTreeSet::new();
+        // The placements between the shared one and those of the belongings, from the top down.
+        let mut mine: Vec<EntityId> = vec![placement];
+        for product in self.file.iter() {
+            let Some(first) = product.ref_at(5) else {
+                continue;
+            };
+            let chain = placements_from(&*self.file, first);
+            if !own.contains(&product.id) {
+                others.extend(chain);
+            } else if let Some(end) = chain.iter().position(|&p| p == placement) {
+                for &p in chain[..end].iter().rev() {
+                    if !mine.contains(&p) {
+                        mine.push(p);
+                    }
+                }
+            }
+        }
+        if !others.contains(&placement) {
+            return Ok(placement);
+        }
+        let mut now: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+        for old in mine {
+            let mut args = self
+                .file
+                .get(old)
+                .map(|e| e.args.clone())
+                .unwrap_or_default();
+            let parent = args.first().and_then(Value::as_ref_id);
+            let moved = parent.and_then(|parent| now.get(&parent)).copied();
+            if let (Some(moved), Some(first)) = (moved, args.first_mut()) {
+                *first = Value::Ref(moved);
+            }
+            let new = if others.contains(&old) {
+                self.alloc(Entity::new(0, "IFCLOCALPLACEMENT", args))?
+            } else {
+                if let Some(moved) = moved {
+                    self.set_arg(old, 0, Value::Ref(moved))?;
+                }
+                old
+            };
+            now.insert(old, new);
+        }
+        for product in own {
+            let old = self.file.get(product).and_then(|e| e.ref_at(5));
+            if let Some((old, &new)) = old.and_then(|old| Some((old, now.get(&old)?))) {
+                if new != old {
+                    self.set_arg(product, 5, Value::Ref(new))?;
+                }
+            }
+        }
+        Ok(now.get(&placement).copied().unwrap_or(placement))
     }
 
     fn set_property(
@@ -773,7 +832,6 @@ fn is_layer(entity: &Entity) -> bool {
 /// The parts of a product's placement that a move rewrites.
 struct PlacementChain {
     placement: EntityId,
-    placement_args: Vec<Value>,
     axis_type: String,
     axis_args: Vec<Value>,
     two_d: bool,
@@ -812,12 +870,61 @@ fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, Edit
     }
     Ok(PlacementChain {
         placement: placement_id,
-        placement_args: placement.args.clone(),
         axis_type: axis.type_name.clone(),
         axis_args: axis.args.clone(),
         two_d: axis.is("IFCAXIS2PLACEMENT2D"),
         coords,
     })
+}
+
+/// A placement and those that it is relative to, one after the other.
+fn placements_from(file: &StepFile, first: EntityId) -> Vec<EntityId> {
+    let mut chain = Vec::new();
+    let mut next = Some(first);
+    while let Some(id) = next {
+        let Some(placement) = file.get(id).filter(|e| e.is("IFCLOCALPLACEMENT")) else {
+            break;
+        };
+        if chain.contains(&id) {
+            break;
+        }
+        chain.push(id);
+        next = placement.ref_at(0);
+    }
+    chain
+}
+
+/// A product and what belongs to it (v0.5.0): its openings and projections, what fills them, its
+/// parts, and what is in it when it is a storey or a space; and what belongs to those.
+fn with_belongings(file: &StepFile, id: EntityId) -> BTreeSet<EntityId> {
+    let mut parts: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    for relation in file.iter() {
+        let (whole, part) = match relation.type_name.as_str() {
+            "IFCRELVOIDSELEMENT"
+            | "IFCRELPROJECTSELEMENT"
+            | "IFCRELFILLSELEMENT"
+            | "IFCRELAGGREGATES"
+            | "IFCRELNESTS" => (4, 5),
+            "IFCRELCONTAINEDINSPATIALSTRUCTURE" => (5, 4),
+            _ => continue,
+        };
+        let Some(whole) = relation.ref_at(whole) else {
+            continue;
+        };
+        let list = parts.entry(whole).or_default();
+        list.extend(relation.ref_at(part));
+        if let Some(items) = relation.list_at(part) {
+            list.extend(items.iter().filter_map(Value::as_ref_id));
+        }
+    }
+    let mut own = BTreeSet::new();
+    let mut todo = vec![id];
+    while let Some(next) = todo.pop() {
+        if own.insert(next) {
+            todo.extend(parts.get(&next).into_iter().flatten());
+        }
+    }
+    own
 }
 
 fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {

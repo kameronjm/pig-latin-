@@ -9,6 +9,7 @@ mod bvh;
 mod depth;
 mod prep;
 mod prim;
+mod skin;
 
 use rayon::prelude::*;
 use std::collections::BTreeMap;

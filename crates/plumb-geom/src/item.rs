@@ -6,7 +6,7 @@ use crate::curve::curve_points;
 use crate::cut::{cut_openings, without_holes};
 use crate::place::{axis2, frame, operator3d, optional_axis2};
 use crate::profile::{ellipse, holes, profile};
-use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
+use crate::tri::{degenerate_triangle, face_with_holes, loop_triangles, triangulate_polygon};
 use crate::util::{
     append_mesh, coord_list, coords, ent, invalid, is_absent, list, nonneg_length, seg_count,
     target, Rows, State,
@@ -211,6 +211,7 @@ fn extruded(
         end.and_then(|end| profile(file, end.id, opts, st))
             .ok()
             .filter(|end| end.len() == outline.len())
+            .map(|end| matched(&outline, end))
     } else {
         None
     };
@@ -230,6 +231,30 @@ fn extruded(
     Ok(mesh)
 }
 
+/// `end` from the corner that belongs to the first one of `outline`, which has as many. A file may
+/// list the two the other way round or from different corners; the corners that belong together are
+/// those that lie nearest to each other in all. Outlines of more than 1,000 corners stay as listed.
+fn matched(outline: &[[f64; 2]], mut end: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let n = end.len();
+    let apart = |first: usize| -> f64 {
+        let ends = end.iter().cycle().skip(first);
+        let squares = outline.iter().zip(ends).map(|(a, b)| {
+            let (x, y) = (a[0] - b[0], a[1] - b[1]);
+            x * x + y * y
+        });
+        squares.sum()
+    };
+    let (mut best, mut least) = (0, apart(0));
+    for first in 1..if n > 1000 { 1 } else { n } {
+        let sum = apart(first);
+        if sum < least * (1.0 - 1e-9) {
+            (best, least) = (first, sum);
+        }
+    }
+    end.rotate_left(best);
+    end
+}
+
 /// The solid between a counter-clockwise outline in the xy plane and `end`, an outline with as many
 /// corners, moved by `v`; turned outwards.
 fn swept_outline(outline: &[[f64; 2]], end: &[[f64; 2]], caps: &[[u32; 3]], v: Vec3) -> Mesh {
@@ -243,16 +268,17 @@ fn swept_outline(outline: &[[f64; 2]], end: &[[f64; 2]], caps: &[[u32; 3]], v: V
 /// Outward-oriented mesh of an IfcClosedShell or IfcOpenShell (or connected face set).
 fn shell_mesh(file: &StepFile, shell: &Entity, ls: f64) -> Result<Mesh, GeomError> {
     let mut mesh = Mesh::new();
-    let mut pierced = false;
+    let mut in_pieces = false;
     for f in list(shell.id, shell.arg(0), "CfsFaces")?.iter() {
         let face = target(file, shell.id, Some(f), "face")?;
-        pierced |= add_face(file, face, ls, &mut mesh)?;
+        in_pieces |= add_face(file, face, ls, &mut mesh)?;
     }
-    Ok(if pierced { joined(&mesh) } else { mesh })
+    Ok(if in_pieces { joined(&mesh) } else { mesh })
 }
 
 /// Triangulates one face: its outer bound (or its first bound), reversed for `.F.`, without the
-/// inside of its other bounds (v0.5.0). Returns whether it has such holes.
+/// inside of its other bounds (v0.5.0). Returns whether it had to be cut into pieces for them, whose
+/// corners the faces beside it do not have.
 fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<bool, GeomError> {
     let bounds = list(face.id, face.arg(0), "face bounds")?;
     let resolved = bounds
@@ -283,10 +309,19 @@ fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<
         .collect::<Result<Vec<Vec<Vec3>>, GeomError>>()?;
     if inner.is_empty() {
         append_loop(mesh, lp.id, &pts)?;
-    } else {
-        append_mesh(mesh, lp.id, &without_holes(&pts, &inner))?;
+        return Ok(false);
     }
-    Ok(!inner.is_empty())
+    let (face, exact) = pierced(&pts, &inner);
+    append_mesh(mesh, lp.id, &face)?;
+    Ok(!exact)
+}
+
+/// A flat face without its holes, and whether it has no corners but those of its loops.
+fn pierced(outer: &[Vec3], inner: &[Vec<Vec3>]) -> (Mesh, bool) {
+    match face_with_holes(outer, inner) {
+        Some(face) => (face, true),
+        None => (without_holes(outer, inner), false),
+    }
 }
 
 /// The points of an IfcPolyLoop.
@@ -419,7 +454,8 @@ fn polygonal_face_set(
     let count = coords_list.len();
     let pn = pn_map(id, e.arg(3), count)?;
     let mut triangles = Vec::new();
-    let mut pierced = Mesh::new();
+    let mut open_faces = Mesh::new();
+    let mut in_pieces = false;
     for f in list(id, e.arg(2), "Faces")?.iter() {
         let face = target(file, id, Some(f), "face")?;
         let refs = list(face.id, face.arg(0), "CoordIndex")?;
@@ -432,7 +468,7 @@ fn polygonal_face_set(
         }
         let pts: Vec<Vec3> = globals.iter().map(|&g| coords_list[g as usize]).collect();
         if face.is("IFCINDEXEDPOLYGONALFACEWITHVOIDS") {
-            // (v0.5.0) The pieces beside the holes are joined to the other faces at the end.
+            // (v0.5.0) Joined to the other faces at the end.
             let mut inner: Vec<Vec<Vec3>> = Vec::new();
             for hole in list(face.id, face.arg(1), "InnerCoordIndices")?.iter() {
                 let refs = list(face.id, Some(hole), "InnerCoordIndices")?;
@@ -446,7 +482,9 @@ fn polygonal_face_set(
                 }
                 inner.push(points);
             }
-            append_mesh(&mut pierced, id, &without_holes(&pts, &inner))?;
+            let (face, exact) = pierced(&pts, &inner);
+            append_mesh(&mut open_faces, id, &face)?;
+            in_pieces |= !exact;
             continue;
         }
         for t in loop_triangles(&pts) {
@@ -461,11 +499,11 @@ fn polygonal_face_set(
         positions: coords_list,
         triangles,
     };
-    if pierced.is_empty() {
+    if open_faces.is_empty() {
         return Ok(mesh);
     }
-    append_mesh(&mut mesh, id, &pierced)?;
-    Ok(joined(&mesh))
+    append_mesh(&mut mesh, id, &open_faces)?;
+    Ok(if in_pieces { joined(&mesh) } else { mesh })
 }
 
 /// IfcMappedItem: the mapped representation transformed by Target * Origin.

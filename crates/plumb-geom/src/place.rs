@@ -28,7 +28,8 @@ pub(crate) fn frame(
     let x0 = ref_dir.unwrap_or([1.0, 0.0, 0.0]);
     let perp = sub(x0, scale(z, dot(x0, z)));
     let lp = length(perp);
-    let x = if lp > 1e-12 * length(x0) {
+    // One that is too short to divide by has no direction either.
+    let x = if lp > (1e-12 * length(x0)).max(1e-150) {
         scale(perp, 1.0 / lp)
     } else {
         perpendicular(z)
@@ -160,7 +161,8 @@ pub(crate) fn operator2d(
     opts: &GeomOptions,
 ) -> Result<Mat4, GeomError> {
     let e = ent(file, id)?;
-    if !e.is("IFCCARTESIANTRANSFORMATIONOPERATOR2D") {
+    let non_uniform = e.is("IFCCARTESIANTRANSFORMATIONOPERATOR2DNONUNIFORM");
+    if !non_uniform && !e.is("IFCCARTESIANTRANSFORMATIONOPERATOR2D") {
         return Err(GeomError::Unsupported(e.type_name.clone(), id));
     }
     let ls = opts.length_scale;
@@ -171,6 +173,15 @@ pub(crate) fn operator2d(
         Some(a2) => unit(id, a2, "Axis2")?,
         None => [-n1[1], n1[0], 0.0],
     };
-    let s = opt_num(id, e.arg(3), "Scale")?.unwrap_or(1.0);
-    Ok(Mat4::from_axes(origin, scale(n1, s), scale(n2, s), UNIT_Z))
+    let s1 = opt_num(id, e.arg(3), "Scale")?.unwrap_or(1.0);
+    let s2 = match non_uniform {
+        true => opt_num(id, e.arg(4), "Scale2")?.unwrap_or(s1),
+        false => s1,
+    };
+    Ok(Mat4::from_axes(
+        origin,
+        scale(n1, s1),
+        scale(n2, s2),
+        UNIT_Z,
+    ))
 }

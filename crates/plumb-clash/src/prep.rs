@@ -181,7 +181,7 @@ pub(crate) struct Prep<'m> {
 }
 
 impl Prep<'_> {
-    fn corners(&self, t: u32) -> [Vec3; 3] {
+    pub(crate) fn corners(&self, t: u32) -> [Vec3; 3] {
         corners(self.mesh, t)
     }
 }
