@@ -35,7 +35,7 @@ plumb render model.rvt -o model.png
 claude mcp add --scope user plumb -- /full/path/to/plumb mcp
 ```
 
-On Windows, the path is like `C:\tools\plumb.exe`. `claude mcp list` then shows plumb as connected.
+On Windows, the path is like `C:\tools\plumb.exe`. `claude mcp list` then lists plumb.
 
 For Claude Desktop, open Settings in the Claude menu, then Developer, Edit Config, and add this to the file. If it has `mcpServers` already, add only the `plumb` part inside. In JSON, a Windows path needs its backslashes doubled. Then quit Claude Desktop and start it again.
 
@@ -74,9 +74,9 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 - Family files (`.rfa`) open, but most of them look empty.
 - Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
 - Projects of Revit 2022 and older come without storeys. There the level that each element names stands for its storey.
-- Openings are not cut out of walls and slabs. A pipe that passes through an opening is reported as a clash with the wall.
+- A wall that ends at a sloping roof in Revit can stick out through that roof: rvt-rs often reads it at its full height.
 - Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin, so two ducts that only just touch can be missed.
-- A clash check says that two elements meet, and how far their bounding boxes reach into each other. It does not measure the common volume.
+- A clash check says that two elements meet and how deep the clash is. It does not measure the common volume.
 
 Compare what matters with Revit itself before you act on it.
 
@@ -95,7 +95,7 @@ Compare what matters with Revit itself before you act on it.
 | `mcp` | Serves a model to Claude over MCP |
 | `bench` | Measures the time of each step |
 
-Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document (all commands but `render` and `mcp`). The exit status is 0, or 1 after an error; only `clash --fail-on-clash` has two more.
+Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document (all commands but `render` and `mcp`). After an error the exit status is 1, and the message is on standard error. Otherwise it is 0; only `clash --fail-on-clash` has two more.
 
 Reading a Revit project takes most of the time, and every command reads the file again. For several commands on a large project, convert it once and use the IFC file.
 
@@ -178,6 +178,8 @@ clashes: 9 (showing 3)
 
 Elements that belong together are not checked against each other: a door and the wall it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
 
+Openings are cut out of walls and floors, so a pipe that passes through a sleeve or a shaft is no clash.
+
 `overlap` says how deep the clash is: the narrowest width of what the two elements have in common. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm.
 
 For a script, `--fail-on-clash` gives exit status 2 when there is a clash, and 3 when there is none because nothing was checked, for example after a typing mistake in a type.
@@ -224,6 +226,8 @@ clashes: 6 (showing 0)
 
 This file uses millimetres, so the duct went up by half a metre, clear of its three beams.
 
+`delete` takes along what only the deleted element used: its shape, its openings, its property sets. A door stays when its wall is deleted.
+
 A misspelled operation, key or id stops the edit before anything is written:
 
 <!-- file: wrong.json -->
@@ -247,7 +251,7 @@ $ plumb convert fixtures/rvt/synthetic-2024.rvt -o model.rvt
 error: cannot write 'model.rvt': plumb never writes Revit files: 'model.rvt' is a Revit file name, so nothing was written; write IFC instead
 ```
 
-No command writes to a Revit file, or to a file with a Revit name. Any other file that has the name of the output is replaced without a question. It stays as it was until the new one is complete, so a full disk does not destroy it.
+No command writes to a Revit file, or to a file with a Revit name. Any other file that has the name of the output is replaced without a question. It stays as it was until the new one is complete, so a full disk does not destroy it. On Linux and macOS, `-o /dev/stdout` passes the file on to another program.
 
 ### mcp
 

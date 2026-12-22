@@ -15,6 +15,7 @@ pub use cut::cut_openings;
 pub use plumb_math::{Aabb, Mat4, Mesh, Vec3};
 use plumb_step::{EntityId, StepFile};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use util::State;
 
 /// Geometry options. `length_scale` multiplies every file length (metres per model unit).
@@ -155,4 +156,40 @@ pub fn product_meshes(
         .par_iter()
         .map(|&id| (id, product_mesh(file, id, opts)))
         .collect()
+}
+
+/// The meshes of products without their openings (v0.5.0), in input order: `product_meshes`, less
+/// the meshes of the openings that are listed with each product (see [`cut_openings`]). An opening
+/// without a mesh is left out, and a product of which nothing is left has no mesh.
+pub fn product_meshes_without_openings(
+    file: &StepFile,
+    products: &[(EntityId, Vec<EntityId>)],
+    opts: &GeomOptions,
+) -> Vec<(EntityId, Result<Option<Mesh>, GeomError>)> {
+    let ids: Vec<EntityId> = products.iter().map(|(id, _)| *id).collect();
+    let mut openings: Vec<EntityId> = products.iter().flat_map(|(_, o)| o).copied().collect();
+    openings.sort_unstable();
+    openings.dedup();
+    let shapes: FxHashMap<EntityId, Mesh> = product_meshes(file, &openings, opts)
+        .into_iter()
+        .filter_map(|(id, result)| Some((id, result.ok().flatten()?)))
+        .collect();
+    let mut meshes = product_meshes(file, &ids, opts);
+    meshes
+        .par_iter_mut()
+        .zip(products)
+        .for_each(|((_, result), (_, openings))| {
+            let holes: Vec<Mesh> = openings
+                .iter()
+                .filter_map(|opening| shapes.get(opening))
+                .cloned()
+                .collect();
+            if let (Ok(slot), false) = (result, holes.is_empty()) {
+                *slot = slot
+                    .take()
+                    .map(|mesh| cut_openings(&mesh, &holes))
+                    .filter(|mesh| !mesh.is_empty());
+            }
+        });
+    meshes
 }

@@ -7,7 +7,7 @@ use crate::{
 };
 use plumb_clash::{ClashEngine, ClashTest};
 use plumb_edit::Editor;
-use plumb_geom::{cut_openings, product_meshes, GeomOptions};
+use plumb_geom::{product_meshes_without_openings, GeomOptions};
 use plumb_ifc::{ElementInfo, IfcIndex};
 use plumb_render::{RenderItem, RenderOptions};
 use plumb_step::{EntityId, StepFile};
@@ -641,40 +641,15 @@ impl Session {
         if missing.is_empty() {
             return;
         }
-        let opts = self.geom_options();
-        for (id, result) in product_meshes(self.editor.file(), &missing, &opts) {
-            self.meshes.insert(id, result.ok().flatten());
-        }
-        self.cut(&missing, &opts);
-    }
-
-    /// (v0.5.0) Takes the openings of the given elements out of their fresh meshes.
-    fn cut(&mut self, ids: &[EntityId], opts: &GeomOptions) {
-        let voided: Vec<(EntityId, Vec<EntityId>)> = ids
-            .iter()
-            .filter(|id| matches!(self.meshes.get(id), Some(Some(_))))
-            .map(|&id| (id, self.index.openings(id)))
-            .filter(|(_, openings)| !openings.is_empty())
-            .collect();
-        let mut openings: Vec<EntityId> = voided.iter().flat_map(|(_, o)| o).copied().collect();
-        openings.sort_unstable();
-        openings.dedup();
-        let shapes: FxHashMap<EntityId, Mesh> = product_meshes(self.editor.file(), &openings, opts)
+        // (v0.5.0) With the openings of each element cut out of it.
+        let products: Vec<(EntityId, Vec<EntityId>)> = missing
             .into_iter()
-            .filter_map(|(id, result)| Some((id, result.ok().flatten()?)))
+            .map(|id| (id, self.index.openings(id)))
             .collect();
-        for (id, openings) in voided {
-            let holes: Vec<Mesh> = openings
-                .iter()
-                .filter_map(|opening| shapes.get(opening))
-                .cloned()
-                .collect();
-            if let Some(slot) = self.meshes.get_mut(&id) {
-                *slot = slot
-                    .take()
-                    .map(|mesh| cut_openings(&mesh, &holes))
-                    .filter(|mesh| !mesh.is_empty());
-            }
+        let opts = self.geom_options();
+        let file = self.editor.file();
+        for (id, result) in product_meshes_without_openings(file, &products, &opts) {
+            self.meshes.insert(id, result.ok().flatten());
         }
     }
 

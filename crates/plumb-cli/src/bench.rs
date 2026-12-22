@@ -166,7 +166,11 @@ fn measure(
     let (index_ms, _) = timed(runs, || IfcIndex::build(session.file()).elements().len());
 
     let index = session.index();
-    let element_ids: Vec<EntityId> = index.elements().iter().map(|e| e.id).collect();
+    let products: Vec<(EntityId, Vec<EntityId>)> = index
+        .elements()
+        .iter()
+        .map(|e| (e.id, index.openings(e.id)))
+        .collect();
     let types: Vec<String> = index
         .elements()
         .iter()
@@ -179,7 +183,7 @@ fn measure(
     };
     let file_ref = session.file();
     let (geometry_ms, results) = timed(runs, || {
-        plumb_geom::product_meshes(file_ref, &element_ids, &opts)
+        plumb_geom::product_meshes_without_openings(file_ref, &products, &opts)
     });
     // Elements with a mesh, in element order, paired with their type for colouring.
     let meshed: Vec<(EntityId, &str, Mesh)> = results
@@ -225,7 +229,7 @@ fn measure(
         import_ms: format.1,
         step_bytes: parse_input.len() as u64,
         entities: session.file().len(),
-        elements: element_ids.len(),
+        elements: products.len(),
         meshes,
         clashes,
         parse_ms,
