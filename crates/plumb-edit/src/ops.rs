@@ -4,9 +4,10 @@
 
 use plumb_ifc::{canonical_type_name, is_product_type, is_spatial_type};
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 
+use crate::holders::Holders;
 use crate::journal::{self, Tx};
 use crate::{EditError, EditOp, PropertyValue};
 
@@ -15,6 +16,8 @@ pub(crate) struct Work<'a> {
     file: &'a mut StepFile,
     tx: Tx,
     counter: u64,
+    /// Who refers to whom, from the first delete of the transaction on.
+    holders: Option<Holders>,
 }
 
 impl<'a> Work<'a> {
@@ -23,6 +26,7 @@ impl<'a> Work<'a> {
             file,
             tx: Tx::default(),
             counter,
+            holders: None,
         }
     }
 
@@ -62,6 +66,13 @@ impl<'a> Work<'a> {
         self.tx.touch(&*self.file, id);
     }
 
+    /// Tells the index of the references that `id` has now, because they may be new.
+    fn note(&mut self, id: EntityId) {
+        if let (Some(holders), Some(entity)) = (&mut self.holders, self.file.get(id)) {
+            holders.note(entity);
+        }
+    }
+
     /// The id `StepFile::add` gives a new entity: `next_id()`, or the lowest free id once
     /// `next_id()` is beyond `MAX_ENTITY_ID` (or already taken).
     fn fresh_id(&self) -> Result<EntityId, EditError> {
@@ -82,6 +93,7 @@ impl<'a> Work<'a> {
         self.file
             .insert(entity)
             .map_err(|err| EditError::Invalid(err.to_string()))?;
+        self.note(id);
         Ok(id)
     }
 
@@ -103,6 +115,7 @@ impl<'a> Work<'a> {
                 *slot = value;
             }
         }
+        self.note(id);
         Ok(())
     }
 
@@ -124,12 +137,14 @@ impl<'a> Work<'a> {
         } else if let Value::Table(table) = slot {
             *slot = Value::List(table.to_rows());
         }
-        match slot {
+        let result = match slot {
             Value::List(items) => edit(items),
             _ => Err(EditError::Invalid(format!(
                 "entity #{id} argument {index} is not a list"
             ))),
-        }
+        };
+        self.note(id);
+        result
     }
 
     fn set_text(
@@ -442,22 +457,32 @@ impl<'a> Work<'a> {
                 "#{id} is the IfcProject, which every IFC file needs"
             )));
         }
-        let holders = referrers(&*self.file);
+        let holders = match self.holders.take() {
+            Some(holders) => holders,
+            None => Holders::of(&*self.file),
+        };
+        let gone = self.delete_with(&holders, id);
+        self.holders = Some(holders);
+        self.tx.remove_all(&mut *self.file, &gone?);
+        Ok(())
+    }
+
+    /// Removes every reference to `id` and to what goes with it, and returns all of them, sorted.
+    fn delete_with(&mut self, holders: &Holders, id: EntityId) -> Result<Vec<EntityId>, EditError> {
         let mut first = vec![id];
-        first.extend(openings_of(&*self.file, &holders, id));
+        first.extend(openings_of(&*self.file, holders, id));
         let mut gone: FxHashSet<EntityId> = first.iter().copied().collect();
         let mut seeds: Vec<EntityId> = first
             .iter()
             .flat_map(|&deleted| own_parts(&*self.file, deleted))
             .collect();
-        self.cascade(&holders, &mut gone, first, &mut seeds)?;
-        let unused = orphans(&*self.file, &gone, &seeds);
+        self.cascade(holders, &mut gone, first, &mut seeds)?;
+        let unused = orphans(&*self.file, holders, &gone, &seeds);
         gone.extend(unused.iter().copied());
-        self.cascade(&holders, &mut gone, unused, &mut Vec::new())?;
+        self.cascade(holders, &mut gone, unused, &mut Vec::new())?;
         let mut ids: Vec<EntityId> = gone.into_iter().collect();
         ids.sort_unstable();
-        self.tx.remove_all(&mut *self.file, &ids);
-        Ok(())
+        Ok(ids)
     }
 
     /// Removes the references to the ids in `gone` from their holders, one wave at a time.
@@ -467,7 +492,7 @@ impl<'a> Work<'a> {
     /// unused is added to `freed` (v0.5.0): see [`own_parts`].
     fn cascade(
         &mut self,
-        holders: &FxHashMap<EntityId, Vec<EntityId>>,
+        holders: &Holders,
         gone: &mut FxHashSet<EntityId>,
         mut frontier: Vec<EntityId>,
         freed: &mut Vec<EntityId>,
@@ -475,9 +500,8 @@ impl<'a> Work<'a> {
         while !frontier.is_empty() {
             let mut touched: Vec<EntityId> = frontier
                 .iter()
-                .filter_map(|id| holders.get(id))
-                .flatten()
-                .copied()
+                .flat_map(|&id| holders.holding(&*self.file, id))
+                .map(|entity| entity.id)
                 .filter(|holder| !gone.contains(holder))
                 .collect();
             touched.sort_unstable();
@@ -575,18 +599,11 @@ fn own_parts(file: &StepFile, id: EntityId) -> Vec<EntityId> {
 
 /// The openings of a deleted element: IFC has no opening without the element that it voids
 /// (v0.5.0). An opening that another element is voided by as well stays.
-fn openings_of(
-    file: &StepFile,
-    holders: &FxHashMap<EntityId, Vec<EntityId>>,
-    id: EntityId,
-) -> Vec<EntityId> {
+fn openings_of(file: &StepFile, holders: &Holders, id: EntityId) -> Vec<EntityId> {
     // The element (argument 4) and the opening (argument 5) of the relationships that hold `of`.
     let voids = |of: EntityId| {
         holders
-            .get(&of)
-            .into_iter()
-            .flatten()
-            .filter_map(|&holder| file.get(holder))
+            .holding(file, of)
             .filter(|entity| entity.is("IFCRELVOIDSELEMENT"))
             .map(|entity| (entity.ref_at(4), entity.ref_at(5)))
     };
@@ -603,21 +620,6 @@ fn openings_of(
     openings
 }
 
-/// Who refers to each id: the entities that refer to it, each listed once per id (v0.5.0).
-/// One pass over the file, used by every wave of a delete.
-fn referrers(file: &StepFile) -> FxHashMap<EntityId, Vec<EntityId>> {
-    let mut holders: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
-    for entity in file.iter() {
-        let mut targets = entity.refs();
-        targets.sort_unstable();
-        targets.dedup();
-        for target in targets {
-            holders.entry(target).or_default().push(entity.id);
-        }
-    }
-    holders
-}
-
 /// The entities that only a deleted product used (v0.5.0), sorted ascending.
 ///
 /// `gone` are the entities that the delete removes; they are treated as absent. Candidates are
@@ -625,18 +627,15 @@ fn referrers(file: &StepFile) -> FxHashMap<EntityId, Vec<EntityId>> {
 /// candidate refers to it, directly or through a candidate that stays; so a loop of unused
 /// entities goes, and a placement that another placement is relative to stays. Presentation
 /// layers keep nothing: their entries for removed entities are stripped by the cascade. A styled
-/// item is a candidate when its item is, and stays only through its item. One pass over the
-/// file builds the styled-item index and one more finds what stays.
-fn orphans(file: &StepFile, gone: &FxHashSet<EntityId>, seeds: &[EntityId]) -> Vec<EntityId> {
-    if seeds.is_empty() {
-        return Vec::new();
-    }
-    let styled = styled_items_by_item(file, gone);
-    let candidates = candidates(file, gone, seeds, &styled);
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let kept = kept(file, gone, &candidates, &styled);
+/// item is a candidate when its item is, and stays only through its item.
+fn orphans(
+    file: &StepFile,
+    holders: &Holders,
+    gone: &FxHashSet<EntityId>,
+    seeds: &[EntityId],
+) -> Vec<EntityId> {
+    let candidates = candidates(file, holders, gone, seeds);
+    let kept = kept(file, holders, gone, &candidates);
     let mut unused: Vec<EntityId> = candidates
         .into_iter()
         .filter(|id| !kept.contains(id))
@@ -645,29 +644,12 @@ fn orphans(file: &StepFile, gone: &FxHashSet<EntityId>, seeds: &[EntityId]) -> V
     unused
 }
 
-/// Styled items that are still in the file, by the id of their item (argument 0).
-fn styled_items_by_item(
-    file: &StepFile,
-    gone: &FxHashSet<EntityId>,
-) -> FxHashMap<EntityId, Vec<EntityId>> {
-    let mut map: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
-    for entity in file
-        .iter()
-        .filter(|entity| entity.is("IFCSTYLEDITEM") && !gone.contains(&entity.id))
-    {
-        if let Some(item) = entity.ref_at(0) {
-            map.entry(item).or_default().push(entity.id);
-        }
-    }
-    map
-}
-
 /// The removable entities reachable from `seeds`, through references and through styled items.
 fn candidates(
     file: &StepFile,
+    holders: &Holders,
     gone: &FxHashSet<EntityId>,
     seeds: &[EntityId],
-    styled: &FxHashMap<EntityId, Vec<EntityId>>,
 ) -> FxHashSet<EntityId> {
     let mut found = FxHashSet::default();
     let mut stack = seeds.to_vec();
@@ -679,9 +661,7 @@ fn candidates(
             continue;
         }
         stack.extend(entity.refs());
-        if let Some(items) = styled.get(&id) {
-            stack.extend(items.iter().copied());
-        }
+        stack.extend(holders.styling(file, id).map(|styled| styled.id));
     }
     found
 }
@@ -691,22 +671,20 @@ fn candidates(
 /// item keeps nothing by itself, its item keeps it).
 fn kept(
     file: &StepFile,
+    holders: &Holders,
     gone: &FxHashSet<EntityId>,
     candidates: &FxHashSet<EntityId>,
-    styled: &FxHashMap<EntityId, Vec<EntityId>>,
 ) -> FxHashSet<EntityId> {
     let mut kept = FxHashSet::default();
-    let mut stack = Vec::new();
-    for entity in file.iter().filter(|entity| {
-        !candidates.contains(&entity.id) && !gone.contains(&entity.id) && !is_layer(entity)
-    }) {
-        stack.extend(
-            entity
-                .refs()
-                .into_iter()
-                .filter(|id| candidates.contains(id)),
-        );
-    }
+    let mut stack: Vec<EntityId> = candidates
+        .iter()
+        .copied()
+        .filter(|&id| {
+            holders.holding(file, id).any(|holder| {
+                !candidates.contains(&holder.id) && !gone.contains(&holder.id) && !is_layer(holder)
+            })
+        })
+        .collect();
     while let Some(id) = stack.pop() {
         if !kept.insert(id) {
             continue;
@@ -714,9 +692,12 @@ fn kept(
         if let Some(entity) = file.get(id) {
             stack.extend(entity.refs().into_iter().filter(|r| candidates.contains(r)));
         }
-        if let Some(items) = styled.get(&id) {
-            stack.extend(items.iter().copied().filter(|s| candidates.contains(s)));
-        }
+        stack.extend(
+            holders
+                .styling(file, id)
+                .map(|styled| styled.id)
+                .filter(|styled| candidates.contains(styled)),
+        );
     }
     kept
 }

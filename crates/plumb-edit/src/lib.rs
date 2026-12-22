@@ -6,6 +6,7 @@
 //! transaction keeps before- and after-images, so undo and redo replay the images and never
 //! re-run ops (which would allocate different ids and GlobalIds).
 
+mod holders;
 mod journal;
 mod ops;
 

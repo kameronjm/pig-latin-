@@ -3,14 +3,10 @@
 //!
 //! A transaction runs its ops on the live file. The first time an id is touched its
 //! content is recorded. Ops never reorder surviving entities and new entities are
-//! appended, so the positions of entities in the pre-transaction file follow from their
-//! positions at removal (for removed entities) or at commit (for survivors).
-
-use std::collections::BTreeSet;
+//! appended, so until the first removal every entity is where it was before the transaction.
 
 use plumb_step::{Entity, EntityId, StepFile};
 use rustc_hash::FxHashMap;
-use rustc_hash::FxHashSet;
 
 use crate::Changeset;
 
@@ -37,8 +33,9 @@ pub(crate) struct Image {
 pub(crate) struct Tx {
     images: Vec<Image>,
     index: FxHashMap<EntityId, usize>,
-    /// Pre-transaction positions of the entities removed so far.
-    removed: BTreeSet<usize>,
+    /// The position that every entity had before the transaction, noted at the first removal;
+    /// until then nothing has moved.
+    origins: Option<FxHashMap<EntityId, usize>>,
 }
 
 impl Tx {
@@ -68,46 +65,26 @@ impl Tx {
         &self.images
     }
 
-    /// Removes `ids` from the file and journals them. Their pre-transaction positions are
-    /// computed from one pass over the file, before any of them is removed.
+    /// Removes `ids` from the file and journals them with their pre-transaction positions.
     pub(crate) fn remove_all(&mut self, file: &mut StepFile, ids: &[EntityId]) {
         for &id in ids {
             self.touch(file, id);
         }
-        let mut wanted: FxHashSet<EntityId> = FxHashSet::default();
-        for &id in ids {
-            let existed = self.index.get(&id).is_some_and(|&slot| {
-                let image = &self.images[slot];
-                image.before.is_some() && !image.removed
-            });
-            if existed && file.contains(id) {
-                wanted.insert(id);
-            }
-        }
-        let mut live: FxHashMap<EntityId, usize> = FxHashMap::default();
-        if !wanted.is_empty() {
-            for (position, entity) in file.iter().enumerate() {
-                if wanted.contains(&entity.id) {
-                    live.insert(entity.id, position);
-                    if live.len() == wanted.len() {
-                        break;
-                    }
-                }
-            }
-        }
-        // Positions are computed against the removals made so far, then recorded.
-        let mut origins = Vec::with_capacity(live.len());
-        for (&id, &position) in &live {
-            origins.push((id, original_position(position, &self.removed)));
-        }
-        for (id, origin) in origins {
-            self.removed.insert(origin);
-            if let Some(&slot) = self.index.get(&id) {
-                let image = &mut self.images[slot];
+        let origins = self.origins.get_or_insert_with(|| {
+            let positions = file.iter().enumerate();
+            positions.map(|(at, entity)| (entity.id, at)).collect()
+        });
+        for id in ids {
+            let Some(&slot) = self.index.get(id) else {
+                continue;
+            };
+            let image = &mut self.images[slot];
+            // An entity that this transaction added, or an id that it used again, has no origin.
+            if let (Some(before), false, true) =
+                (&mut image.before, image.removed, file.contains(*id))
+            {
+                before.position = origins.get(id).copied().unwrap_or(0);
                 image.removed = true;
-                if let Some(before) = image.before.as_mut() {
-                    before.position = origin;
-                }
             }
         }
         for &id in ids {
@@ -137,30 +114,21 @@ impl Tx {
                 }
             }
         }
-        // A survivor's final position is its original position minus the removed entities before it.
-        // A removed original keeps the position it was removed from.
+        // A removed original has the position it was removed from; a survivor has not moved unless
+        // something was removed.
         for image in &mut self.images {
             if image.removed {
                 continue;
             }
             if let (Some(before), Some(after)) = (image.before.as_mut(), image.after.as_ref()) {
-                before.position = original_position(after.position, &self.removed);
+                before.position = match &self.origins {
+                    Some(origins) => origins.get(&image.id).copied().unwrap_or(after.position),
+                    None => after.position,
+                };
             }
         }
         self.images
     }
-}
-
-/// The pre-transaction position of an entity whose current position is `live`, given the
-/// pre-transaction positions of the entities removed since (`removed`, ascending).
-fn original_position(live: usize, removed: &BTreeSet<usize>) -> usize {
-    let mut origin = live;
-    for &gone in removed {
-        if gone <= origin {
-            origin += 1;
-        }
-    }
-    origin
 }
 
 /// The changeset between the before- and after-images of a transaction.
