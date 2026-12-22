@@ -391,7 +391,10 @@ fn the_help_of_clash_explains_the_order_the_point_and_the_overlap() {
         "{text}"
     );
     assert!(text.contains("middle of the box"), "{text}");
-    assert!(text.contains("smallest side of that box"), "{text}");
+    assert!(
+        text.contains("the narrowest width of what the two elements have in common"),
+        "{text}"
+    );
 }
 
 #[test]

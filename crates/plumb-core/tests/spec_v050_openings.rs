@@ -123,6 +123,24 @@ fn a_part_is_cut_by_the_openings_of_its_whole() {
 }
 
 #[test]
+fn a_clash_with_a_cut_wall_is_as_deep_as_the_common_part() {
+    // A square bar of 0.1 m, turned by 45 degrees, goes through the wall beside the opening. The
+    // box of the common part is 0.1414 m wide and high; the bar itself is 0.1 m thick. The depth is
+    // only known when the wall is closed around its opening.
+    let bar = "#200=IFCCARTESIANPOINT((3.,-1.,2.5));\n#201=IFCDIRECTION((0.,1.,0.));\n\
+               #202=IFCDIRECTION((1.,0.,1.));\n#203=IFCAXIS2PLACEMENT3D(#200,#201,#202);\n\
+               #204=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.1,0.1);\n\
+               #205=IFCEXTRUDEDAREASOLID(#204,#203,#3,2.2);\n\
+               #206=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#205));\n\
+               #207=IFCPRODUCTDEFINITIONSHAPE($,$,(#206));\n\
+               #208=IFCBEAM('0000000000000000000208',$,'Bar',$,$,$,#207,$,$);\n";
+    let report = clash(&mut model(bar), "IfcWall", "IfcBeam");
+    assert_eq!(report.total, 1);
+    let overlap = report.clashes[0].overlap.expect("a hard clash");
+    assert!((overlap - 0.1).abs() < 1e-9, "{overlap}");
+}
+
+#[test]
 fn an_opening_shows_what_is_behind_the_wall() {
     // Seen from the front, the middle of the opening is empty: the picture of the wall alone has
     // background there, and wall colour beside it.

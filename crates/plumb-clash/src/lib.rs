@@ -6,6 +6,7 @@
 //! phase in parallel, and returns the clashes sorted by `(a, b)`.
 
 mod bvh;
+mod depth;
 mod prep;
 mod prim;
 
@@ -40,8 +41,9 @@ pub struct Clash {
     pub kind: ClashKind,
     /// 0.0 for hard clashes.
     pub distance: f64,
-    /// (v0.5.0) Smallest extent of the intersection of the two AABBs, never negative; 0.0 for a
-    /// clearance violation.
+    /// (v0.5.0) How deep a hard clash is: the narrowest width of the common part of the two
+    /// meshes, never more than the smallest side of the common box and 0 when they only touch;
+    /// 0.0 for a clearance violation.
     pub overlap: f64,
     /// Hard: AABB-intersection centre. Clearance: midpoint of the closest points.
     pub point: Vec3,
@@ -70,6 +72,8 @@ struct Entry<'a> {
     /// Bounding box over all finite positions of `mesh`.
     aabb: Aabb,
     ix: OnceLock<Index>,
+    /// Whether the mesh is closed; computed when a depth is first needed (v0.5.0).
+    closed: OnceLock<bool>,
 }
 
 /// Clash engine over a set of meshes.
@@ -90,6 +94,7 @@ impl<'a> ClashEngine<'a> {
                     mesh,
                     aabb: finite_aabb(mesh),
                     ix: OnceLock::new(),
+                    closed: OnceLock::new(),
                 };
                 map.insert(id, entry);
             }
@@ -182,6 +187,12 @@ impl<'a> ClashEngine<'a> {
         out
     }
 
+    /// True if mesh `i` is closed; see `depth::is_closed`. Computed once per mesh.
+    fn is_closed(&self, i: usize) -> bool {
+        let e = &self.meshes[i];
+        *e.closed.get_or_init(|| depth::is_closed(e.mesh))
+    }
+
     fn index_of(&self, id: ElemId) -> Option<usize> {
         self.meshes.binary_search_by_key(&id, |e| e.id).ok()
     }
@@ -198,9 +209,15 @@ impl<'a> ClashEngine<'a> {
         let (a, b) = (ea.id, eb.id);
         if overlaps_eps(&ea.aabb, &eb.aabb) && prepared_intersect(&self.prep(x), &self.prep(y)) {
             let inter = ea.aabb.intersection(&eb.aabb);
-            // (v0.5.0) The overlap is the smallest extent of the common box; `size` is zero
-            // for an empty box, so it is never negative.
-            let overlap = inter.size().into_iter().fold(f64::INFINITY, f64::min);
+            // (v0.5.0) The smallest side of the common box; `size` is zero for an empty box,
+            // so it is never negative. The depth never exceeds it, so a box too thin for the
+            // tolerance is dropped before the depth is worked out.
+            let box_overlap = inter.size().into_iter().fold(f64::INFINITY, f64::min);
+            if test.tolerance > 0.0 && box_overlap < test.tolerance - 1e-9 {
+                return None;
+            }
+            let closed = self.is_closed(x) && self.is_closed(y);
+            let overlap = depth::overlap(&self.prep(x), &self.prep(y), box_overlap, closed);
             if test.tolerance > 0.0 && overlap < test.tolerance - 1e-9 {
                 return None;
             }

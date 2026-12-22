@@ -573,6 +573,11 @@ pub(crate) fn prepared_distance(a: &Prep<'_>, b: &Prep<'_>, max: f64) -> Option<
     search.best.map(|s| (s.d, s.p, s.q))
 }
 
+/// Unique vertex indices that the valid triangles of `ix` reference, ascending (for `depth`).
+pub(crate) fn used_vertices(ix: &Index) -> &[u32] {
+    &ix.verts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

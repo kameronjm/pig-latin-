@@ -356,8 +356,8 @@ pub struct ClashRow {
     /// Distance between the elements, metres.
     #[serde(serialize_with = "rounded::metres")]
     pub distance: f64,
-    /// (v0.5.0) How far the bounding boxes of a hard clash reach into each other, metres; `None`,
-    /// and not serialized, for a clearance violation.
+    /// (v0.5.0) How deep a hard clash is, metres: the narrowest width of what the elements have in
+    /// common; `None`, and not serialized, for a clearance violation.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "rounded::maybe"

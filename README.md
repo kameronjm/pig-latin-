@@ -178,7 +178,7 @@ clashes: 9 (showing 3)
 
 Elements that belong together are not checked against each other: a door and the wall it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
 
-`overlap` says how far the bounding boxes of the two elements reach into each other. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm.
+`overlap` says how deep the clash is: the narrowest width of what the two elements have in common. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm.
 
 For a script, `--fail-on-clash` gives exit status 2 when there is a clash, and 3 when there is none because nothing was checked, for example after a typing mistake in a type.
 

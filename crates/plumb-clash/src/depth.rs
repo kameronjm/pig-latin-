@@ -1,0 +1,529 @@
+//! How deep a hard clash is (v0.5.0): the narrowest width of the common part of two meshes.
+//!
+//! The common part of two closed solids is cut off by where their surfaces meet, so its corners
+//! are the end points of the segments in which triangles of the two meshes meet (or the corners
+//! of their common polygon, for triangles in one plane), and the vertices of each mesh that lie
+//! inside the other. Its width along a direction is how far those corners spread along it.
+//! Every search goes through the hierarchies of [`crate::prep`], never through all pairs.
+
+use crate::bvh::{Node, LEAF_SIZE};
+use crate::prep::{overlaps_eps, point_in, used_vertices, Prep};
+use crate::prim::{tri_finite, EPS};
+use plumb_math::{cross, dot, length, normalize, sub, Aabb, Mesh, Vec3};
+use std::collections::BTreeMap;
+
+/// Most normal directions taken from triangles; x, y and z are always taken as well.
+const MAX_NORMALS: usize = 64;
+
+/// Two unit directions closer than this (per coordinate) count as the same direction. A direction
+/// and its opposite are the same direction here, since the width does not depend on the sign.
+const SAME_DIR: f64 = 1e-9;
+
+/// Overlap of two prepared meshes that already meet: the smaller of `box_overlap` (the smallest
+/// side of the common box) and the narrowest width of the common part. When either mesh is not
+/// closed (`closed` is false), "inside" means little, so the answer stays at `box_overlap`.
+/// Surfaces that only touch give 0.
+pub(crate) fn overlap(a: &Prep<'_>, b: &Prep<'_>, box_overlap: f64, closed: bool) -> f64 {
+    if !closed {
+        return box_overlap;
+    }
+    let common = a.aabb.intersection(&b.aabb);
+    let mut hits = Hits::default();
+    walk(a, b, &common, &mut hits);
+    let a_inside = add_inside(a, b, &mut hits.points);
+    let b_inside = add_inside(b, a, &mut hits.points);
+    if hits.points.is_empty() {
+        // Nothing meets and no vertex lies inside: the surfaces only touch.
+        return 0.0;
+    }
+    sort_points(&mut hits.points);
+    hits.in_a.sort_unstable();
+    hits.in_a.dedup();
+    hits.in_b.sort_unstable();
+    hits.in_b.dedup();
+    let mut normals = Vec::new();
+    if hits.in_a.is_empty() && hits.in_b.is_empty() {
+        // The surfaces do not meet, so one solid lies inside the other: its normals count.
+        if a_inside > 0 {
+            push_normals(a.mesh, None, &mut normals);
+        } else if b_inside > 0 {
+            push_normals(b.mesh, None, &mut normals);
+        }
+    } else {
+        push_normals(a.mesh, Some(&hits.in_a), &mut normals);
+        push_normals(b.mesh, Some(&hits.in_b), &mut normals);
+    }
+    let dirs = directions(normals);
+    // Widths are measured from the first corner, so that the subtraction keeps its digits far
+    // from the origin.
+    let origin = hits.points[0];
+    let rel: Vec<Vec3> = hits.points.iter().map(|&p| sub(p, origin)).collect();
+    let mut width = box_overlap;
+    for d in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .into_iter()
+        .chain(dirs)
+    {
+        width = width.min(spread(&rel, d));
+    }
+    width
+}
+
+/// Sorts the corners and drops exact repeats: a corner found by several pairs of triangles is
+/// one corner, and the widths then take less time.
+fn sort_points(points: &mut Vec<Vec3>) {
+    points.sort_unstable_by(|p, q| {
+        (0..3)
+            .map(|k| p[k].total_cmp(&q[k]))
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    points.dedup();
+}
+
+/// True if every edge of the valid triangles is used by two of them, or by four and so on where
+/// several solids of one element touch. Positions that are equal after rounding to 1e-7 m count as
+/// one vertex, as in the engine's search structure. The directions of the triangles are not looked
+/// at: a face turned over still closes the surface.
+pub(crate) fn is_closed(mesh: &Mesh) -> bool {
+    let mut ids: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for t in &mesh.triangles {
+        let Some(v) = valid(mesh, t) else {
+            continue;
+        };
+        let mut w = [0u32; 3];
+        for (slot, p) in w.iter_mut().zip(v) {
+            let key = p.map(|c| (c * 1e7).round() as i64);
+            let next = ids.len() as u32;
+            *slot = *ids.entry(key).or_insert(next);
+        }
+        if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
+            continue;
+        }
+        for (u, x) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
+            edges.push((u.min(x), u.max(x)));
+        }
+    }
+    edges.sort_unstable();
+    let mut i = 0;
+    while i < edges.len() {
+        let e = edges[i];
+        let mut uses = 0;
+        while i < edges.len() && edges[i] == e {
+            uses += 1;
+            i += 1;
+        }
+        if uses % 2 != 0 {
+            return false;
+        }
+    }
+    !edges.is_empty()
+}
+
+/// What the walk over two hierarchies collects.
+#[derive(Default)]
+struct Hits {
+    /// Corners of the common part found so far.
+    points: Vec<Vec3>,
+    /// Triangles of `a` that meet a triangle of `b`.
+    in_a: Vec<u32>,
+    /// Triangles of `b` that meet a triangle of `a`.
+    in_b: Vec<u32>,
+}
+
+/// Records the pairs of leaves under the node pair `(na, nb)` whose boxes overlap, as node
+/// indices `(leaf of a, leaf of b)`.
+/// Only leaves whose boxes reach the common box of the two meshes count: every corner of the
+/// common part lies in that box.
+fn leaf_pairs(
+    a: &Prep<'_>,
+    b: &Prep<'_>,
+    na: usize,
+    nb: usize,
+    common: &Aabb,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let (x, y) = (&a.ix.bvh.nodes[na], &b.ix.bvh.nodes[nb]);
+    if !overlaps_eps(&x.bounds, &y.bounds)
+        || !overlaps_eps(&x.bounds, common)
+        || !overlaps_eps(&y.bounds, common)
+    {
+        return;
+    }
+    if x.is_leaf() && y.is_leaf() {
+        out.push((na, nb));
+        return;
+    }
+    // Same rule as the intersection walk: split the inner node, or the larger one when both are inner.
+    if split_a(x, y) {
+        leaf_pairs(a, b, na + 1, nb, common, out);
+        leaf_pairs(a, b, x.right as usize, nb, common, out);
+    } else {
+        leaf_pairs(a, b, na, nb + 1, common, out);
+        leaf_pairs(a, b, na, y.right as usize, common, out);
+    }
+}
+
+/// Visits every pair of triangles in the overlapping leaves of `a` and `b`, and records the
+/// corners of each pair that meets. Each leaf is prepared once, however many pairs it is in.
+fn walk(a: &Prep<'_>, b: &Prep<'_>, common: &Aabb, hits: &mut Hits) {
+    let mut pairs = Vec::new();
+    leaf_pairs(a, b, 0, 0, common, &mut pairs);
+    let mut xs: Vec<usize> = pairs.iter().map(|p| p.0).collect();
+    let mut ys: Vec<usize> = pairs.iter().map(|p| p.1).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    let xt: Vec<[Option<Tri>; LEAF_SIZE]> = xs
+        .iter()
+        .map(|&n| leaf_tris(a.mesh, a.ix.bvh.leaf(&a.ix.bvh.nodes[n]), common))
+        .collect();
+    let yt: Vec<[Option<Tri>; LEAF_SIZE]> = ys
+        .iter()
+        .map(|&n| leaf_tris(b.mesh, b.ix.bvh.leaf(&b.ix.bvh.nodes[n]), common))
+        .collect();
+    for (px, py) in pairs {
+        let (Ok(i), Ok(j)) = (xs.binary_search(&px), ys.binary_search(&py)) else {
+            continue;
+        };
+        for p in xt[i].iter().flatten() {
+            for q in yt[j].iter().flatten() {
+                if overlaps_eps(&p.bounds, &q.bounds) && tri_points(p, q, &mut hits.points) {
+                    hits.in_a.push(p.id);
+                    hits.in_b.push(q.id);
+                }
+            }
+        }
+    }
+}
+
+/// One triangle of a leaf, with what the pair test needs. Made once per leaf visit.
+#[derive(Clone, Copy)]
+struct Tri {
+    /// Triangle index in its mesh.
+    id: u32,
+    v: [Vec3; 3],
+    bounds: Aabb,
+    /// Unit normal and twice the area, or `None` when the triangle is degenerate.
+    normal: Option<(Vec3, f64)>,
+}
+
+/// The triangles of a leaf that reach the common box, in the leaf's order.
+fn leaf_tris(mesh: &Mesh, ids: &[u32], common: &Aabb) -> [Option<Tri>; LEAF_SIZE] {
+    let mut out = [None; LEAF_SIZE];
+    for (slot, &t) in out.iter_mut().zip(ids) {
+        let v = corners(mesh, t);
+        let bounds = Aabb::from_points(&v);
+        if overlaps_eps(&bounds, common) {
+            *slot = Some(Tri {
+                id: t,
+                v,
+                bounds,
+                normal: unit_normal(&v),
+            });
+        }
+    }
+    out
+}
+
+/// Which side of a node pair to split: the inner one, or the larger one when both are inner.
+fn split_a(x: &Node, y: &Node) -> bool {
+    if x.is_leaf() {
+        false
+    } else if y.is_leaf() {
+        true
+    } else {
+        x.size >= y.size
+    }
+}
+
+/// Adds the vertices of `p` that lie inside `other`; returns how many.
+fn add_inside(p: &Prep<'_>, other: &Prep<'_>, points: &mut Vec<Vec3>) -> usize {
+    let mut count = 0;
+    for &v in used_vertices(p.ix) {
+        let q = p.mesh.positions[v as usize];
+        let in_box = (0..3).all(|k| q[k] >= other.aabb.min[k] && q[k] <= other.aabb.max[k]);
+        if in_box && point_in(q, other) {
+            points.push(q);
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Corners of triangle `t` of `mesh`; `t` must index a valid triangle.
+fn corners(mesh: &Mesh, t: u32) -> [Vec3; 3] {
+    let v = mesh.triangles[t as usize];
+    [
+        mesh.positions[v[0] as usize],
+        mesh.positions[v[1] as usize],
+        mesh.positions[v[2] as usize],
+    ]
+}
+
+/// Corners of a valid triangle, or `None` for bad indices or non-finite corners.
+fn valid(mesh: &Mesh, t: &[u32; 3]) -> Option<[Vec3; 3]> {
+    let n = mesh.positions.len();
+    if t.iter().any(|&i| i as usize >= n) {
+        return None;
+    }
+    let v = t.map(|i| mesh.positions[i as usize]);
+    tri_finite(&v).then_some(v)
+}
+
+/// Unit normal and twice the area of a triangle, or `None` when it is degenerate: its height over
+/// its longest side is at most `EPS`, so it is a segment and has no normal.
+fn unit_normal(t: &[Vec3; 3]) -> Option<(Vec3, f64)> {
+    let c = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let len = length(c);
+    let longest = longest_edge(t);
+    if len <= EPS * length(sub(longest.1, longest.0)) {
+        return None;
+    }
+    Some((normalize(c), len))
+}
+
+/// The longest side of a triangle as its two ends.
+fn longest_edge(t: &[Vec3; 3]) -> (Vec3, Vec3) {
+    let edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+    let mut best = edges[0];
+    for e in edges {
+        if length(sub(e.1, e.0)) > length(sub(best.1, best.0)) {
+            best = e;
+        }
+    }
+    best
+}
+
+/// Appends the corners of the common part of triangles `t` and `u` and returns true, or returns
+/// false and appends nothing when they do not meet. A degenerate triangle is a segment (its
+/// longest side) and is clipped against the other one.
+fn tri_points(t: &Tri, u: &Tri, out: &mut Vec<Vec3>) -> bool {
+    match (t.normal, u.normal) {
+        (Some((nt, _)), Some((nu, _))) => plane_points(t, u, nt, nu, out),
+        (None, Some((nu, _))) => {
+            let (p, q) = longest_edge(&t.v);
+            clip_segment(p, q, &u.v, nu, out)
+        }
+        (Some((nt, _)), None) => {
+            let (p, q) = longest_edge(&u.v);
+            clip_segment(p, q, &t.v, nt, out)
+        }
+        (None, None) => false,
+    }
+}
+
+/// Two triangles that are not degenerate. Each one is cut by the plane of the other, giving a
+/// segment in each plane; the common part is the overlap of the two segments along the line where
+/// the planes meet. Planes that are the same go to `coplanar_points`.
+fn plane_points(t: &Tri, u: &Tri, nt: Vec3, nu: Vec3, out: &mut Vec<Vec3>) -> bool {
+    let (t, u) = (&t.v, &u.v);
+    let du = u.map(|p| dot(sub(p, t[0]), nt));
+    let dt = t.map(|p| dot(sub(p, u[0]), nu));
+    if all_beyond(&du) || all_beyond(&dt) {
+        return false;
+    }
+    if du.iter().all(|d| d.abs() <= EPS) {
+        return coplanar_points(t, u, nt, nu, out);
+    }
+    let line = cross(nt, nu);
+    let len = length(line);
+    if len <= 0.0 {
+        return false;
+    }
+    let l = normalize(line);
+    let (Some(su), Some(st)) = (section(u, &du, l), section(t, &dt, l)) else {
+        return false;
+    };
+    let tau = |p: Vec3| dot(p, l);
+    // The later start and the earlier end bound the common part along the line.
+    let lower = if tau(su.0) >= tau(st.0) { su.0 } else { st.0 };
+    let upper = if tau(su.1) <= tau(st.1) { su.1 } else { st.1 };
+    if tau(lower) > tau(upper) + EPS {
+        return false;
+    }
+    out.push(lower);
+    out.push(upper);
+    true
+}
+
+/// True if every value is strictly on one side of zero, beyond `EPS`.
+fn all_beyond(d: &[f64; 3]) -> bool {
+    d.iter().all(|&x| x > EPS) || d.iter().all(|&x| x < -EPS)
+}
+
+/// The part of triangle `tri` on the plane whose signed distances to its corners are `d`: the end
+/// points along the line direction `l`, as (lowest, highest). `None` when nothing is on the plane.
+fn section(tri: &[Vec3; 3], d: &[f64; 3], l: Vec3) -> Option<(Vec3, Vec3)> {
+    let tau = |p: Vec3| dot(p, l);
+    let mut lo: Option<Vec3> = None;
+    let mut hi: Option<Vec3> = None;
+    let mut take = |p: Vec3| {
+        if lo.is_none_or(|q| tau(p) < tau(q)) {
+            lo = Some(p);
+        }
+        if hi.is_none_or(|q| tau(p) > tau(q)) {
+            hi = Some(p);
+        }
+    };
+    for k in 0..3 {
+        if d[k].abs() <= EPS {
+            take(tri[k]);
+        }
+    }
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if (d[i] > EPS && d[j] < -EPS) || (d[i] < -EPS && d[j] > EPS) {
+            take(lerp_point(tri[i], tri[j], d[i] / (d[i] - d[j])));
+        }
+    }
+    Some((lo?, hi?))
+}
+
+/// `a + s (b - a)`.
+fn lerp_point(a: Vec3, b: Vec3, s: f64) -> Vec3 {
+    [
+        a[0] + s * (b[0] - a[0]),
+        a[1] + s * (b[1] - a[1]),
+        a[2] + s * (b[2] - a[2]),
+    ]
+}
+
+/// Common part of two triangles in one plane with unit normal `n`: the corners of one inside the
+/// other, and the crossings of their sides. Returns true if any was found.
+fn coplanar_points(t: &[Vec3; 3], u: &[Vec3; 3], nt: Vec3, nu: Vec3, out: &mut Vec<Vec3>) -> bool {
+    let (lt, lu) = (edge_lengths(t), edge_lengths(u));
+    let start = out.len();
+    out.extend(u.iter().copied().filter(|&p| in_triangle(p, t, &lt, nt)));
+    out.extend(t.iter().copied().filter(|&p| in_triangle(p, u, &lu, nu)));
+    for i in 0..3 {
+        for k in 0..3 {
+            if let Some(p) = side_crossing(t[i], t[(i + 1) % 3], u[k], u[(k + 1) % 3], nt) {
+                out.push(p);
+            }
+        }
+    }
+    out.len() > start
+}
+
+/// Lengths of the three sides of a triangle, side `i` running from corner `i`.
+fn edge_lengths(tri: &[Vec3; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| length(sub(tri[(i + 1) % 3], tri[i])))
+}
+
+/// True if `p` is in the closed triangle `tri` (sides of lengths `len`) whose unit normal is `n`,
+/// up to `EPS`.
+fn in_triangle(p: Vec3, tri: &[Vec3; 3], len: &[f64; 3], n: Vec3) -> bool {
+    (0..3).all(|i| {
+        let (a, b) = (tri[i], tri[(i + 1) % 3]);
+        let side = dot(cross(sub(b, a), sub(p, a)), n);
+        side >= -EPS * len[i]
+    })
+}
+
+/// Crossing point of the side `p0 p1` with the side `q0 q1`, both in the plane with unit normal
+/// `n`, if the two sides meet. Parallel sides give nothing: their common ends are corners that
+/// `coplanar_points` finds by the inside test.
+fn side_crossing(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3, n: Vec3) -> Option<Vec3> {
+    let e = sub(p1, p0);
+    let f = sub(q1, q0);
+    let w = sub(q0, p0);
+    let den = dot(cross(e, f), n);
+    // |den| <= 1e-12 |e| |f|, compared squared so that no square root is needed.
+    if den * den <= 1e-24 * dot(e, e) * dot(f, f) {
+        return None;
+    }
+    let s = dot(cross(w, f), n) / den;
+    let r = dot(cross(w, e), n) / den;
+    let slack = 1e-9;
+    let inside = |x: f64| (-slack..=1.0 + slack).contains(&x);
+    (inside(s) && inside(r)).then(|| lerp_point(p0, p1, s.clamp(0.0, 1.0)))
+}
+
+/// Clips the segment `p q` to the closed triangle `tri` whose unit normal is `n`, and appends
+/// its end points if anything is left. Each side of the triangle and its plane are half-spaces,
+/// and the segment's parameter range is cut by each of them in turn.
+fn clip_segment(p: Vec3, q: Vec3, tri: &[Vec3; 3], n: Vec3, out: &mut Vec<Vec3>) -> bool {
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    // Planes of the triangle: distance to its plane must be within EPS, so both signs count.
+    let h = |x: Vec3| dot(sub(x, tri[0]), n);
+    let (h0, h1) = (h(p), h(q) - h(p));
+    let mut ok = clip(&mut lo, &mut hi, h0, h1) && clip(&mut lo, &mut hi, -h0, -h1);
+    for i in 0..3 {
+        if !ok {
+            break;
+        }
+        let (a, b) = (tri[i], tri[(i + 1) % 3]);
+        let m = normalize(cross(n, sub(b, a)));
+        let g = |x: Vec3| dot(sub(x, a), m);
+        ok = clip(&mut lo, &mut hi, g(p), g(q) - g(p));
+    }
+    if !ok || lo > hi {
+        return false;
+    }
+    out.push(lerp_point(p, q, lo));
+    out.push(lerp_point(p, q, hi));
+    true
+}
+
+/// Keeps the parameters `s` in `[lo, hi]` with `g0 + s g1 >= -EPS`. Returns false if none are left.
+fn clip(lo: &mut f64, hi: &mut f64, g0: f64, g1: f64) -> bool {
+    let c = g0 + EPS;
+    if g1 == 0.0 {
+        return c >= 0.0;
+    }
+    let s = -c / g1;
+    if g1 > 0.0 {
+        *lo = lo.max(s);
+    } else {
+        *hi = hi.min(s);
+    }
+    *lo <= *hi
+}
+
+/// Appends the normals (with twice the area) of the triangles of `mesh` that are listed in `ids`,
+/// or of all its valid triangles when `ids` is `None`. Degenerate triangles have no normal.
+fn push_normals(mesh: &Mesh, ids: Option<&[u32]>, out: &mut Vec<(f64, Vec3)>) {
+    let mut add = |t: &[u32; 3]| {
+        if let Some((n, len)) = valid(mesh, t).and_then(|v| unit_normal(&v)) {
+            out.push((len, n));
+        }
+    };
+    match ids {
+        Some(list) => list.iter().for_each(|&i| add(&mesh.triangles[i as usize])),
+        None => mesh.triangles.iter().for_each(&mut add),
+    }
+}
+
+/// The unit directions of the largest triangles first, each line once (a direction and its
+/// opposite count as one), at most `MAX_NORMALS` of them. Ties keep their order.
+fn directions(mut normals: Vec<(f64, Vec3)>) -> Vec<[f64; 3]> {
+    normals.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut dirs: Vec<Vec3> = Vec::new();
+    for (_, n) in normals {
+        if dirs.len() == MAX_NORMALS {
+            break;
+        }
+        let same = |d: &Vec3| {
+            (0..3).all(|k| (d[k] - n[k]).abs() <= SAME_DIR)
+                || (0..3).all(|k| (d[k] + n[k]).abs() <= SAME_DIR)
+        };
+        if !dirs.iter().any(same) {
+            dirs.push(n);
+        }
+    }
+    dirs
+}
+
+/// Distance between the largest and the smallest dot product of `points` with `d`.
+fn spread(points: &[Vec3], d: [f64; 3]) -> f64 {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        let s = dot(*p, d);
+        lo = lo.min(s);
+        hi = hi.max(s);
+    }
+    hi - lo
+}

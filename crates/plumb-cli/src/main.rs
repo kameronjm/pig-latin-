@@ -77,9 +77,10 @@ that belong together are not checked against each other: a door and the wall it 
 the fitting that it is joined to, an element and its own parts.
 
 The worst clash comes first, those with an element that is only known as a box last; equal ones are
-in the order of their numbers. The "at" point of a clash is the middle of the box that the bounding
-boxes of the two elements have in common, and "overlap" (shown as "Hard overlap") is the smallest
-side of that box.
+in the order of their numbers. "overlap" (shown as "Hard overlap") is how deep the clash is: the
+narrowest width of what the two elements have in common. For a pipe through a wall that is the
+thickness of the wall or of the pipe, whichever is less. The "at" point is the middle of the box
+that their bounding boxes have in common.
 
 With --fail-on-clash the exit status is 2 when clashes are found, and 3 when none is found and
 nothing was checked (set A is empty, or --b is given and set B is empty). Without it, it is 0."#;
@@ -170,7 +171,7 @@ enum Command {
         /// are checked against each other.
         #[arg(long, value_name = "TYPES")]
         b: Option<String>,
-        /// Leave out clashes whose bounding boxes overlap by less than M metres (default 0).
+        /// Leave out clashes that are less than M metres deep (default 0).
         #[arg(long, value_name = "M")]
         tolerance: Option<f64>,
         /// Also report elements that do not touch but are closer than M metres.
