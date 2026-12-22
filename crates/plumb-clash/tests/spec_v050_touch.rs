@@ -287,6 +287,156 @@ fn a_small_lug_between_finely_meshed_plates_that_touch_is_found() {
     assert_eq!(depth(&lower, &upper), 0.0);
 }
 
+/// A regular tetrahedron: four corners of a cube with sides of 0.2 m around the origin, turned so
+/// that no side of the cube is along an axis. Across two opposite edges it is as wide as the cube,
+/// and across a face 0.2309 m.
+fn tetrahedron() -> Mesh {
+    let c = 0.1;
+    let solid = Mesh {
+        positions: vec![[-c, -c, -c], [c, c, -c], [c, -c, c], [-c, c, c]],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    };
+    placed(&solid, [0.5, 0.6], [0.0; 3])
+}
+
+/// A pyramid over a triangle on the level z, counterclockwise seen from above.
+fn pyramid(base: [Point; 3], z: f64, tip: Vec3) -> Mesh {
+    let mut positions: Vec<Vec3> = base.iter().map(|p| [p[0], p[1], z]).collect();
+    positions.push(tip);
+    Mesh {
+        positions,
+        triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+    }
+}
+
+#[test]
+fn a_part_that_only_touches_does_not_hide_the_narrowest_way() {
+    // The highest corner of the tetrahedron, at z = 0.105, sticks out of the top of a block, at
+    // z = 0.085. What is in the block is still 0.2 m wide across two opposite edges, and 0.2135 m
+    // or more across a face. It has five faces. What stands on the block or beside it adds only
+    // faces of what is not in common.
+    let top = 0.085;
+    let block = cuboid([-0.5, -0.5, -0.5], [0.5, 0.5, top]);
+    check("alone", &tetrahedron(), &block, 0.2);
+    let post = [
+        [0.3, 0.3],
+        [0.42, 0.33],
+        [0.45, 0.4],
+        [0.36, 0.46],
+        [0.27, 0.41],
+    ];
+    let post = together(&[tetrahedron(), prism(&[&post], [top, 0.4])]);
+    check("a post on the block", &post, &block, 0.2);
+    // Three of its faces and two of the block lead through each other, but only in one point.
+    let at_corner = pyramid([[0.5, 0.5], [0.2, 0.4], [0.4, 0.2]], top, [0.8, 0.7, 0.4]);
+    let at_corner = together(&[tetrahedron(), at_corner]);
+    check("a pyramid on a corner", &at_corner, &block, 0.2);
+}
+
+#[test]
+fn a_face_whose_triangles_are_rounded_is_one_face() {
+    // Each face of the tetrahedron has a corner in its middle, and all corners are rounded to a
+    // micrometre, as in a file. So its three triangles are turned a little against each other.
+    let solid = tetrahedron();
+    let mut split = Mesh {
+        positions: solid.positions.clone(),
+        triangles: Vec::new(),
+    };
+    for t in &solid.triangles {
+        let at = |x: usize| {
+            t.iter()
+                .map(|&i| solid.positions[i as usize][x])
+                .sum::<f64>()
+                / 3.0
+        };
+        let middle = split.positions.len() as u32;
+        split.positions.push([at(0), at(1), at(2)]);
+        let sides = [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]];
+        split.triangles.extend(sides.map(|[p, q]| [p, q, middle]));
+    }
+    let block = cuboid([-0.5, -0.5, -0.5], [0.5, 0.5, 0.085]);
+    for k in 0..30 {
+        let turn = [0.21 * k as f64, 0.37 * k as f64];
+        let rounded = |m: &Mesh| {
+            let mut m = placed(m, turn, [1.0, 2.0, 3.0]);
+            for x in m.positions.iter_mut().flatten() {
+                *x = (*x * 1e6).round() / 1e6;
+            }
+            m
+        };
+        let found = depth(&rounded(&split), &rounded(&block));
+        assert!(
+            (found - 0.2).abs() < 5e-6,
+            "turn {k}: {found} instead of 0.2"
+        );
+    }
+}
+
+#[test]
+fn a_flat_tetrahedron_inside_a_block_does_not_only_touch() {
+    // Its corners are those of a square of 0.3 m, two of them 1 cm above its plane and two 1 cm
+    // below. So close to a corner there is next to no space, but it is 2 cm thick in the middle.
+    let (c, h) = (0.15, 0.01);
+    let solid = Mesh {
+        positions: vec![[-c, -c, h], [c, c, h], [-c, c, -h], [c, -c, -h]],
+        triangles: vec![[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+    };
+    let block = cuboid([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]);
+    check("inside", &solid, &block, 0.02);
+    // Two of its corners in the top of the block.
+    let block = cuboid([-0.5, -0.5, -0.5], [0.5, 0.5, h]);
+    check("up to the top", &solid, &block, 0.02);
+}
+
+#[test]
+fn a_base_that_is_a_micrometre_askew_only_touches() {
+    // A post of 2 x 50 cm goes 0.2 m into the top of a block, at x = -0.25 to -0.23, so what they
+    // have in common is 2 cm thick. A part of the same element stands on the block, and one corner
+    // of its base is a micrometre too low, 6 mm from the line x = 0 in which the base and the top
+    // meet. A point 2e-5 m from both planes is 0.24 m from that line, inside the post.
+    let block = cuboid([-0.5, -0.5, -0.5], [0.5, 0.5, 0.0]);
+    let post = cuboid([-0.25, -0.1, -0.2], [-0.23, 0.4, 0.3]);
+    let mut stub = pyramid(
+        [[0.0, 0.0], [0.0, 0.3], [-0.006, 0.1]],
+        0.0,
+        [-0.003, 0.1, 0.2],
+    );
+    stub.positions[2][2] = -1e-6;
+    check("askew", &together(&[post, stub]), &block, 0.02);
+}
+
+#[test]
+fn a_tip_that_sticks_out_by_micrometres_is_a_corner() {
+    // A roof 0.1 m high, a pyramid 0.1 m high, and two wedges that are thick at one end and sharp at
+    // the other, by 1 and by 18 degrees. Each lies in a block out of which only its ridge, its tip
+    // or its sharp edge sticks. Roof and pyramid are narrowest from the bottom to where they are cut
+    // off. A wedge is narrowest across its slanted face: a corner of its thick end is that far away.
+    let roof = prism(&[&[[0.0, 0.0], [0.2, 0.0], [0.1, 0.1]]], [0.0, 0.3]);
+    let tip = [0.15, 0.09, 0.1];
+    let pyramid = pyramid([[0.0, 0.0], [0.3, 0.0], [0.15, 0.26]], 0.0, tip);
+    let wedge = |long: f64, thick: f64| {
+        let outline = [[0.0, 0.0], [long, 0.0], [0.0, thick]];
+        (
+            prism(&[&outline], [0.0, 0.4]),
+            long * thick / f64::hypot(long, thick),
+        )
+    };
+    let (flat, across_flat) = wedge(0.6, 0.01);
+    let (blade, across_blade) = wedge(0.3, 0.1);
+    for out in [5e-7, 1e-6, 1.5e-6, 2e-6, 3e-6, 5e-6, 1e-5, 3e-5, 1e-4] {
+        let block = |axis: usize, end: f64| {
+            let mut max = [1.0; 3];
+            max[axis] = end - out;
+            cuboid([-1.0; 3], max)
+        };
+        let named = |what: &str| format!("{what} out by {out}");
+        check(&named("roof"), &roof, &block(1, 0.1), 0.1 - out);
+        check(&named("pyramid"), &pyramid, &block(2, 0.1), 0.1 - out);
+        check(&named("flat wedge"), &flat, &block(0, 0.6), across_flat);
+        check(&named("blade"), &blade, &block(0, 0.3), across_blade);
+    }
+}
+
 #[test]
 fn a_triangle_without_area_is_no_face() {
     // A bar of 0.2 x 0.2 m that is crossed by a post of 0.3 x 0.3 m. One long side of its top is

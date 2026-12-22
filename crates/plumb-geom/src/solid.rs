@@ -1,6 +1,8 @@
 //! The closed solids that an opening is made of, and how their planes divide space (v0.5.0).
 
-use crate::flat::{centroid, clip, fan, split, Boxed, Piece, Plane, Tri, EPS, MIN_CROSS};
+use crate::flat::{
+    centroid, clip, double_area, fan, split, Boxed, Piece, Plane, Tri, EPS, MIN_CROSS,
+};
 use crate::rays::inside;
 use crate::weld::{is_closed, sides, triangles_of, Welder};
 use plumb_math::{add, cross, dot, length, normalize, scale, sub, Aabb, Mesh, Vec3};
@@ -210,7 +212,49 @@ impl Solid {
         if other.contains(&true) {
             let tris = self.tris.iter().map(|(t, face)| (t, *face));
             settle(&mut self.points, tris, &self.planes, |face| other[face]);
+            self.follow(&other);
             self.bounds = Aabb::from_points(&self.points);
+        }
+    }
+
+    /// Puts the planes of faces through their corners again where these were moved out of them,
+    /// except for those that are `fixed`: a plane beside its face would divide space where the
+    /// face does not reach.
+    fn follow(&mut self, fixed: &[bool]) {
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.planes.len()];
+        for (k, (_, face)) in self.tris.iter().enumerate() {
+            members[*face].push(k);
+        }
+        let corners = |k: usize| self.tris[k].0.map(|i| self.points[i as usize]);
+        let off = |k: usize, plane: &Plane| {
+            let far = corners(k).map(|p| plane.value(p).abs());
+            far.into_iter().fold(0.0, f64::max)
+        };
+        let mut own = Vec::new();
+        for (face, members) in members.iter().enumerate().filter(|(face, _)| !fixed[*face]) {
+            let worst = |plane: &Plane| members.iter().map(|&k| off(k, plane)).fold(0.0, f64::max);
+            let is_off = worst(&self.planes[face]);
+            let size = |k: &usize| double_area(&corners(*k));
+            let largest = members.iter().max_by(|a, b| size(a).total_cmp(&size(b)));
+            let Some(&largest) = largest.filter(|k| is_off > EPS && size(k) > MIN_CROSS) else {
+                continue;
+            };
+            // The plane of the largest triangle, and where that does not fit one of the others, its
+            // own plane.
+            let plane = Plane::of(&corners(largest));
+            if worst(&plane) < is_off {
+                self.planes[face] = plane;
+            }
+            let plane = self.planes[face];
+            let bent = members.iter().filter(|&&k| off(k, &plane) > ROUGH);
+            own.extend(
+                bent.filter(|k| size(k) > MIN_CROSS)
+                    .map(|&k| (k, Plane::of(&corners(k)))),
+            );
+        }
+        for (k, plane) in own {
+            self.tris[k].1 = self.planes.len();
+            self.planes.push(plane);
         }
     }
 
@@ -451,10 +495,18 @@ fn level(tris: &[[u32; 3]], points: &mut [Vec3]) -> Option<(Vec<Plane>, Vec<usiz
             *whole += size[t];
         }
     }
-    let planes: Vec<Plane> = sums
+    let mut planes: Vec<Plane> = sums
         .iter()
         .map(|&(normal, middle, whole)| Plane::through(scale(middle, 1.0 / whole), normal))
         .collect();
+    // One corner that is a little off tilts the thin triangles of a frame, and their sum with them.
+    // The plane of the largest triangle fits all of them, or they would not be in this face.
+    for (k, (_, members)) in faces.iter().enumerate() {
+        let plane = &mut planes[same[k]];
+        if !members.iter().all(|&t| in_plane(&corners[t], plane)) {
+            *plane = faces[same[k]].0;
+        }
+    }
     // What is left are thin triangles: they go with a face next to them.
     while let Some(first) = face.iter().position(Option::is_none) {
         let mut changed = false;

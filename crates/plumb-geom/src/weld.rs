@@ -11,6 +11,8 @@ const WELD: f64 = 1e-7;
 const WIDE_WELD: f64 = 1e-6;
 /// A crack that is nowhere wider than this (m) is closed.
 const CRACK: f64 = 1e-5;
+/// Most times that the holes of one surface are closed.
+const MAX_ROUNDS: usize = 8;
 
 /// The directed sides of a triangle.
 pub(crate) fn sides(t: [u32; 3]) -> [(u32, u32); 3] {
@@ -69,9 +71,12 @@ pub(crate) fn to_mesh(tris: &[Tri], closed: bool) -> Mesh {
         let moved = triangles.iter().map(|t| t.map(|i| same[i as usize]));
         triangles = moved.filter(distinct).collect();
         // A hole that is not flat can keep a part of it, which the next round closes.
-        let mut before = usize::MAX;
-        while !loose.is_empty() && loose.len() < before {
-            before = loose.len();
+        let mut before = Vec::new();
+        for _ in 0..MAX_ROUNDS {
+            if loose.is_empty() || loose == before {
+                break;
+            }
+            before = loose;
             triangles = split_at_corners(&points, triangles, 2.0 * WIDE_WELD);
             fill_cracks(&points, &mut triangles, closed);
             loose = loose_sides(&triangles);
@@ -150,6 +155,10 @@ fn fill_cracks(points: &[Vec3], triangles: &mut Vec<[u32; 3]>, any: bool) {
             let corners: Vec<Vec3> = ring.iter().map(|&i| points[i as usize]).collect();
             let flat = loop_triangles(&corners);
             triangles.extend(flat.iter().map(|t| t.map(|k| ring[k as usize])));
+            if flat.is_empty() {
+                // A ring whose sides cross has no triangles, but a fan closes it, too.
+                triangles.extend(patch);
+            }
         }
     }
 }

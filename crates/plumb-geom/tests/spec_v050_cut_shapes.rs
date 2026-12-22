@@ -275,6 +275,115 @@ fn a_window_as_thick_as_a_wall_turned_by_30_degrees_leaves_no_skin() {
     }
 }
 
+/// Cuts a frame as thick as a board out of it, so that only the opening of the frame is left: the box
+/// from `lo` to `hi` (x, z) of a board from the origin to `size`. `off` lists the corners of the frame
+/// that are not in the plane of their face, as in a file with rounded coordinates: of its outline (0)
+/// or its opening (1) in front or of those behind (2, 3), which corner, and how far (m). What is left
+/// must be closed, and all its sides together may be off by `near` (m), however the faces of the
+/// frame are divided. Returns what is left each time.
+fn check_frame(
+    size: P,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    off: &[(usize, usize, f64)],
+    near: f64,
+) -> Vec<Mesh> {
+    let around = |lo: [f64; 2], hi: [f64; 2], y: f64| {
+        [
+            [lo[0], y, lo[1]],
+            [hi[0], y, lo[1]],
+            [hi[0], y, hi[1]],
+            [lo[0], y, hi[1]],
+        ]
+    };
+    let whole = [size[0], size[2]];
+    let mut rings: Vec<[P; 4]> = Vec::new();
+    for y in [0.0, size[1]] {
+        rings.extend([around([0.0; 2], whole, y), around(lo, hi, y)]);
+    }
+    for &(ring, corner, by) in off {
+        rings[ring][corner][1] += by;
+    }
+    let board = boxed([0.0; 3], size);
+    let [x, y, z] = [hi[0] - lo[0], size[1], hi[1] - lo[1]];
+    let border = 2.0 * (x * y + y * z + z * x);
+    // Which of the eight parts in front and behind are divided along their other diagonal.
+    let cut = |other: u32| {
+        let mut frame = Mesh::new();
+        frame.positions = rings.concat();
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            for (part, [a, b, c, d]) in [
+                [k, n, 4 + n, 4 + k],
+                [8 + n, 8 + k, 12 + k, 12 + n],
+                [n, k, 8 + k, 8 + n],
+                [4 + k, 4 + n, 12 + n, 12 + k],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let pair = if part < 2 && (other >> (4 * part + k)) & 1 == 1 {
+                    [[a, b, d], [b, c, d]]
+                } else {
+                    [[a, b, c], [a, c, d]]
+                };
+                frame.triangles.extend(pair.map(|t| t.map(|i| i as u32)));
+            }
+        }
+        assert!(is_closed(&frame) && frame.signed_volume() > 0.0);
+        // Another triangle comes first every time.
+        frame.triangles.rotate_left(other as usize % 32);
+        let out = cut_openings(&board, &[frame]);
+        let volume = out.signed_volume();
+        assert!(is_closed(&out), "{other}: not closed, {volume}");
+        assert!(
+            (volume - x * y * z).abs() < near * border,
+            "{other}: {volume}"
+        );
+        out
+    };
+    (0..256).step_by(5).map(cut).collect()
+}
+
+#[test]
+fn a_frame_with_one_corner_off_its_plane_leaves_no_skin() {
+    // One corner that is 2.3e-6 m off must not tilt the plane of the whole face, or a skin of the
+    // board is left beside the opening.
+    let (size, lo, hi) = ([3.75, 0.01, 3.25], [0.01, 0.09], [3.74, 3.235]);
+    for out in check_frame(size, lo, hi, &[(3, 3, -2.3e-6)], 1e-6) {
+        let bounds = out.aabb();
+        for (found, expected) in [
+            (bounds.min, [lo[0], 0.0, lo[1]]),
+            (bounds.max, [hi[0], size[1], hi[1]]),
+        ] {
+            assert!(
+                (0..3).all(|k| (found[k] - expected[k]).abs() < 1e-6),
+                "{found:?} {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_corner_moved_into_the_plane_of_a_board_takes_the_sides_that_meet_there_along() {
+    // A corner of the frame that is 1e-5 m off is moved into the plane of the board. The sides that
+    // meet there must follow, or a strip of the board beside the opening counts as outside the frame.
+    let off = [(2, 1, 1e-5), (3, 1, -2e-5)];
+    check_frame([1.5, 0.02, 1.0], [0.02, 0.03], [1.49, 0.99], &off, 2e-6);
+}
+
+#[test]
+fn frames_with_corners_1e_5_to_2e_5_off_their_plane_leave_closed_bodies() {
+    // The cracks beside such corners are as long as the board and take several rounds to close; the
+    // sides of the last two cross each other.
+    let one = [(1, 2, 2e-5)];
+    check_frame([2.5, 0.02, 1.5], [0.03, 0.03], [2.49, 1.43], &one, 2e-6);
+    let two = [(0, 2, 1e-5), (1, 2, 1e-5)];
+    check_frame([1.0, 0.06, 1.5], [0.02, 0.01], [0.99, 1.49], &two, 2e-6);
+    let two = [(0, 3, 2e-5), (1, 3, 2e-5)];
+    check_frame([3.0, 0.04, 1.5], [0.01, 0.04], [2.99, 1.48], &two, 2e-6);
+}
+
 #[test]
 fn ifc_differences_in_a_chain_and_with_a_union_take_what_their_operands_take() {
     // Wall 12 m3. Five slots 3 m high and 1 m deep, 1.6 m wide in all: 4.8 m3 goes, 7.2 m3 is left.
