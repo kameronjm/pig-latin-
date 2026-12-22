@@ -10,7 +10,7 @@ It is one program with a command line, and with an MCP server: that is how Claud
 
 ## Start here
 
-**1. Build it.** There is no download yet. You need git and [Rust](https://rustup.rs). On Windows, the Rust installer also asks for the Visual Studio C++ build tools; say yes.
+**1. Build it.** There is no download yet. You need git and [Rust](https://rustup.rs), and Rust needs a linker: on Windows, its installer offers the Visual Studio C++ build tools; say yes. On macOS, run `xcode-select --install`. On Ubuntu, run `sudo apt install build-essential`. Then open a new terminal:
 
 ```
 git clone https://github.com/kameronjm/pig-latin- plumb
@@ -32,12 +32,12 @@ plumb render model.rvt -o model.png
 **3. Give it to Claude.** For Claude Code:
 
 ```
-claude mcp add plumb -- /full/path/to/plumb mcp
+claude mcp add --scope user plumb -- /full/path/to/plumb mcp
 ```
 
-On Windows, the path is like `C:\tools\plumb.exe`.
+On Windows, the path is like `C:\tools\plumb.exe`. `claude mcp list` then shows plumb as connected.
 
-For Claude Desktop, open Settings, Developer, Edit Config, and add this to the file. If it has `mcpServers` already, add only the `plumb` part inside. In JSON, a Windows path needs its backslashes doubled. Then restart Claude Desktop.
+For Claude Desktop, open Settings in the Claude menu, then Developer, Edit Config, and add this to the file. If it has `mcpServers` already, add only the `plumb` part inside. In JSON, a Windows path needs its backslashes doubled. Then quit Claude Desktop and start it again.
 
 ```json
 {
@@ -73,8 +73,8 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 
 - Family files (`.rfa`) open, but most of them look empty.
 - Of a project's phases, only the last is read, and of its design options only the primary ones. Views, sheets and schedules are not read.
-- Some projects come without storeys. `info` then names the properties that hold the level.
-- Openings are not cut out of walls and slabs. A pipe that passes through an opening is reported as a clash with the wall. A door or window is not checked against the wall it sits in.
+- Projects of Revit 2022 and older come without storeys. There the level that each element names stands for its storey.
+- Openings are not cut out of walls and slabs. A pipe that passes through an opening is reported as a clash with the wall.
 - Round shapes are drawn with 16 flat sides. Between its corners, a round duct of 200 mm is up to 2 mm too thin, so two ducts that only just touch can be missed.
 - A clash check says that two elements meet, and how far their bounding boxes reach into each other. It does not measure the common volume.
 
@@ -95,7 +95,7 @@ Compare what matters with Revit itself before you act on it.
 | `mcp` | Serves a model to Claude over MCP |
 | `bench` | Measures the time of each step |
 
-Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document (all commands but `render` and `mcp`). The exit status is 0, or 1 after an error.
+Every command that takes a file accepts Revit files (`.rvt`, `.rfa`, `.rte`, `.rft`) and IFC files. `plumb <command> --help` lists all options. With `--json`, the output is one JSON document (all commands but `render` and `mcp`). The exit status is 0, or 1 after an error; only `clash --fail-on-clash` has two more.
 
 Reading a Revit project takes most of the time, and every command reads the file again. For several commands on a large project, convert it once and use the IFC file.
 
@@ -131,11 +131,13 @@ bounds: min (-0.400, -0.400, -0.250) max (24.400, 18.400, 10.250)
 undo depth: 0, redo depth: 0
 ```
 
-Everything that plumb prints, and every option, is in metres, whatever unit the file uses. Only a move in an edit is in the unit of the file, which `info` shows as `length unit`.
+Positions, sizes and distances that plumb prints are in metres, whatever unit the file uses, and so are its options. Two things are in the unit of the file, which `info` shows as `length unit`: the values of properties, which are printed as they are in the file, and a move in an edit.
+
+`search` also finds rooms, storeys, the building and the site. `info` counts these as `spatial`, not as elements.
 
 ### search and show
 
-`--type` takes an IFC type. `--name` and `--storey` look for a part of the name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`. Upper and lower case count as the same.
+`--type` takes an IFC type, or several separated by commas. `--name` and `--description` look for a part of the text. `--storey` takes the name of a storey, or a part of it when no storey has exactly that name. `--prop` takes `Name`, `Name=value` or `Set.Name=value`. Upper and lower case count as the same.
 
 ```console
 $ plumb search office.ifc --type IfcDuctSegment --storey "Level 1"
@@ -149,7 +151,7 @@ $ plumb show office.ifc 687
     Reference = DUCT-L1-1
 ```
 
-`search --details` prints all of this for every element that it finds, which answers questions such as "how high is each wall?" with one command.
+`show` also names the materials with the thickness of each layer, the size of a door or a window, and the wall it sits in, when the file has them. `search --details` prints all of this for every element that it finds, which answers questions such as "how high is each wall?" with one command.
 
 You can refer to an element by its number in the file (`687` or `"#687"`), by its GlobalId (the code that IFC gives each element), or, in a Revit model, by its Revit element id (`eid:493612`). Put a number with `#` in quotes, because most shells read `#` as a comment.
 
@@ -163,7 +165,7 @@ hint: No element is of type 'IfcPipe'. Types in this model: 'IfcBeam', 'IfcColum
 
 ### clash
 
-`--a` and `--b` take IFC types, separated by commas. Without `--b`, the elements of set A are checked against each other. The worst clash comes first.
+`--a` and `--b` take IFC types, separated by commas. Without `--b`, the elements of set A are checked against each other. The worst clash comes first; clashes with an element that is only known as a box come after the others.
 
 ```console
 $ plumb clash office.ifc --a IfcDuctSegment --b IfcBeam --limit 3
@@ -174,7 +176,11 @@ clashes: 9 (showing 3)
   #687 IfcDuctSegment 'Duct L1-1' <-> #549 IfcBeam 'B-L1-26'  Hard overlap 0.3000 m at (18.000, 3.000, 3.000)
 ```
 
-`overlap` says how far the bounding boxes of the two elements reach into each other. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm. With `--fail-on-clash`, the exit status is 2 when there is a clash, for use in a script.
+Elements that belong together are not checked against each other: a door and the wall it sits in, a pipe and the fitting that the model joins it to, two walls that it joins at a corner, an element and its own parts. In Autodesk's plumbing sample this leaves 30 clashes of 5,386.
+
+`overlap` says how far the bounding boxes of the two elements reach into each other. It is 0 for elements that only touch, which count as clashes too. `--tolerance 0.01` leaves out everything below 1 cm. `--clearance 0.05` also reports elements that do not touch but are closer than 5 cm.
+
+For a script, `--fail-on-clash` gives exit status 2 when there is a clash, and 3 when there is none because nothing was checked, for example after a typing mistake in a type.
 
 ### render
 

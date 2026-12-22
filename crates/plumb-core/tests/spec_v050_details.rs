@@ -1,5 +1,5 @@
 //! Acceptance tests for the details, the summary, the clash hints and the rounded numbers of JSON
-//! (v0.5.0, contract section B: ElementDetails, ModelSummary, ClashReport::hints, a door or window
+//! (v0.5.0: ElementDetails, ModelSummary, ClashReport::hints, a door or window
 //! in a curtain wall, and the rounding of metres in JSON; docs/ARCHITECTURE.md, plumb-core
 //! "Details", "Parts", "Hints" and "Rounding").
 

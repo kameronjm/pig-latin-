@@ -3,7 +3,8 @@
 //! generate and serve Revit and IFC models. Contract: docs/ARCHITECTURE.md, section "plumb-cli: the `plumb` binary".
 //!
 //! Every failure prints `error: <message>` on stderr and exits with status 1. The only other
-//! non-zero status is 2, used by `clash --fail-on-clash` after the report has been printed.
+//! non-zero statuses are 2 and 3, used by `clash --fail-on-clash` after the report has been
+//! printed (v0.5.0: 3 when nothing was checked).
 
 mod bench;
 mod commands;
@@ -33,6 +34,9 @@ const MAIN_HELP: &str = r#"Examples:
 An element is given by the number after the # in the output, by its GlobalId, or by its Revit
 element id, as in eid:493612. Lengths are in metres. "plumb edit --help" lists the edits.
 
+Exit status: 0 when the command worked, 1 on an error, and with clash --fail-on-clash 2 when
+clashes were found or 3 when nothing was checked (see "plumb clash --help").
+
 With --json, the output is one JSON document:
   search   "count", "truncated", "elements": "id", "global_id", "ifc_type", "name", "storey"
   show     "elements" as in search, each also with "object_type", "tag", "bounds": "min", "max",
@@ -57,17 +61,28 @@ the model's length unit, which info shows, along the axes of the element's paren
 /// The end of `plumb search --help` (v0.5.0).
 const SEARCH_HELP: &str = r#"Examples:
   plumb search model.rvt --type IfcDoor --storey "Level 2"
+  plumb search model.rvt --type IfcWall,IfcDoor --description "fire"
   plumb search model.rvt --prop Pset_WallCommon.IsExternal=true --json
 
 An element must match every option that is given. Upper and lower case count as the same, except
-in a GlobalId."#;
+in a GlobalId. Several types in one --type are separated by commas, as in IfcWall,IfcDoor."#;
 
-/// The end of `plumb clash --help` (v0.5.0).
+/// The end of `plumb clash --help` (v0.5.0). The words "at", "overlap" and the exit statuses are
+/// the ones the output uses.
 const CLASH_HELP: &str = r#"Example:
   plumb clash model.rvt --a IfcDuctSegment,IfcPipeSegment --b IfcBeam --tolerance 0.01
 
-At tolerance 0, elements that only touch are clashes too; 0.01 leaves out most of those. A door or
-window is not checked against the wall it sits in."#;
+At tolerance 0, elements that only touch are clashes too; 0.01 leaves out most of those. Elements
+that belong together are not checked against each other: a door and the wall it sits in, a pipe and
+the fitting that it is joined to, an element and its own parts.
+
+The worst clash comes first, those with an element that is only known as a box last; equal ones are
+in the order of their numbers. The "at" point of a clash is the middle of the box that the bounding
+boxes of the two elements have in common, and "overlap" (shown as "Hard overlap") is the smallest
+side of that box.
+
+With --fail-on-clash the exit status is 2 when clashes are found, and 3 when none is found and
+nothing was checked (set A is empty, or --b is given and set B is empty). Without it, it is 0."#;
 
 /// Command-line interface of `plumb`.
 #[derive(Debug, Parser)]
@@ -98,7 +113,8 @@ enum Command {
     Search {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// IFC type, such as IfcWall, with the types derived from it; repeatable.
+        /// IFC type, such as IfcWall, with its subtypes too. Several are separated by commas,
+        /// as in IfcWall,IfcDoor; the option can be repeated.
         #[arg(long = "type", value_name = "T")]
         types: Vec<String>,
         /// Text that the element's name contains.
@@ -113,6 +129,13 @@ enum Command {
         /// Property that the element has, with this value if one is given.
         #[arg(long, value_name = "[PSET.]NAME[=VALUE]")]
         prop: Option<String>,
+        /// Part of the description (see `set_description`).
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Part of the description, as set_description writes it."
+        )]
+        description: Option<String>,
         /// List at most N elements (default: all); the count is still of all of them.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
@@ -139,10 +162,12 @@ enum Command {
     Clash {
         /// Revit (.rvt, .rfa) or IFC file.
         file: PathBuf,
-        /// IFC types of set A, separated by commas (default: every element).
+        /// Set A: IFC types separated by commas, such as IfcDuctSegment,IfcPipeSegment (default:
+        /// every element). A type that matches nothing leaves set A empty.
         #[arg(long, value_name = "TYPES")]
         a: Option<String>,
-        /// IFC types of set B (default: the elements of set A are checked against each other).
+        /// Set B: IFC types separated by commas, such as IfcBeam. Without it, the elements of set A
+        /// are checked against each other.
         #[arg(long, value_name = "TYPES")]
         b: Option<String>,
         /// Leave out clashes whose bounding boxes overlap by less than M metres (default 0).
@@ -154,7 +179,9 @@ enum Command {
         /// List at most N clashes (default: all); the total is still of all of them.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Exit with status 2 when at least one clash is found.
+        /// Exit with status 2 when clashes are found, and with status 3 when none is found and
+        /// nothing was checked: set A is empty, or --b is given and set B is empty. The report is
+        /// printed first either way.
         #[arg(long = "fail-on-clash")]
         fail_on_clash: bool,
         /// Print the clash report as one JSON document.
@@ -328,6 +355,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
             prop,
             limit,
             details,
+            description,
             json,
         } => commands::search(
             &file,
@@ -339,6 +367,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
                 prop,
                 limit,
                 details,
+                description,
             },
             json,
         ),

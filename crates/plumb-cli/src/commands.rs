@@ -5,20 +5,25 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
-use plumb_core::{ClashSpec, EditOp, ElementDetails, LoadingTools, Query, RenderSpec, Session};
+use plumb_core::{
+    ClashReport, ClashSpec, EditOp, ElementDetails, LoadingTools, Query, RenderSpec, Session,
+};
 use plumb_gen::{GenOptions, GenSummary};
 use plumb_mcp::Server;
 use serde_json::json;
 
 use crate::output::{
     check_non_negative, describe_bounds, describe_element, describe_row, describe_value,
-    parse_prop, print_json, split_types, stdout,
+    escape_text, parse_prop, print_json, split_types, stdout,
 };
 
 /// Exit status of a successful command.
 const OK: u8 = 0;
 /// Exit status of `clash --fail-on-clash` when clashes were found.
 const CLASHES_FOUND: u8 = 2;
+/// Exit status of `clash --fail-on-clash` when no clash was found and nothing was checked (v0.5.0):
+/// set A is empty, or `--b` is given and set B is empty. "No clash" would mean nothing then.
+const NOTHING_CHECKED: u8 = 3;
 
 /// Opens an IFC file, adding the path to any error message.
 fn open(file: &Path) -> Result<Session> {
@@ -46,29 +51,29 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
         let version = source
             .version
             .map_or_else(|| "unknown".to_string(), |v| v.to_string());
-        let build = source.build.as_deref().unwrap_or("unknown");
+        let build = escape_text(source.build.as_deref().unwrap_or("unknown"));
         say!(
             "source: Revit {}, build {}, read with {}",
             version,
             build,
-            source.reader
+            escape_text(&source.reader)
         );
         if source.partial {
             say!("partial read: the model is incomplete; the notes below say why");
         }
         for note in &source.notes {
-            say!("note: {note}");
+            say!("note: {}", escape_text(note));
         }
     }
     if let Some(project) = &summary.project {
-        say!("project: {project}");
+        say!("project: {}", escape_text(project));
     }
-    say!("schema: {}", summary.schema);
+    say!("schema: {}", escape_text(&summary.schema));
     say!("entities: {}", summary.entities);
     say!("elements: {}", summary.elements);
     // (v0.5.0) Each hint is a line of its own, right after the count it is about.
     for hint in &summary.hints {
-        say!("hint: {hint}");
+        say!("hint: {}", escape_text(hint));
     }
     say!("spatial: {}", summary.spatial);
     say!(
@@ -77,7 +82,7 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
     );
     say!("storeys: {}", summary.storeys.len());
     for storey in &summary.storeys {
-        let name = storey.name.as_deref().unwrap_or("-");
+        let name = escape_text(storey.name.as_deref().unwrap_or("-"));
         match storey.elevation {
             Some(e) => say!("  {name} elevation {e:.3} m"),
             None => say!("  {name} elevation -"),
@@ -85,7 +90,7 @@ pub fn info(file: &Path, json: bool) -> Result<u8> {
     }
     say!("types: {}", summary.counts_by_type.len());
     for (ty, count) in &summary.counts_by_type {
-        say!("  {ty} {count}");
+        say!("  {} {count}", escape_text(ty));
     }
     say!("bounds: {}", describe_bounds(summary.bounds));
     say!(
@@ -106,6 +111,8 @@ pub struct SearchArgs {
     pub limit: Option<usize>,
     /// (v0.5.0) Everything about each element instead of its row.
     pub details: bool,
+    /// (v0.5.0) Part of the description, as `Query::description` matches it.
+    pub description: Option<String>,
 }
 
 /// The JSON document of `plumb search --details`: a `SearchPage` with details for rows.
@@ -122,12 +129,17 @@ struct DetailedPage {
 pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     let mut session = open(file)?;
     let property = args.prop.as_deref().map(parse_prop).transpose()?;
+    // (v0.5.0) Each `--type` may hold several comma-separated names.
+    let mut types = Vec::new();
+    for list in &args.types {
+        types.extend(split_types("--type", list)?);
+    }
     let query = Query {
-        types: args.types,
+        types,
         name: args.name,
         global_ids: args.guids,
         storey: args.storey,
-        description: None,
+        description: args.description,
         property,
         limit: args.limit,
     };
@@ -165,7 +177,7 @@ pub fn search(file: &Path, args: SearchArgs, json: bool) -> Result<u8> {
     }
     // (v0.5.0) Why nothing matched, one line per hint.
     for hint in &page.hints {
-        say!("hint: {hint}");
+        say!("hint: {}", escape_text(hint));
     }
     if args.details {
         for element in &details {
@@ -222,7 +234,7 @@ fn say_details(details: &ElementDetails) -> Result<()> {
         ("tag", &details.tag),
     ] {
         if let Some(text) = text {
-            say!("  {label}: {text}");
+            say!("  {label}: {}", escape_text(text));
         }
     }
     // (v0.5.0) What it is made of, how large it says it is, and where it sits.
@@ -231,8 +243,8 @@ fn say_details(details: &ElementDetails) -> Result<()> {
             .materials
             .iter()
             .map(|m| match m.thickness {
-                Some(thickness) => format!("'{}' {thickness:.3} m", m.name),
-                None => format!("'{}'", m.name),
+                Some(thickness) => format!("'{}' {thickness:.3} m", escape_text(&m.name)),
+                None => format!("'{}'", escape_text(&m.name)),
             })
             .collect();
         say!("  materials: {}", layers.join(", "));
@@ -264,9 +276,9 @@ fn say_details(details: &ElementDetails) -> Result<()> {
         } else {
             ""
         };
-        say!("  {}{origin}", set.name);
+        say!("  {}{origin}", escape_text(&set.name));
         for (name, value) in &set.properties {
-            say!("    {name} = {}", describe_value(value));
+            say!("    {} = {}", escape_text(name), describe_value(value));
         }
     }
     Ok(())
@@ -282,19 +294,28 @@ pub struct ClashArgs {
     pub fail_on_clash: bool,
 }
 
-/// Parses an optional comma-separated type list into a query; an empty list is an error.
+/// Parses an optional comma-separated type list into a query; a blank name is an error (v0.5.0).
 fn type_query(flag: &str, list: Option<&str>) -> Result<Option<Query>> {
     let Some(list) = list else {
         return Ok(None);
     };
-    let types = split_types(list);
-    if types.is_empty() {
-        bail!("{flag} needs at least one IFC type name");
-    }
     Ok(Some(Query {
-        types,
+        types: split_types(flag, list)?,
         ..Query::default()
     }))
+}
+
+/// The exit status of `clash --fail-on-clash` (v0.5.0): 2 when there are clashes, 3 when there
+/// are none and nothing was checked, else 0. Set B counts only when it was asked for.
+fn fail_status(report: &ClashReport, single_set: bool) -> u8 {
+    let nothing_checked = report.set_a == 0 || (!single_set && report.set_b == 0);
+    if report.total > 0 {
+        CLASHES_FOUND
+    } else if nothing_checked {
+        NOTHING_CHECKED
+    } else {
+        OK
+    }
 }
 
 /// `plumb clash`: hard clashes and clearance violations.
@@ -319,12 +340,19 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
     if json {
         print_json(&report)?;
     } else {
-        say!(
-            "set A: {} element(s); set B: {} element(s){}",
-            report.set_a,
-            report.set_b,
-            if single_set { " (single-set test)" } else { "" }
-        );
+        // (v0.5.0) Without --b, set A is checked against itself, and the line says so.
+        if single_set {
+            say!(
+                "set A: {} element(s), checked against each other",
+                report.set_a
+            );
+        } else {
+            say!(
+                "set A: {} element(s); set B: {} element(s)",
+                report.set_a,
+                report.set_b
+            );
+        }
         say!(
             "clashes: {} (showing {})",
             report.total,
@@ -338,7 +366,7 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
             );
         }
         for hint in &report.hints {
-            say!("hint: {hint}");
+            say!("hint: {}", escape_text(hint));
         }
         for c in &report.clashes {
             // (v0.5.0) A hard clash says how much it overlaps; a clearance violation how far.
@@ -357,8 +385,8 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
             );
         }
     }
-    if args.fail_on_clash && report.total > 0 {
-        return Ok(CLASHES_FOUND);
+    if args.fail_on_clash {
+        return Ok(fail_status(&report, single_set));
     }
     Ok(OK)
 }
