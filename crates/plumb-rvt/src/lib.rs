@@ -4,6 +4,7 @@
 //!
 //! Contract: docs/ARCHITECTURE.md, section "plumb-rvt: Revit files through rvt-rs (v0.4)".
 
+use rvt::reader::OpenLimits;
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::Once;
@@ -109,7 +110,8 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
     }
     // The directory check reads the bytes, so it runs before step 1 consumes them.
     let directory = directory::directory_notes(&bytes);
-    let mut file = guarded_read(|| rvt::RevitFile::open_bytes(bytes))?;
+    let limits = limits(bytes.len());
+    let mut file = guarded_read(|| rvt::RevitFile::open_bytes_with_limits(bytes, limits))?;
     let mut notes = Vec::new();
     // A file whose BasicFileInfo cannot be read is partial even if rvt-rs reports no gap.
     let mut partial = !directory.is_empty();
@@ -146,15 +148,21 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
     };
     // (v0.5.0) A panic here is left to the export, which reads the same streams.
     let damaged = guard(|| damage::damaged_streams(&mut file)).unwrap_or_default();
+    // What the directory has lost is in its own notes.
+    let mut missing = Vec::new();
+    if directory.is_empty() {
+        missing = guard(|| damage::missing_streams(&mut file)).unwrap_or_default();
+    }
     let run =
         guarded_read(|| rvt::ifc::run_export(&mut file, &rvt::ifc::ExportOptions::default()))?;
-    partial |= run.diagnostics.is_partial() || !damaged.is_empty();
+    partial |= run.diagnostics.is_partial() || !damaged.is_empty() || !missing.is_empty();
     notes.extend(run.notes.iter().map(ToString::to_string));
     notes.extend(run.unread.iter().map(ToString::to_string));
     // A stream that a limit has cut short has its note already.
     let told = |name: &str| run.unread.iter().any(|unread| unread.name == name);
     let damaged = damaged.into_iter().filter(|(name, _)| !told(name));
     notes.extend(damaged.map(|(_, note)| note));
+    notes.extend(missing);
     notes.extend(directory);
     if partial && notes.is_empty() {
         notes.push("rvt-rs reported the import as partial without a reason".to_string());
@@ -174,6 +182,15 @@ pub fn import_bytes(bytes: Vec<u8>) -> Result<RevitImport, RvtError> {
             notes,
         },
     })
+}
+
+/// (v0.5.0) The limits that rvt-rs reads a file of `length` bytes with: its own, but a stream may
+/// be as long as the file. The main partition of a large project is longer than the 256 MiB that
+/// rvt-rs reads by default, and the file is in memory already.
+fn limits(length: usize) -> OpenLimits {
+    let mut limits = OpenLimits::default();
+    limits.max_stream_bytes = limits.max_stream_bytes.max(length as u64);
+    limits
 }
 
 /// True if `build` holds a character for which `char::is_control` is true.
@@ -255,4 +272,25 @@ pub fn guard_for_tests<T>(f: impl FnOnce() -> T) -> Result<T, RvtError> {
 pub fn import_path(path: impl AsRef<Path>) -> Result<RevitImport, RvtError> {
     let bytes = std::fs::read(path)?;
     import_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limits;
+
+    #[test]
+    fn a_stream_may_be_as_long_as_the_file_but_no_limit_of_rvt_rs_gets_smaller() {
+        let own = rvt::reader::OpenLimits::default();
+        for (length, longest) in [
+            (0, 256 << 20),
+            (256 << 20, 256 << 20),
+            (300 << 20, 300 << 20),
+        ] {
+            let limits = limits(length);
+            assert_eq!(limits.max_stream_bytes, longest);
+            assert_eq!(limits.max_file_bytes, own.max_file_bytes);
+            let inflated = limits.inflate_limits.max_output_bytes;
+            assert_eq!(inflated, own.inflate_limits.max_output_bytes);
+        }
+    }
 }

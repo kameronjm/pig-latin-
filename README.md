@@ -69,7 +69,7 @@ plumb reads Revit files through [rvt-rs](https://github.com/DrunkOnJava/rvt-rs),
 | 2015 to 2022 | 42 | 88,416 | 84% |
 | 2023 to 2027 | 30 | 106,063 | under 1% |
 
-**Damaged files.** A Revit file that lost a part, for example in a download that broke off, often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums. If one is damaged, `info` says which, and the commands that work with the model warn that only a part of the file could be read.
+**Damaged files.** A Revit file that lost a part, for example in a download that broke off, often still opens, with elements missing. plumb checks the blocks that hold the model against their checksums, and whether one is missing. If so, `info` says where, and the commands that work with the model warn that only a part of the file could be read.
 
 **What is not read or done**
 
