@@ -264,7 +264,7 @@ No command writes to a Revit file, or to a file with a Revit name. Any other fil
 | `query` | Get the overview, everything about one element, or a list of elements that match a filter, with their properties and bounds if wanted |
 | `clash` | Check two sets of elements, chosen by type, name, storey or property, with a tolerance and a clearance |
 | `render` | Get a picture of the model, of single elements, or of a clash |
-| `edit` | Apply edits, undo, redo, and save as IFC. Each edit returns a picture of what changed |
+| `edit` | Apply edits, undo, redo, and save as IFC. An edit, an undo and a redo return a picture of the elements that changed |
 
 Edits stay in memory until they are saved, and are lost when Claude or plumb stops before that. A save does not replace a file that another program has changed since plumb read it. An argument that a tool does not know is an error that names it, so a typing mistake cannot widen a search or drop a condition. Answers carry the same warnings as the command line: bounding boxes, empty sets, missing storeys, a file that is only partly read.
 

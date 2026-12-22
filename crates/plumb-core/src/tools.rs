@@ -5,6 +5,7 @@ use crate::{Changeset, ClashSpec, EditOp, Image, Query, RenderSpec, Session};
 use base64::Engine as _;
 use plumb_mcp::{Content, ToolDef, ToolHandler, ToolResult};
 use plumb_step::EntityId;
+use rustc_hash::FxHashSet;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -12,6 +13,8 @@ use serde_json::Value;
 const DEFAULT_QUERY_LIMIT: usize = 100;
 /// Default maximum number of clashes returned by the `clash` tool.
 const DEFAULT_CLASH_LIMIT: usize = 100;
+/// (v0.5.0) How many placements are followed upwards: in a broken file they can go in a circle.
+const MAX_PLACEMENTS: usize = 1000;
 /// Name reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
 pub(crate) const SERVER_NAME: &str = "plumb";
 /// Version reported in serverInfo, shared by `PlumbTools` and `LoadingTools`.
@@ -36,6 +39,9 @@ pub struct PlumbTools {
     session: Session,
     /// (v0.5.0) Whether the `edit` tool has changed the model since it was opened or last saved.
     changed: bool,
+    /// (v0.5.0) What the operations of each transaction name, the undone ones last, so that the
+    /// picture of an undo or a redo shows the elements that the edit named.
+    named: Vec<Vec<EntityId>>,
 }
 
 impl PlumbTools {
@@ -44,6 +50,7 @@ impl PlumbTools {
         PlumbTools {
             session,
             changed: false,
+            named: Vec::new(),
         }
     }
 
@@ -320,8 +327,10 @@ impl PlumbTools {
             };
             return match outcome {
                 Some(changeset) => {
-                    let ids = self.changed_elements(&changeset);
-                    self.edit_result(&changeset, ids, preview, Vec::new())
+                    // The first of the undone transactions, or the last of the others.
+                    let at = self.session.undo_depth() - usize::from(redo.is_some());
+                    let named = self.named.get(at).cloned().unwrap_or_default();
+                    self.edit_result(&changeset, &named, preview, Vec::new())
                 }
                 None => ToolResult::error(empty_message),
             };
@@ -339,23 +348,31 @@ impl PlumbTools {
             Err(e) => return ToolResult::error(format!("invalid ops: {e}")),
         };
         let before = self.session.belongings();
+        let named = self.named_by(&ops);
         let changeset = match self.session.apply(&ops) {
             Ok(changeset) => changeset,
             Err(e) => return ToolResult::error(e.to_string()),
         };
         let hints = self.session.left_behind(&before);
-        // (v0.4.2) An empty changeset (a no-op transaction) previews nothing.
-        let mut ids: Vec<EntityId> = if changeset_is_empty(&changeset) {
-            Vec::new()
-        } else {
-            ops.iter()
-                .map(op_id)
-                .filter(|&id| self.session.is_element(id))
-                .collect()
-        };
-        ids.sort_unstable();
-        ids.dedup();
-        self.edit_result(&changeset, ids, preview, hints)
+        if !changeset_is_empty(&changeset) {
+            // This is the last transaction now; the undone ones are gone.
+            let earlier = self.session.undo_depth().saturating_sub(1);
+            self.named.resize(earlier, Vec::new());
+            self.named.push(named.clone());
+        }
+        self.edit_result(&changeset, &named, preview, hints)
+    }
+
+    /// (v0.5.0) What the operations name, and for an opening also the element that it is in: its
+    /// shape changes. To be asked before the edit, because a delete takes the relation along.
+    fn named_by(&self, ops: &[EditOp]) -> Vec<EntityId> {
+        let named: FxHashSet<EntityId> = ops.iter().map(op_id).collect();
+        let voids = self.session.file().of_type("IFCRELVOIDSELEMENT");
+        let hosts = voids.iter().filter_map(|rel| {
+            let (host, opening) = (rel.ref_at(4)?, rel.ref_at(5)?);
+            named.contains(&opening).then_some(host)
+        });
+        named.iter().copied().chain(hosts).collect()
     }
 
     /// Writes the model to a file and reports the size written.
@@ -384,7 +401,7 @@ impl PlumbTools {
     fn edit_result(
         &mut self,
         changeset: &Changeset,
-        preview_ids: Vec<EntityId>,
+        named: &[EntityId],
         preview: bool,
         hints: Vec<String>,
     ) -> ToolResult {
@@ -400,8 +417,10 @@ impl PlumbTools {
             Ok(text) => content.push(Content::Text(text)),
             Err(e) => return ToolResult::error(format!("cannot encode result: {e}")),
         }
-        if preview {
-            if let Some(image) = self.preview_image(&preview_ids) {
+        // (v0.4.2) An empty changeset (a no-op transaction) previews nothing.
+        if preview && !changeset_is_empty(changeset) {
+            let ids = self.touched(changeset, named);
+            if let Some(image) = self.preview_image(&ids) {
                 content.push(image);
             }
         }
@@ -435,14 +454,23 @@ impl PlumbTools {
         Some(image_content(&rendered.image))
     }
 
-    /// Elements among the added and modified ids of a changeset.
-    fn changed_elements(&self, changeset: &Changeset) -> Vec<EntityId> {
-        changeset
-            .added
-            .iter()
-            .chain(changeset.modified.iter())
-            .copied()
-            .filter(|&id| self.session.is_element(id))
+    /// (v0.5.0) The elements that the picture of a change shows: those that its operations name,
+    /// those that are new or changed themselves, and those that a changed placement moves.
+    fn touched(&self, changeset: &Changeset, named: &[EntityId]) -> Vec<EntityId> {
+        let ids = changeset.added.iter().chain(&changeset.modified);
+        let changed: FxHashSet<EntityId> = ids.chain(named).copied().collect();
+        let file = self.session.file();
+        // Argument 5 of a product is its placement, argument 0 of that the one it is relative to.
+        let moved = |id: EntityId| {
+            let own = file.get(id).and_then(|product| product.ref_at(5));
+            std::iter::successors(own, |&id| file.get(id)?.ref_at(0))
+                .take(MAX_PLACEMENTS)
+                .any(|id| changed.contains(&id))
+        };
+        let elements = self.session.index().elements().iter();
+        elements
+            .map(|info| info.id)
+            .filter(|&id| self.session.is_element(id) && (changed.contains(&id) || moved(id)))
             .collect()
     }
 }
