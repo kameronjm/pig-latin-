@@ -24,9 +24,18 @@ fn mesh(data: &str, id: u64) -> Mesh {
     item_mesh(&file(data), id, &GeomOptions::default()).expect("the item has a mesh")
 }
 
+/// The volume, and that every side of the mesh belongs to two triangles.
 fn assert_volume(mesh: &Mesh, want: f64) {
     let got = mesh.signed_volume();
     assert!((got - want).abs() < 1e-9 * want.max(1.0), "{got} != {want}");
+    let mut sides = std::collections::HashMap::new();
+    for t in &mesh.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *sides.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+        }
+    }
+    assert!(sides.values().all(|&count| count == 0), "not closed");
 }
 
 fn assert_bounds(mesh: &Mesh, min: [f64; 3], max: [f64; 3]) {
@@ -221,6 +230,61 @@ fn the_inner_bounds_of_a_face_are_holes() {
         let up = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         assert!(up > 0.0 && a[2] == 1.0);
     }
+    // A solid whose bottom and top have a hole: the pieces of the faces are joined to the sides.
+    let ring = |z: f64, first: u32| {
+        let corners = [
+            [0, 0],
+            [4, 0],
+            [4, 4],
+            [0, 4],
+            [1, 1],
+            [1, 3],
+            [3, 3],
+            [3, 1],
+        ];
+        let points = corners.iter().zip(first..);
+        let points = points
+            .map(|(c, id)| format!("#{id}=IFCCARTESIANPOINT(({}.,{}.,{z:?}));\n", c[0], c[1]));
+        points.collect::<String>()
+    };
+    let mut solid = ring(0.0, 100) + &ring(1.0, 200);
+    let mut faces = Vec::new();
+    let mut face = |loops: &[&[u32]]| {
+        let id = 1000 + 10 * faces.len() as u32;
+        let mut bounds = Vec::new();
+        for (k, corners) in loops.iter().enumerate() {
+            let k = k as u32;
+            let list: Vec<String> = corners.iter().map(|c| format!("#{c}")).collect();
+            let kind = if k == 0 {
+                "IFCFACEOUTERBOUND"
+            } else {
+                "IFCFACEBOUND"
+            };
+            solid.push_str(&format!(
+                "#{}=IFCPOLYLOOP(({}));\n#{}={kind}(#{},.T.);\n",
+                id + 2 * k,
+                list.join(","),
+                id + 2 * k + 1,
+                id + 2 * k
+            ));
+            bounds.push(format!("#{}", id + 2 * k + 1));
+        }
+        solid.push_str(&format!("#{}=IFCFACE(({}));\n", id + 9, bounds.join(",")));
+        faces.push(format!("#{}", id + 9));
+    };
+    face(&[&[103, 102, 101, 100], &[107, 106, 105, 104]]);
+    face(&[&[200, 201, 202, 203], &[204, 205, 206, 207]]);
+    for ring in [[100, 101, 102, 103], [104, 105, 106, 107]] {
+        for k in 0..4 {
+            let (a, b) = (ring[k], ring[(k + 1) % 4]);
+            face(&[&[a, b, b + 100, a + 100]]);
+        }
+    }
+    let solid = format!(
+        "{solid}#2000=IFCCLOSEDSHELL(({}));\n#2001=IFCFACETEDBREP(#2000);\n",
+        faces.join(",")
+    );
+    assert_volume(&mesh(&solid, 2001), 16.0 - 4.0);
     let set = "#20=IFCCARTESIANPOINTLIST3D(((0.,0.,1.),(4.,0.,1.),(4.,4.,1.),(0.,4.,1.),\
                (1.,1.,1.),(3.,1.,1.),(3.,3.,1.),(1.,3.,1.)));\n\
                #21=IFCINDEXEDPOLYGONALFACEWITHVOIDS((1,2,3,4),((8,7,6,5)));\n\

@@ -168,6 +168,18 @@ fn in_box(p: P, lo: P, hi: P) -> bool {
     (0..3).all(|k| p[k] > lo[k] && p[k] < hi[k])
 }
 
+/// Every side of the mesh belongs to two triangles that run along it in opposite directions.
+fn is_closed(m: &Mesh) -> bool {
+    let mut sides = std::collections::HashMap::new();
+    for t in &m.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *sides.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+        }
+    }
+    sides.values().all(|&count| count == 0)
+}
+
 fn assert_volume(result: &Mesh, expected: f64) {
     let v = volume(result);
     assert!(
@@ -376,6 +388,7 @@ fn a_prism_over_any_outline_is_cut() {
     let l = prism(&l_outline(0.5, 0.5), 0.25, 0.75);
     let out = cut_openings(&body, std::slice::from_ref(&l));
     assert_volume(&out, 24.0 - 0.375);
+    assert!(is_closed(&out));
     let in_l = |p: P| {
         in_box(p, [0.5, 0.5, 0.25], [1.5, 1.5, 0.75]) && !in_box(p, [1.0, 1.0, 0.0], [9.0; 3])
     };
@@ -387,7 +400,9 @@ fn a_prism_over_any_outline_is_cut() {
     for p in &mut leaning.positions {
         p[0] += 0.2 * p[2];
     }
-    assert_volume(&cut_openings(&body, &[leaning]), 24.0 - 0.75 * 2.0);
+    let out = cut_openings(&body, &[leaning]);
+    assert_volume(&out, 24.0 - 0.75 * 2.0);
+    assert!(is_closed(&out));
 
     // With an outline like a U that is not a prism, because its top is slanted: skipped.
     let mut slanted = prism(&l_outline(0.5, 0.5), 0.25, 0.75);
@@ -424,10 +439,11 @@ fn volume_without(body: (P, P), holes: &[(P, P)]) -> f64 {
     sum
 }
 
-#[test]
-fn turned_openings_that_overlap_touch_and_miss_by_a_micrometre_are_cut() {
-    // Boxes on a coarse grid, so that their faces often lie in one plane, some of them a
-    // micrometre or three off, as in a file with six decimals; then everything is turned.
+/// Cuts 1 to 5 boxes at a time out of a wall and checks the volume that is left. The boxes are on a
+/// coarse grid, so that their faces often lie in one plane, except for the offsets in `off`; then
+/// everything is turned. Returns how many of the results are not closed.
+fn cut_random_boxes(cases: usize, off: &[f64], tolerance: f64) -> usize {
+    let mut open = 0;
     let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
     let mut random = move || {
         seed ^= seed << 13;
@@ -436,7 +452,7 @@ fn turned_openings_that_overlap_touch_and_miss_by_a_micrometre_are_cut() {
         (seed >> 11) as f64 / (1u64 << 53) as f64
     };
     let size = [3.0, 0.5, 2.5];
-    for case in 0..1500 {
+    for case in 0..cases {
         let mut holes: Vec<(P, P)> = Vec::new();
         for _ in 0..1 + (random() * 5.0) as usize {
             let mut lo = [0.0; 3];
@@ -446,8 +462,7 @@ fn turned_openings_that_overlap_touch_and_miss_by_a_micrometre_are_cut() {
                     let mut ends = [0.0; 2];
                     for end in &mut ends {
                         let grid = ((random() * 9.0).floor() - 1.0) / 7.0 * size[k];
-                        let off = [0.0, 0.0, 0.0, 1e-6, -1e-6, 3e-6, -3e-6];
-                        *end = grid + off[(random() * 7.0) as usize];
+                        *end = grid + off[(random() * off.len() as f64) as usize];
                     }
                     if (ends[0] - ends[1]).abs() > 1e-3 {
                         lo[k] = ends[0].min(ends[1]);
@@ -472,12 +487,32 @@ fn turned_openings_that_overlap_touch_and_miss_by_a_micrometre_are_cut() {
             .iter()
             .map(|(lo, hi)| turned(grid_box(*lo, *hi, 1)))
             .collect();
-        let got = volume(&cut_openings(&body, &openings));
-        let want = volume_without(([0.0; 3], size), &holes);
-        // A face within a micrometre of another counts as in its plane, so a skin of that
-        // thickness over the whole surface may come or go.
-        assert!((got - want).abs() < 1e-4, "case {case}: {got} != {want}");
+        let result = cut_openings(&body, &openings);
+        let (got, want) = (volume(&result), volume_without(([0.0; 3], size), &holes));
+        assert!(
+            (got - want).abs() < tolerance,
+            "case {case}: {got} != {want}"
+        );
+        // The body has corners of its own on each face, and stays so when nothing is taken away.
+        let same = result.triangles == body.triangles;
+        open += usize::from(!same && !is_closed(&result));
     }
+    open
+}
+
+#[test]
+fn turned_openings_that_overlap_and_touch_leave_a_closed_surface() {
+    assert_eq!(cut_random_boxes(1500, &[0.0], 1e-9), 0);
+}
+
+#[test]
+fn faces_that_miss_each_other_by_a_micrometre_are_cut_right() {
+    // As in a file with six decimals. A face within a micrometre of another counts as in its plane,
+    // so a skin of that thickness over the whole surface may come or go. A crack of that size may
+    // stay in a few.
+    let off = [0.0, 0.0, 0.0, 1e-6, -1e-6, 3e-6, -3e-6];
+    let open = cut_random_boxes(1500, &off, 1e-4);
+    assert!(open < 15, "{open} are not closed");
 }
 
 #[test]

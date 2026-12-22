@@ -12,23 +12,26 @@ use rustc_hash::FxHashMap;
 /// the faces of an opening are moved onto those of the body first (see [`SNAP`]).
 const EPS: f64 = 1e-8;
 /// A face of an opening that lies within this (m) of the plane of a face of the body is moved into
-/// that plane, so that a wall as thick as its opening keeps no skin. A little over 1e-6 m: a file
-/// written to six decimals puts such faces 1e-6 m apart, and rounding must not decide whether they
-/// are one face.
-const SNAP: f64 = 1.001e-6;
+/// that plane, so that a wall as thick as its opening keeps no skin. A file written to six decimals
+/// puts such faces a few micrometres apart when they are turned.
+const SNAP: f64 = 1e-5;
 /// The convexity test: no corner of an opening lies farther than this outside a face (m).
 const CONVEX_EPS: f64 = 1e-6;
 /// Coordinates farther from zero than this (m) are brought near it for the cut.
 const FAR: f64 = 1000.0;
+/// A corner closer than this (m) to the side of a triangle lies on it.
+const ON_SIDE: f64 = 2e-7;
 /// Positions closer than this (m) are one vertex; a split point computed twice lands on one vertex.
-const WELD: f64 = 1e-9;
+const WELD: f64 = 1e-7;
 /// Side (m) of the buckets in which the welder keeps points. Much larger than WELD.
 const BUCKET: f64 = 1e-6;
 /// Most directions that are tried for the caps of a prism.
 const MAX_CAP_DIRECTIONS: usize = 64;
-/// Triangles whose cross product is no longer than this (twice the area, m^2) are dropped, since
-/// they carry no volume and no direction.
+/// The plane of a triangle whose cross product (twice its area, m^2) is no longer than this is not
+/// used: its direction is mostly rounding.
 const MIN_CROSS: f64 = 1e-12;
+/// A triangle whose cross product is no longer than this is a line, and is left out.
+const LINE_CROSS: f64 = 1e-15;
 /// Tolerance on barycentric coordinates when a ray may graze an edge (the count is then unsure).
 const GRAZE: f64 = 1e-9;
 /// Ray directions tried by `inside`, in turn, until two do not graze an edge. They are not
@@ -385,24 +388,32 @@ fn overlaps(t: &[Vec3], lo: Vec3, hi: Vec3) -> bool {
     })
 }
 
-/// True if the triangle has no usable area.
+/// True if the plane of the triangle is of no use.
 fn is_sliver(t: &Tri) -> bool {
     let len = length(cross(sub(t[1], t[0]), sub(t[2], t[0])));
     !len.is_finite() || len <= MIN_CROSS
 }
 
+/// True if the triangle is only a line or a point.
+fn is_line(t: &Tri) -> bool {
+    let len = length(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+    !len.is_finite() || len <= LINE_CROSS
+}
+
 /// Subtracts one convex part from the triangles. Returns the new triangles and whether anything
 /// changed. The faces of the part are judged against the triangles as they were before the cut.
 fn subtract(tris: &[Boxed], part: &Convex) -> (Vec<Boxed>, bool) {
-    let near = |part: &Convex| -> Vec<Boxed> {
+    let near = |part: &Convex, around: f64| -> Vec<Boxed> {
+        let lo = part.lo.map(|x| x - around);
+        let hi = part.hi.map(|x| x + around);
         tris.iter()
-            .filter(|b| overlaps(&b.tri, part.lo, part.hi))
+            .filter(|b| overlaps(&b.tri, lo, hi))
             .copied()
             .collect()
     };
-    let moved = snapped(part, &near(part));
+    let moved = snapped(part, &near(part, SNAP));
     let part = moved.as_ref().unwrap_or(part);
-    let near = near(part);
+    let near = near(part, 0.0);
     let faces = face_pieces(tris, &near, part);
     let mut next = Vec::with_capacity(tris.len() + faces.len());
     let mut removed = false;
@@ -673,7 +684,7 @@ fn split(poly: &[Vec3], plane: &Plane) -> Vec<Vec<Vec3>> {
     }
 }
 
-/// Fan triangulation of a convex polygon, without the slivers.
+/// Fan triangulation of a convex polygon, without the triangles that are only a line.
 fn fan(poly: &[Vec3]) -> Vec<Tri> {
     if poly.len() < 3 {
         return Vec::new();
@@ -681,7 +692,7 @@ fn fan(poly: &[Vec3]) -> Vec<Tri> {
     poly[1..]
         .windows(2)
         .map(|w| [poly[0], w[0], w[1]])
-        .filter(|t| !is_sliver(t))
+        .filter(|t| !is_line(t))
         .collect()
 }
 
@@ -829,21 +840,184 @@ fn crossings(p: Vec3, dir: Vec3, body: &[Boxed], t_max: f64) -> Option<usize> {
     Some(count)
 }
 
-/// Joins the triangles of the result: corners that are the same point within WELD become one.
+/// The mesh with its triangles joined (v0.5.0): corners that are the same point become one, and
+/// triangles are split at the corners of others that lie on their sides. So every side of a closed
+/// surface belongs to two triangles. Used for shells whose faces were cut on their own.
+pub(crate) fn joined(mesh: &Mesh) -> Mesh {
+    to_mesh(&boxed(&body_triangles(mesh, [0.0; 3])))
+}
+
+/// Joins the triangles of the result: corners that are the same point within WELD become one, and
+/// no corner is left on the side of another triangle.
 fn to_mesh(tris: &[Boxed]) -> Mesh {
     let mut welder = Welder::default();
     let mut triangles = Vec::with_capacity(tris.len());
     for b in tris {
         let t = &b.tri;
         let ids = [welder.id(t[0]), welder.id(t[1]), welder.id(t[2])];
-        if ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2] {
+        let distinct = ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2];
+        if distinct && !is_line(&ids.map(|i| welder.points[i as usize])) {
             triangles.push(ids);
         }
     }
+    let mut triangles = split_at_corners(&welder.points, triangles);
+    fill_cracks(&welder.points, &mut triangles);
     Mesh {
         positions: welder.points,
         triangles,
     }
+}
+
+/// The sides that the triangles use more often in one direction than in the other, in the direction
+/// that is missing, with how often; sorted. A closed surface has none.
+fn loose_sides(triangles: &[[u32; 3]]) -> Vec<(u32, u32, i32)> {
+    let mut balance: FxHashMap<(u32, u32), i32> = FxHashMap::default();
+    for t in triangles {
+        for (a, b) in edge_keys_directed(*t) {
+            *balance.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+        }
+    }
+    let mut loose: Vec<(u32, u32, i32)> = balance
+        .into_iter()
+        .filter(|(_, count)| *count != 0)
+        .map(|((a, b), count)| {
+            if count > 0 {
+                (b, a, count)
+            } else {
+                (a, b, -count)
+            }
+        })
+        .collect();
+    loose.sort_unstable();
+    loose
+}
+
+/// Closes the cracks that are left in a surface: rings of loose sides that are nowhere wider than
+/// a micrometre. A real hole stays open.
+fn fill_cracks(points: &[Vec3], triangles: &mut Vec<[u32; 3]>) {
+    let mut missing = loose_sides(triangles);
+    while let Some((start, mut end, count)) = missing.pop() {
+        if count > 1 {
+            missing.push((start, end, count - 1));
+        }
+        let mut ring = vec![start];
+        while end != start {
+            ring.push(end);
+            let Some(k) = missing.iter().position(|side| side.0 == end) else {
+                break;
+            };
+            end = missing[k].1;
+            missing[k].2 -= 1;
+            if missing[k].2 == 0 {
+                missing.swap_remove(k);
+            }
+        }
+        let corners = |t: &[u32; 3]| t.map(|i| points[i as usize]);
+        let patch: Vec<[u32; 3]> = ring[1..]
+            .windows(2)
+            .map(|w| [ring[0], w[0], w[1]])
+            .filter(|t| !is_line(&corners(t)))
+            .collect();
+        let thin = |t: &[u32; 3]| {
+            let [a, b, c] = corners(t);
+            let sides = [sub(b, a), sub(c, b), sub(a, c)].map(length);
+            let longest = sides.into_iter().fold(0.0, f64::max);
+            length(cross(sub(b, a), sub(c, a))) <= SNAP * longest
+        };
+        if end == start && patch.iter().all(thin) {
+            triangles.extend(patch);
+        }
+    }
+}
+
+/// Splits triangles at the corners of others that lie on their sides. The cut leaves such corners
+/// where a small piece meets a large one. Only the sides that no other triangle shares yet are
+/// looked at.
+fn split_at_corners(points: &[Vec3], triangles: Vec<[u32; 3]>) -> Vec<[u32; 3]> {
+    let loose: Vec<(u32, u32)> = loose_sides(&triangles)
+        .into_iter()
+        .map(|(a, b, _)| (a.min(b), a.max(b)))
+        .collect();
+    if loose.is_empty() {
+        return triangles;
+    }
+    // The corners of the loose sides, in the order of each coordinate, so that a side looks only
+    // at those that it can reach along the axis with the fewest.
+    let mut ends: Vec<u32> = loose.iter().flat_map(|&(a, b)| [a, b]).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let at = |i: u32| points[i as usize];
+    let along: [Vec<(f64, u32)>; 3] = std::array::from_fn(|k| {
+        let mut list: Vec<(f64, u32)> = ends.iter().map(|&i| (at(i)[k], i)).collect();
+        list.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+        list
+    });
+    // The corners on each side, from its lower index to its higher one.
+    let mut on: FxHashMap<(u32, u32), Vec<u32>> = FxHashMap::default();
+    for (a, b) in loose {
+        let (p, way) = (at(a), sub(at(b), at(a)));
+        let len = length(way);
+        let reach = |k: usize| -> &[(f64, u32)] {
+            let (lo, hi) = (p[k].min(p[k] + way[k]), p[k].max(p[k] + way[k]));
+            let first = along[k].partition_point(|e| e.0 < lo - ON_SIDE);
+            let last = along[k].partition_point(|e| e.0 <= hi + ON_SIDE);
+            &along[k][first..last]
+        };
+        let near = (0..3).map(reach).min_by_key(|list| list.len());
+        let mut found: Vec<(f64, u32)> = near
+            .into_iter()
+            .flatten()
+            .filter_map(|&(_, i)| {
+                let to = sub(at(i), p);
+                let far = dot(to, way) / len;
+                let off = sub(to, [0, 1, 2].map(|k| way[k] / len * far));
+                let inside = far > WELD && far < len - WELD && length(off) <= ON_SIDE;
+                (inside && i != a && i != b).then_some((far, i))
+            })
+            .collect();
+        if !found.is_empty() {
+            found.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            on.insert((a, b), found.into_iter().map(|(_, i)| i).collect());
+        }
+    }
+    // The corners on the side from a to b, in that direction.
+    let on_side = |a: u32, b: u32| {
+        let mut list = on.get(&(a.min(b), a.max(b))).cloned().unwrap_or_default();
+        if a > b {
+            list.reverse();
+        }
+        list
+    };
+    let mut out = Vec::with_capacity(triangles.len() + on.len());
+    for t in triangles {
+        // The pieces of this triangle with the corners that lie on their sides. Every split takes
+        // one of these corners away, so this ends.
+        let mut todo = vec![(t, [0, 1, 2].map(|k| on_side(t[k], t[(k + 1) % 3])))];
+        while let Some((t, mut lists)) = todo.pop() {
+            let Some(k) = (0..3).find(|&k| !lists[k].is_empty()) else {
+                out.push(t);
+                continue;
+            };
+            let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let mut first = std::mem::take(&mut lists[k]);
+            let second = first.split_off(first.len() / 2);
+            let Some((&i, second)) = second.split_first() else {
+                continue;
+            };
+            let sound = |t: [u32; 3]| i != c && !is_line(&t.map(at));
+            if sound([a, i, c]) && sound([i, b, c]) {
+                let (next, last) = (&lists[(k + 1) % 3], &lists[(k + 2) % 3]);
+                todo.push(([i, b, c], [second.to_vec(), next.clone(), Vec::new()]));
+                todo.push(([a, i, c], [first, Vec::new(), last.clone()]));
+            } else {
+                // The corner is as good as the third one: the others may still split the side.
+                first.extend_from_slice(second);
+                lists[k] = first;
+                todo.push((t, lists));
+            }
+        }
+    }
+    out
 }
 
 /// Finds the index of a point, adding it when no point within WELD is known. Points are kept in

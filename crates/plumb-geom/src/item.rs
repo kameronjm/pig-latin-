@@ -3,7 +3,7 @@
 
 use crate::boolean::boolean;
 use crate::curve::curve_points;
-use crate::cut::{cut_openings, without_holes};
+use crate::cut::{cut_openings, joined, without_holes};
 use crate::place::{axis2, frame, operator3d, optional_axis2};
 use crate::profile::{ellipse, holes, profile};
 use crate::tri::{degenerate_triangle, loop_triangles, triangulate_polygon};
@@ -221,16 +221,17 @@ fn swept_outline(outline: &[[f64; 2]], caps: &[[u32; 3]], v: Vec3) -> Mesh {
 /// Outward-oriented mesh of an IfcClosedShell or IfcOpenShell (or connected face set).
 fn shell_mesh(file: &StepFile, shell: &Entity, ls: f64) -> Result<Mesh, GeomError> {
     let mut mesh = Mesh::new();
+    let mut pierced = false;
     for f in list(shell.id, shell.arg(0), "CfsFaces")?.iter() {
         let face = target(file, shell.id, Some(f), "face")?;
-        add_face(file, face, ls, &mut mesh)?;
+        pierced |= add_face(file, face, ls, &mut mesh)?;
     }
-    Ok(mesh)
+    Ok(if pierced { joined(&mesh) } else { mesh })
 }
 
 /// Triangulates one face: its outer bound (or its first bound), reversed for `.F.`, without the
-/// inside of its other bounds (v0.5.0).
-fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<(), GeomError> {
+/// inside of its other bounds (v0.5.0). Returns whether it has such holes.
+fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<bool, GeomError> {
     let bounds = list(face.id, face.arg(0), "face bounds")?;
     let resolved = bounds
         .iter()
@@ -242,7 +243,7 @@ fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<
         .find(|b| b.is("IFCFACEOUTERBOUND"))
         .or_else(|| resolved.first().copied());
     let Some(bound) = chosen else {
-        return Ok(());
+        return Ok(false);
     };
     let lp = target(file, bound.id, bound.arg(0), "face loop")?;
     let reversed = bound.arg(1).and_then(Value::as_bool) == Some(false);
@@ -259,10 +260,11 @@ fn add_face(file: &StepFile, face: &Entity, ls: f64, mesh: &mut Mesh) -> Result<
         })
         .collect::<Result<Vec<Vec<Vec3>>, GeomError>>()?;
     if inner.is_empty() {
-        append_loop(mesh, lp.id, &pts)
+        append_loop(mesh, lp.id, &pts)?;
     } else {
-        append_mesh(mesh, lp.id, &without_holes(&pts, &inner))
+        append_mesh(mesh, lp.id, &without_holes(&pts, &inner))?;
     }
+    Ok(!inner.is_empty())
 }
 
 /// The points of an IfcPolyLoop.
@@ -408,7 +410,7 @@ fn polygonal_face_set(
         }
         let pts: Vec<Vec3> = globals.iter().map(|&g| coords_list[g as usize]).collect();
         if face.is("IFCINDEXEDPOLYGONALFACEWITHVOIDS") {
-            // (v0.5.0) The pieces beside the holes get vertices of their own.
+            // (v0.5.0) The pieces beside the holes are joined to the other faces at the end.
             let mut inner: Vec<Vec<Vec3>> = Vec::new();
             for hole in list(face.id, face.arg(1), "InnerCoordIndices")?.iter() {
                 let refs = list(face.id, Some(hole), "InnerCoordIndices")?;
@@ -437,8 +439,11 @@ fn polygonal_face_set(
         positions: coords_list,
         triangles,
     };
+    if pierced.is_empty() {
+        return Ok(mesh);
+    }
     append_mesh(&mut mesh, id, &pierced)?;
-    Ok(mesh)
+    Ok(joined(&mesh))
 }
 
 /// IfcMappedItem: the mapped representation transformed by Target * Origin.
