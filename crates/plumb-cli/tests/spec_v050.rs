@@ -37,7 +37,12 @@ fn a_file_that_does_not_open_is_explained_in_every_tool_call() {
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "plumb");
     assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 5);
     assert_eq!(replies[2]["result"]["isError"], true);
-    assert_eq!(replies[2]["result"]["content"][0]["text"], reason.as_str());
+    assert_eq!(
+        replies[2]["result"]["content"][0]["text"],
+        format!(
+            "no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file ({reason})"
+        )
+    );
     // The exit status and the one line on stderr are those of every other command.
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(stderr_of(&out), stderr_of(&opened));

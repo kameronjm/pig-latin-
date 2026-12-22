@@ -140,20 +140,24 @@ fn a_path_that_cannot_be_read_keeps_the_open_model() {
 }
 
 #[test]
-fn a_file_that_is_not_a_model_leaves_none_open_and_says_why() {
+fn a_file_that_is_not_a_model_keeps_the_open_model_and_says_why() {
     let dir = scratch("garbage");
     let (good, bad) = (dir.join("good.ifc"), dir.join("bad.ifc"));
     std::fs::write(&good, building(1)).unwrap();
     std::fs::write(&bad, "not a model").unwrap();
     let mut tools = LoadingTools::open(&good);
     let why = error(&tools.call("open", json!({ "path": bad }))).to_string();
-    assert!(
-        why.starts_with(&format!("cannot open '{}': ", bad.display())),
-        "{why}"
+    assert_eq!(
+        why,
+        format!(
+            "cannot open '{}': it is neither a Revit nor an IFC file",
+            bad.display()
+        )
     );
-    assert_eq!(error(&tools.call("query", json!({}))), why);
-    assert_eq!(error(&tools.call("render", json!({}))), why);
-    // The model of the command line was replaced, so its outcome no longer counts.
+    // A wrong file does not cost the open model (v0.5.0), so the tools still answer from it.
+    assert_eq!(storeys(&json(&tools.call("query", json!({})))), 1);
+    assert!(!tools.call("render", json!({})).is_error);
+    // The model of the command line was not replaced, and it loaded, so its outcome is Ok.
     assert!(tools.outcome().is_ok());
     assert_eq!(
         storeys(&json(&tools.call("open", json!({ "path": good })))),
@@ -298,12 +302,16 @@ fn the_outcome_is_that_of_the_model_given_at_the_start() {
         why.starts_with(&format!("cannot open '{}': ", missing.display())),
         "{why}"
     );
-    assert_eq!(error(&tools.call("query", json!({}))), why);
-    // A second failure through the tool does not count, and neither does the first any more.
+    // The four tools say that no model is open, and why (v0.5.0).
+    let no_model = format!(
+        "no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file ({why})"
+    );
+    assert_eq!(error(&tools.call("query", json!({}))), no_model);
+    // A wrong file does not replace the model given at the start, so its failure still counts.
     let bad = dir.join("bad.ifc");
     std::fs::write(&bad, "x").unwrap();
     assert!(tools.call("open", json!({ "path": bad })).is_error);
-    assert!(tools.outcome().is_ok());
+    assert_eq!(tools.outcome().expect_err("still failed"), why);
     // An `open` that starts nothing leaves the outcome as it is.
     let mut tools = LoadingTools::open(&missing);
     assert!(

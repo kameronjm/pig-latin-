@@ -369,8 +369,11 @@ pub fn clash(file: &Path, args: ClashArgs, json: bool) -> Result<u8> {
             say!("hint: {}", escape_text(hint));
         }
         for c in &report.clashes {
-            // (v0.5.0) A hard clash says how much it overlaps; a clearance violation how far.
+            // (v0.5.0) A hard clash says how much it overlaps; a clearance violation how far. When
+            // only the box of an element is known, the overlap is that of the box, not of the
+            // element, so it is not called hard.
             let measure = match c.overlap {
+                Some(overlap) if c.box_shape => format!("Possible overlap {overlap:.4} m"),
                 Some(overlap) => format!("Hard overlap {overlap:.4} m"),
                 None => format!("Clearance distance {:.4} m", c.distance),
             };

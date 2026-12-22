@@ -12,7 +12,7 @@
 use crate::bvh::{Bvh, Node, LEAF_SIZE};
 use crate::prim::{body_distance, finite, tri_finite, witness, Body, EPS};
 use plumb_math::{cross, dot, normalize, sub, Aabb, Mesh, Vec3};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// Corners of triangle `t` of `mesh`, or `None` if an index is out of range or
@@ -107,12 +107,36 @@ impl Index {
     }
 }
 
-/// True if, with positions at equal coordinates taken as one, every edge used by the valid
-/// triangles that have three different corners is used as often in one direction as in the
-/// other (v0.5.0). Then the directions of the crossings of any ray from a point outside cancel.
-/// A mesh with a hole, or with single faces turned over, is not.
+/// Edge of the grid on which vertex positions are welded, in metres (v0.5.0): a tenth of a
+/// micrometre. The grid is absolute, not relative to the size of the mesh, so it does not
+/// depend on the units or the scale of the model.
+const WELD_GRID: f64 = 1e-7;
+
+/// Largest whole number of grid steps that an f64 index holds exactly (2^53). Beyond it,
+/// neighbouring numbers round to the same index (v0.5.0), so the grid cannot tell them apart.
+const WELD_STEPS_EXACT: f64 = 9007199254740992.0;
+
+/// Key of one coordinate `c` for welding (v0.5.0): its index on `WELD_GRID`, rounded to the
+/// nearest integer, as the bits of that integer. Adding 0.0 turns -0.0 into 0.0, so that a
+/// coordinate rounding to zero has one key. Beyond `WELD_STEPS_EXACT` steps (about 9e8 m from
+/// the origin) the index is not exact, so the exact bits of `c` are the key instead, under a
+/// tag bit that keeps the two kinds of key apart. Then distinct numbers keep distinct keys.
+fn weld_key(c: f64) -> u128 {
+    let steps = c / WELD_GRID;
+    // The test is written so that a NaN also takes the exact branch.
+    if steps.abs() < WELD_STEPS_EXACT {
+        u128::from((steps.round() + 0.0).to_bits())
+    } else {
+        (1u128 << 64) | u128::from((c + 0.0).to_bits())
+    }
+}
+
+/// True if, with vertices whose coordinates round to the same weld grid point taken as one,
+/// every edge used by the valid triangles that have three different corners is used as often in
+/// one direction as in the other (v0.5.0). Then the directions of the crossings of any ray from a
+/// point outside cancel. A mesh with a hole, or with single faces turned over, is not.
 fn consistently_oriented(mesh: &Mesh) -> bool {
-    let mut ids: BTreeMap<[u64; 3], u32> = BTreeMap::new();
+    let mut ids: HashMap<[u128; 3], u32> = HashMap::new();
     // (lower id, higher id, true if the triangle uses the edge from lower to higher).
     let mut edges: Vec<(u32, u32, bool)> = Vec::new();
     for t in &mesh.triangles {
@@ -121,10 +145,8 @@ fn consistently_oriented(mesh: &Mesh) -> bool {
         };
         let mut w = [0u32; 3];
         for (slot, p) in w.iter_mut().zip(v) {
-            // Adding 0.0 turns -0.0 into 0.0, so that equal coordinates have equal bits.
-            let key = p.map(|c| (c + 0.0).to_bits());
             let next = ids.len() as u32;
-            *slot = *ids.entry(key).or_insert(next);
+            *slot = *ids.entry(p.map(weld_key)).or_insert(next);
         }
         if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
             continue;

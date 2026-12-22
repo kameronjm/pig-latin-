@@ -7,9 +7,9 @@ use crate::{CoreError, PlumbTools, Session};
 use plumb_mcp::{ToolDef, ToolHandler, ToolResult};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a tool call waits for the model before it reports that the model is still loading.
 pub const LOAD_WAIT: Duration = Duration::from_secs(50);
@@ -22,6 +22,13 @@ const BATCH_WINDOW: Duration = Duration::from_secs(1);
 /// The reply of the four tools when there is no model.
 const NO_MODEL: &str =
     "no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file";
+/// How many bytes at the start of a file are read to tell a model from another file (v0.5.0).
+const HEAD: u64 = 64 << 10;
+/// The text that an IFC file has near its start, after any byte order mark or comment (v0.5.0).
+const IFC_MARK: &[u8] = b"ISO-10303-21";
+
+/// The length and modification time of a file. `None` when the file cannot be looked at (v0.5.0).
+type FileStamp = Option<(u64, Option<SystemTime>)>;
 
 /// Where the load stands.
 enum State {
@@ -49,6 +56,9 @@ pub struct LoadingTools {
     gave_up: Option<Instant>,
     /// Whether a call has been answered with the outcome of the load.
     reported: bool,
+    /// The file of the load, and its stamp when the load started. `None` for `start`, which has
+    /// no file, so its file never counts as changed (v0.5.0).
+    watched: Option<(PathBuf, FileStamp)>,
     state: State,
 }
 
@@ -63,10 +73,16 @@ impl LoadingTools {
     }
 
     /// Opens the Revit or IFC file at `path` on a loading thread, named by the path as given.
+    /// The stamp is taken before the load starts, so a change made while the file is read is seen
+    /// by the next `open` (v0.5.0).
     pub fn open(path: impl AsRef<Path>) -> LoadingTools {
         let path = path.as_ref().to_path_buf();
         let name = path.display().to_string();
-        LoadingTools::start(name, move || Session::open(&path))
+        let watched = Some((path.clone(), file_stamp(&path)));
+        LoadingTools {
+            watched,
+            ..LoadingTools::start(name, move || Session::open(&path))
+        }
     }
 
     /// Runs `load` on a thread of its own and returns at once. `name` is used in error messages.
@@ -100,7 +116,18 @@ impl LoadingTools {
             wait: LOAD_WAIT,
             gave_up: None,
             reported: false,
+            watched: None,
             state,
+        }
+    }
+
+    /// Whether the file of the load has another length or modification time now, or cannot be
+    /// looked at any more (v0.5.0). Both count: a file rewritten within one tick of a coarse clock
+    /// has the same time, but not the same length. Never true for `start`.
+    fn file_changed(&self) -> bool {
+        match &self.watched {
+            Some((path, stamp)) => file_stamp(path) != *stamp,
+            None => false,
         }
     }
 
@@ -164,15 +191,26 @@ impl LoadingTools {
         match &mut self.state {
             State::Ready(tools) => tools.call(name, arguments),
             State::Empty => ToolResult::error(NO_MODEL),
-            State::Failed(reason) => {
-                ToolResult::error(format!("cannot open '{}': {reason}", self.name))
-            }
+            State::Failed(reason) => ToolResult::error(format!(
+                "{NO_MODEL} (cannot open '{}': {reason})",
+                self.name
+            )),
             State::Loading(_) => ToolResult::error(format!(
                 "'{}' is still loading after {} s. Large Revit files can take minutes; call the tool again.",
                 self.name,
                 self.started.elapsed().as_secs()
             )),
         }
+    }
+
+    /// The answer of `open` once its load has been waited for: the summary of the model, or the
+    /// `cannot open` error of a load that failed (v0.5.0).
+    fn open_result(&mut self) -> ToolResult {
+        if let State::Failed(reason) = &self.state {
+            self.reported = true;
+            return ToolResult::error(format!("cannot open '{}': {reason}", self.name));
+        }
+        self.answer("query", json!({}))
     }
 
     /// `open`: puts another model in place of the open one and gives its summary. A path that
@@ -183,10 +221,15 @@ impl LoadingTools {
             Err(why) => return ToolResult::error(why),
         };
         // The file that is being loaded, or whose load has ended since the last call: this is the
-        // call that a client repeats after it was told to wait.
-        if self.name == path && !self.reported && !matches!(self.state, State::Empty) {
+        // call that a client repeats after it was told to wait. A file that has changed since
+        // its load started is not waited for: it is read again (v0.5.0).
+        if self.name == path
+            && !self.reported
+            && !matches!(self.state, State::Empty)
+            && !self.file_changed()
+        {
             self.wait_for_model();
-            return self.answer("query", json!({}));
+            return self.open_result();
         }
         self.settle(Some(Duration::ZERO));
         if let State::Ready(tools) = &self.state {
@@ -197,8 +240,8 @@ impl LoadingTools {
                 ));
             }
         }
-        if let Err(e) = check_readable(Path::new(path)) {
-            return ToolResult::error(format!("cannot open '{path}': {e}"));
+        if let Err(why) = check_model_file(Path::new(path)) {
+            return ToolResult::error(format!("cannot open '{path}': {why}"));
         }
         // The old model goes first, because two large ones may not fit into memory.
         self.state = State::Empty;
@@ -208,8 +251,14 @@ impl LoadingTools {
             ..LoadingTools::open(path).with_wait(self.wait)
         };
         self.wait_for_model();
-        self.answer("query", json!({}))
+        self.open_result()
     }
+}
+
+/// The length and modification time of a file, or `None` when it cannot be looked at (v0.5.0).
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
 }
 
 /// The arguments of `open`: the path, and whether edits that are not saved may be dropped.
@@ -237,19 +286,50 @@ fn open_arguments(arguments: &Value) -> Result<(&str, bool), String> {
     Ok((path, discard))
 }
 
-/// Checks that a file can be read. A FIFO or a device is not touched, because opening one can wait
-/// for ever; the loading thread finds out.
-fn check_readable(path: &Path) -> std::io::Result<()> {
-    let meta = std::fs::metadata(path)?;
+/// Checks the file that `open` was given, before the open model is dropped (v0.5.0). It must be
+/// readable, and a regular file must be a Revit file, or hold the IFC text in its first 64 KiB. A
+/// FIFO or a device is not read, because opening one can wait for ever; the loading thread finds
+/// out. The error is the reason, without the `cannot open` prefix.
+fn check_model_file(path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
-        return Err(std::io::ErrorKind::IsADirectory.into());
+        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory).to_string());
     }
-    if meta.is_file() {
-        std::fs::File::open(path)?
-            .take(1)
-            .read_to_end(&mut Vec::new())?;
+    if !meta.is_file() {
+        return Ok(());
     }
-    Ok(())
+    let file = open_head(path).map_err(|e| e.to_string())?;
+    // The file may have become a FIFO since it was looked at: then it is not read either.
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Ok(());
+    }
+    let mut head = Vec::new();
+    file.take(HEAD)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    if head.is_empty() {
+        return Err("it is empty".to_string());
+    }
+    let ifc = head.windows(IFC_MARK.len()).any(|w| w == IFC_MARK);
+    if ifc || plumb_rvt::is_revit(&head) {
+        Ok(())
+    } else {
+        Err("it is neither a Revit nor an IFC file".to_string())
+    }
+}
+
+/// Opens a file for reading without waiting for a writer, so that a FIFO that appears in its place
+/// cannot block the server (unix: `O_NONBLOCK`, and `O_NOCTTY` so a terminal does not become the
+/// controlling one).
+fn open_head(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    options.open(path)
 }
 
 /// The `open` tool, which only `LoadingTools` has.

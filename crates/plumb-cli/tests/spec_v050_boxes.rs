@@ -79,6 +79,12 @@ fn info_and_clash_explain_box_shapes() {
         .count() as u64;
     assert_eq!(marked, boxes);
     assert_eq!(lines.len() as u64, at as u64 + 2 + total);
+    // It is the box that overlaps, so such a clash is not called hard.
+    for line in &lines[at + 2..] {
+        let possible = line.contains("  Possible overlap ");
+        assert_eq!(possible, line.ends_with(" [box shape]"), "{line}");
+        assert_ne!(possible, line.contains("  Hard overlap "), "{line}");
+    }
 }
 
 #[test]

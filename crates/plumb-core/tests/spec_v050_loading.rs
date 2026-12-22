@@ -110,10 +110,14 @@ fn the_default_wait_is_shorter_than_a_client_request() {
 #[test]
 fn a_failed_load_explains_itself_on_every_call() {
     let mut tools = LoadingTools::start("broken.rvt", || Err(CoreError::Invalid("no good".into())));
+    // The four tools say that no model is open, and why (v0.5.0).
     for name in ["query", "edit", "query"] {
         let result = tools.call(name, json!({}));
         assert!(result.is_error);
-        assert_eq!(text(&result), "cannot open 'broken.rvt': no good");
+        assert_eq!(
+            text(&result),
+            "no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file (cannot open 'broken.rvt': no good)"
+        );
     }
     let error = tools.finish().map(|_| ()).expect_err("a failed load");
     assert_eq!(error, "cannot open 'broken.rvt': no good");
@@ -122,10 +126,13 @@ fn a_failed_load_explains_itself_on_every_call() {
 #[test]
 fn a_panic_while_loading_is_a_failed_load() {
     let mut tools = LoadingTools::start("evil.rvt", || panic!("deliberate, from the test"));
-    let want =
-        "cannot open 'evil.rvt': the file could not be read (the reader stopped unexpectedly)";
+    let why = "the file could not be read (the reader stopped unexpectedly)";
+    let want = format!("no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file (cannot open 'evil.rvt': {why})");
     assert_eq!(text(&tools.call("render", json!({}))), want);
-    assert_eq!(tools.finish().map(|_| ()).expect_err("failed"), want);
+    assert_eq!(
+        tools.finish().map(|_| ()).expect_err("failed"),
+        format!("cannot open 'evil.rvt': {why}")
+    );
 }
 
 #[test]
@@ -158,7 +165,10 @@ fn open_reads_the_file_at_the_path() {
     let mut tools = LoadingTools::open(missing);
     let result = tools.call("query", json!({}));
     assert!(result.is_error);
-    assert_eq!(text(&result), format!("cannot open '{missing}': {error}"));
+    assert_eq!(
+        text(&result),
+        format!("no model is open; use open with the full path of a Revit (.rvt, .rfa) or IFC file (cannot open '{missing}': {error})")
+    );
 }
 
 #[test]
