@@ -38,6 +38,8 @@ pub(crate) struct Ctx<'a> {
     pub own_highlight: bool,
     /// Depth tolerance for edge lines.
     pub bias: f64,
+    /// Turns the sign of every depth, so that the z-buffer keeps the farthest surface.
+    pub farthest: bool,
 }
 
 /// Mutable render target: RGB pixels (top row first) and depth per pixel.
@@ -398,7 +400,8 @@ fn prepare_item(
         .iter()
         .map(|&p| {
             if p.iter().all(|v| v.is_finite()) {
-                Some(ctx.cam.project(p))
+                let (at, depth) = ctx.cam.project(p);
+                Some((at, if ctx.farthest { -depth } else { depth }))
             } else {
                 None
             }

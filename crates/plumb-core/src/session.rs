@@ -546,12 +546,16 @@ impl Session {
         let element_ids: Vec<EntityId> = self.index.elements().iter().map(|info| info.id).collect();
         self.ensure_meshes(&element_ids);
         let mut items = Vec::new();
+        // (v0.5.0) An element that is only known as a box does not hide the others.
+        let mut boxes = Vec::new();
         let mut highlighted = 0usize;
         for info in self.index.elements() {
             if let Some(Some(mesh)) = self.meshes.get(&info.id) {
                 let is_highlight = highlight_set.contains(&info.id);
                 highlighted += usize::from(is_highlight);
-                items.push(RenderItem {
+                let see_through = !is_highlight && self.index.is_box_shape(info.id);
+                let layer = if see_through { &mut boxes } else { &mut items };
+                layer.push(RenderItem {
                     mesh,
                     color: match (is_highlight, second.contains(&info.id)) {
                         (_, true) => plumb_render::HIGHLIGHT_B,
@@ -572,11 +576,11 @@ impl Session {
             own_highlight: true,
             ..RenderOptions::default()
         };
-        let image = plumb_render::render(&items, &options);
+        let image = plumb_render::render_with_boxes(&items, &boxes, &options);
         Ok(Rendered {
             image,
             view: view_name,
-            elements: items.len(),
+            elements: items.len() + boxes.len(),
             highlighted,
         })
     }

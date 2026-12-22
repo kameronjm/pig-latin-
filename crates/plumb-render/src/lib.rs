@@ -197,7 +197,10 @@ pub const LIGHT: Vec3 = [0.4, -0.5, 0.75];
 
 /// Region to frame: `focus` if given, else the union of the points of all
 /// non-empty item meshes. `None` if the region is empty or not finite.
-fn region_of(items: &[RenderItem], focus: Option<Aabb>) -> Option<Aabb> {
+fn region_of<'a, 'b: 'a>(
+    items: impl Iterator<Item = &'a RenderItem<'b>>,
+    focus: Option<Aabb>,
+) -> Option<Aabb> {
     let region = match focus {
         Some(f) => f,
         None => {
@@ -232,12 +235,24 @@ fn region_of(items: &[RenderItem], focus: Option<Aabb>) -> Option<Aabb> {
 /// Returns a background-only image when there is nothing to frame, when the
 /// requested size is zero, or when the camera cannot be fitted.
 pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
+    render_with_boxes(items, &[], opts)
+}
+
+/// As [`render`], with further items that are see-through (v0.5.0): a box that stands for an
+/// element whose shape is not known must not hide the shapes that are.
+///
+/// `boxes` count for the region to frame, and `dim_others` does not dim them.
+pub fn render_with_boxes(
+    items: &[RenderItem],
+    boxes: &[RenderItem],
+    opts: &RenderOptions,
+) -> Image {
     let mut img = Image::new(opts.width, opts.height, opts.background);
     let expected = rgb_len(opts.width, opts.height);
     if opts.width == 0 || opts.height == 0 || expected != Some(img.pixels.len()) {
         return img;
     }
-    let Some(region) = region_of(items, opts.focus) else {
+    let Some(region) = region_of(items.iter().chain(boxes), opts.focus) else {
         return img;
     };
     let Some(cam) = camera::Camera::fit(&region, opts.view, opts.width, opts.height, opts.margin)
@@ -256,6 +271,7 @@ pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
         dim_others: opts.dim_others,
         own_highlight: opts.own_highlight,
         bias: 1e-6 * cam.scale(),
+        farthest: false,
     };
     let mut canvas = Canvas {
         width: opts.width as usize,
@@ -268,42 +284,149 @@ pub fn render(items: &[RenderItem], opts: &RenderOptions) -> Image {
     if opts.dim_others {
         show_hidden_highlights(&mut canvas, &ctx, items, opts.edges);
     }
+    let ctx = Ctx {
+        dim_others: false,
+        ..ctx
+    };
+    draw_see_through(&mut canvas, &ctx, boxes, opts.edges);
     img
 }
 
-/// Share of the highlighted item's colour in a pixel where another item hides it.
+/// Share of what is hidden in the colour of a pixel where a highlighted item shows through.
 const HIDDEN_SHARE: f64 = 0.6;
+/// Share of a see-through box in the colour of a pixel.
+const BOX_SHARE: f64 = 0.3;
+
+/// A picture of some of the items, as large as the canvas.
+struct Layer {
+    pixels: Vec<u8>,
+    zbuf: Vec<f64>,
+}
+
+impl Layer {
+    /// Draws `items` alone. `None` if there is no memory for it.
+    fn draw(canvas: &Canvas, ctx: &Ctx, items: &[RenderItem], edges: bool) -> Option<Layer> {
+        let size = canvas.zbuf.len();
+        let mut layer = Layer {
+            pixels: try_filled(size * 3, 0)?,
+            zbuf: try_filled(size, f64::INFINITY)?,
+        };
+        let mut alone = Canvas {
+            width: canvas.width,
+            height: canvas.height,
+            pixels: &mut layer.pixels,
+            zbuf: &mut layer.zbuf,
+        };
+        raster::draw_items(&mut alone, ctx, items, edges);
+        Some(layer)
+    }
+
+    fn pixel(&self, i: usize) -> [u8; 3] {
+        [
+            self.pixels[3 * i],
+            self.pixels[3 * i + 1],
+            self.pixels[3 * i + 2],
+        ]
+    }
+}
+
+/// `share` of `a` and the rest of `b`, per channel.
+fn mix(share: f64, a: [u8; 3], b: [u8; 3]) -> [u8; 3] {
+    std::array::from_fn(|k| {
+        (share * f64::from(a[k]) + (1.0 - share) * f64::from(b[k])).round() as u8
+    })
+}
 
 /// Shows the highlighted items through the others (v0.5.0). `canvas` holds every item, drawn.
 /// Where the nearest highlighted surface is behind another item, the pixel is mixed with the one
 /// that the highlighted items alone give. Changes nothing if there is no memory for that image.
 fn show_hidden_highlights(canvas: &mut Canvas, ctx: &Ctx, items: &[RenderItem], edges: bool) {
     let highlighted: Vec<RenderItem> = items.iter().filter(|i| i.highlight).copied().collect();
-    if highlighted.is_empty() || highlighted.len() == items.len() {
+    let Some(first) = highlighted.first() else {
+        return;
+    };
+    // The two elements of a clash, by their colours. They also show through each other.
+    let (a, b): (Vec<RenderItem>, Vec<RenderItem>) = highlighted
+        .iter()
+        .partition(|item| !ctx.own_highlight || item.color == first.color);
+    if b.is_empty() && a.len() == items.len() {
         return;
     }
-    let size = canvas.zbuf.len();
-    let (Some(mut pixels), Some(mut zbuf)) =
-        (try_filled(size * 3, 0u8), try_filled(size, f64::INFINITY))
-    else {
+    let Some(mut alone) = Layer::draw(canvas, ctx, &highlighted, edges) else {
         return;
     };
-    let mut alone = Canvas {
-        width: canvas.width,
-        height: canvas.height,
-        pixels: &mut pixels,
-        zbuf: &mut zbuf,
+    let inside = if b.is_empty() {
+        None
+    } else {
+        mix_pair(canvas, ctx, &mut alone, &a, &b, edges)
     };
-    raster::draw_items(&mut alone, ctx, &highlighted, edges);
-    let front = canvas.pixels.chunks_exact_mut(3).zip(canvas.zbuf.iter());
-    let behind = pixels.chunks_exact(3).zip(zbuf.iter());
-    for ((pixel, &near), (red, &depth)) in front.zip(behind) {
+    for (i, &near) in canvas.zbuf.iter().enumerate() {
+        let depth = alone.zbuf[i];
+        let pixel = &mut canvas.pixels[3 * i..3 * i + 3];
         if depth.is_finite() && near + ctx.bias < depth {
-            for (channel, &r) in pixel.iter_mut().zip(red) {
-                let mixed =
-                    HIDDEN_SHARE * f64::from(r) + (1.0 - HIDDEN_SHARE) * f64::from(*channel);
-                *channel = mixed.round() as u8;
+            let behind = [pixel[0], pixel[1], pixel[2]];
+            pixel.copy_from_slice(&mix(HIDDEN_SHARE, alone.pixel(i), behind));
+        } else if inside.as_ref().is_some_and(|inside| inside[i]) {
+            pixel.copy_from_slice(&alone.pixel(i));
+        }
+    }
+}
+
+/// Shows two groups of items through each other (v0.5.0). `both` holds the picture of the two
+/// together. Where the nearest surface of one lies inside the other, between the nearest and the
+/// farthest surface of that, the pixel becomes a mix of the two. Returns the pixels it changed.
+/// `None`, and nothing is changed, if there is no memory for it.
+fn mix_pair(
+    canvas: &Canvas,
+    ctx: &Ctx,
+    both: &mut Layer,
+    a: &[RenderItem],
+    b: &[RenderItem],
+    edges: bool,
+) -> Option<Vec<bool>> {
+    let back = Ctx {
+        farthest: true,
+        ..*ctx
+    };
+    let pair = [
+        (
+            Layer::draw(canvas, ctx, a, edges)?,
+            Layer::draw(canvas, &back, a, false)?.zbuf,
+        ),
+        (
+            Layer::draw(canvas, ctx, b, edges)?,
+            Layer::draw(canvas, &back, b, false)?.zbuf,
+        ),
+    ];
+    let mut changed = try_filled(canvas.zbuf.len(), false)?;
+    for (i, changed) in changed.iter_mut().enumerate() {
+        for ((outer, far), (inner, _)) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+            let depth = inner.zbuf[i];
+            if outer.zbuf[i] + ctx.bias < depth && depth + ctx.bias < -far[i] {
+                let mixed = mix(HIDDEN_SHARE, inner.pixel(i), outer.pixel(i));
+                both.pixels[3 * i..3 * i + 3].copy_from_slice(&mixed);
+                *changed = true;
             }
+        }
+    }
+    Some(changed)
+}
+
+/// Draws see-through items over the picture (v0.5.0): in each pixel the nearest of them, where it
+/// is not behind what is drawn already. Changes nothing if there is no memory for that.
+fn draw_see_through(canvas: &mut Canvas, ctx: &Ctx, boxes: &[RenderItem], edges: bool) {
+    if boxes.is_empty() {
+        return;
+    }
+    let Some(layer) = Layer::draw(canvas, ctx, boxes, edges) else {
+        return;
+    };
+    for (i, &near) in canvas.zbuf.iter().enumerate() {
+        let depth = layer.zbuf[i];
+        if depth.is_finite() && depth <= near + ctx.bias {
+            let pixel = &mut canvas.pixels[3 * i..3 * i + 3];
+            let behind = [pixel[0], pixel[1], pixel[2]];
+            pixel.copy_from_slice(&mix(BOX_SHARE, layer.pixel(i), behind));
         }
     }
 }

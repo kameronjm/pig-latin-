@@ -184,11 +184,11 @@ $ plumb render office.ifc -o one-clash.png --clash 687 489
 one-clash.png
 ```
 
-`--clash` takes the two elements of a clash. The first is red, the second blue, and the picture is framed on the place where they meet:
+`--clash` takes the two elements of a clash. The first is red, the second blue, and the picture is framed on the place where they meet. Where one is inside the other, both show:
 
-![A red duct runs through a blue beam. The wall in front of them is pale, so that both show through it.](docs/images/one-clash.png)
+![A red duct runs through a blue beam. The part of the duct that is inside the beam shows through it in purple. Everything else is pale.](docs/images/one-clash.png)
 
-`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws any element in red and makes the others paler, so that you see it through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096.
+`--view` is `top`, `front`, `right` or `iso`. `--highlight` draws any element in red and makes the others paler, so that you see it through what hides it. `--focus` frames the picture on an element. `--width` and `--height` go up to 4096. An element that is only known as a box is see-through.
 
 ### edit
 
