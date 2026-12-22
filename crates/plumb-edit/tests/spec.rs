@@ -1370,13 +1370,13 @@ fn remove_property_undo_restores_the_original_file_exactly() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn delete_of_unrelated_entity_removes_it_only() {
-    // Slab #9 is in no relationship.
+fn delete_of_unrelated_entity_removes_it_and_its_placement_chain() {
+    // Slab #9 is in no relationship; its placement #8 and #7, #6 are used by it alone (v0.5.0).
     let orig = model(BASE);
     let mut ed = Editor::new(orig.clone());
     let changes = ed.apply(&[del(9)]).unwrap();
     assert!(!ed.file().contains(9));
-    assert_eq!(changes, cset(&[], &[], &[9]));
+    assert_eq!(changes, cset(&[], &[], &[6, 7, 8, 9]));
     assert_eq!(changes, diff(&orig, ed.file()));
 }
 
@@ -1440,13 +1440,14 @@ fn delete_of_storey_removes_containment_and_shrinks_aggregation() {
 
 #[test]
 fn delete_of_element_removes_a_void_relationship_that_references_it_directly() {
-    // RelatingBuildingElement is a direct reference, so #51 goes.
+    // RelatingBuildingElement is a direct reference, so #51 goes, and (v0.5.0) the opening #50 with
+    // it: IFC has no opening without the element that it voids.
     let mut ed = Editor::new(model(VOID));
     let changes = ed.apply(&[del(5)]).unwrap();
     let f = ed.file();
     assert!(!f.contains(51));
-    assert!(f.contains(50), "the opening element is not removed");
-    assert_eq!(changes, cset(&[], &[], &[5, 51]));
+    assert!(!f.contains(50));
+    assert_eq!(changes, cset(&[], &[], &[5, 50, 51]));
 }
 
 #[test]
@@ -1456,7 +1457,9 @@ fn delete_of_element_cleans_its_property_relationship_and_reports_it() {
     let mut ed = Editor::new(orig.clone());
     let changes = ed.apply(&[del(5)]).unwrap();
     assert!(!ed.file().contains(23));
-    assert_eq!(changes, cset(&[], &[], &[5, 23]));
+    // (v0.5.0) The wall's placement chain #4, #3, #2 goes with it, and so does the property set #22
+    // with its properties #20 and #21, which no other element has.
+    assert_eq!(changes, cset(&[], &[], &[2, 3, 4, 5, 20, 21, 22, 23]));
     assert_eq!(changes, diff(&orig, ed.file()));
 }
 
@@ -1478,14 +1481,14 @@ fn delete_drops_the_reference_from_a_list_in_a_plain_entity() {
 }
 
 #[test]
-fn delete_leaves_the_element_placements_in_place() {
+fn delete_removes_the_placement_chain_only_the_element_used() {
+    // (v0.5.0) Placement #4, its axis #3 and point #2 were used by wall #5 alone, so they go too.
     let orig = model(BASE);
     let mut ed = Editor::new(orig.clone());
     ed.apply(&[del(5)]).unwrap();
     let f = ed.file();
-    assert_eq!(ent(f, 4), ent(&orig, 4));
-    assert_eq!(ent(f, 3), ent(&orig, 3));
-    assert_eq!(ent(f, 2), ent(&orig, 2));
+    assert!(!f.contains(4) && !f.contains(3) && !f.contains(2));
+    assert_eq!(ent(f, 1), ent(&orig, 1), "owner history stays");
 }
 
 #[test]
@@ -1530,13 +1533,13 @@ fn error_variant_not_rooted_for_point_target() {
 }
 
 #[test]
-fn error_variant_bad_global_id_for_argument_0_that_is_not_22_characters() {
-    // IFCPROPERTYSINGLEVALUE('Short',...) has a 5-character GlobalId; an IFC GlobalId has 22 (v0.4.2).
+fn error_variant_not_rooted_for_a_property_value_with_a_text_name() {
+    // (v0.5.0) IFCPROPERTYSINGLEVALUE can never have a GlobalId: refused as NotRooted, not BadGlobalId.
     let mut ed = Editor::new(model(BASE));
     let err = ed.apply(&[set_name(30, Some("x"))]).unwrap_err();
     assert!(
-        matches!(err, EditError::BadGlobalId(30, 5)),
-        "gave {err:?}, expected BadGlobalId(30, 5)"
+        matches!(err, EditError::NotRooted(30)),
+        "gave {err:?}, expected NotRooted(30)"
     );
 }
 

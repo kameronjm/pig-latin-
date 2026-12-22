@@ -167,7 +167,8 @@ fn undo_returns_the_inverse_changeset() {
 fn created_and_deleted_in_one_transaction_appears_in_no_list() {
     let mut ed = Editor::new(model());
     let next = ed.file().next_id();
-    // Creates a property (next), a set (next + 1) and a relationship (next + 2), then deletes the relationship.
+    // Creates a property (next), a set (next + 1) and a relationship (next + 2), then deletes the
+    // relationship, and (v0.5.0) with it the set and the property that nothing else uses.
     let cs = ed
         .apply(&[
             EditOp::SetProperty {
@@ -177,17 +178,23 @@ fn created_and_deleted_in_one_transaction_appears_in_no_list() {
                 value: PropertyValue::Text("A".into()),
             },
             EditOp::Delete { id: next + 2 },
+            EditOp::SetName {
+                id: 11,
+                value: Some("Renamed".into()),
+            },
         ])
         .unwrap();
     assert_eq!(
         cs,
         Changeset {
-            added: vec![next, next + 1],
-            modified: vec![],
+            added: vec![],
+            modified: vec![11],
             removed: vec![]
         }
     );
-    assert!(!ed.file().contains(next + 2));
+    for id in next..next + 3 {
+        assert!(!ed.file().contains(id), "#{id}");
+    }
     let after = ed.file().clone();
     ed.undo().unwrap();
     assert_eq!(ed.file(), &model());

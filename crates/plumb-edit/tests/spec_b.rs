@@ -1720,7 +1720,8 @@ fn delete_removes_the_entity() {
     let c = ed.apply(&[EditOp::Delete { id: 20 }]).expect("delete");
     assert!(!ed.file().contains(20));
     assert!(ed.file().get(20).is_none());
-    assert_eq!(c.removed, vec![20]);
+    // (v0.5.0) Placement #14 and what only it used (axis #13, point #10, directions #11, #12) go too.
+    assert_eq!(c.removed, vec![10, 11, 12, 13, 14, 20]);
 }
 
 #[test]
@@ -1744,7 +1745,7 @@ fn delete_emptying_containment_list_removes_the_relationship() {
         "relationship with an empty list is deleted"
     );
     assert!(ed.file().contains(30), "storey stays");
-    assert_eq!(c.removed, vec![20, 31]);
+    assert_eq!(c.removed, vec![10, 11, 12, 13, 14, 20, 31]);
     assert!(c.modified.is_empty());
 }
 
@@ -1764,27 +1765,27 @@ fn delete_of_property_set_removes_relationship_that_pointed_at_it_directly() {
 #[test]
 fn delete_of_rooted_set_deletes_the_relationship_that_refers_to_it_directly() {
     // Boss fix: #51 (IFCPROPERTYSET) is rooted; #52 refers to it directly at argument 5, so #52 is deleted too.
-    // The property entities #50 and #56 are not deleted by any rule.
+    // (v0.5.0) The properties #50 and #56, which nothing else uses, go with their set.
     let original = model(&wall_with_two_props());
     let mut ed = Editor::new(original.clone());
     let c = ed.apply(&[EditOp::Delete { id: 51 }]).expect("delete set");
     assert!(!ed.file().contains(51));
     assert!(!ed.file().contains(52));
-    assert!(ed.file().contains(50) && ed.file().contains(56) && ed.file().contains(20));
-    assert_eq!(c.removed, vec![51, 52]);
+    assert!(!ed.file().contains(50) && !ed.file().contains(56) && ed.file().contains(20));
+    assert_eq!(c.removed, vec![50, 51, 52, 56]);
     assert!(c.added.is_empty() && c.modified.is_empty());
 }
 
 #[test]
-fn delete_of_property_with_a_5_character_global_id_is_bad_global_id_and_changes_nothing() {
-    // #50 is an IFCPROPERTYSINGLEVALUE whose argument 0 is 'Width' (5 characters). An IFC GlobalId has 22
-    // characters, so the op is refused with BadGlobalId (v0.4.2), checked before any change.
+fn delete_of_property_value_is_not_rooted_and_changes_nothing() {
+    // #50 is an IFCPROPERTYSINGLEVALUE whose argument 0 is 'Width'. (v0.5.0) Its type can never have a
+    // GlobalId, so the op is refused with NotRooted, checked before any change.
     let original = model(&wall_with_pset());
     let mut ed = Editor::new(original.clone());
     let err = ed.apply(&[EditOp::Delete { id: 50 }]).unwrap_err();
     assert!(
-        matches!(err, EditError::BadGlobalId(50, 5)),
-        "gave {err:?}, expected BadGlobalId(50, 5)"
+        matches!(err, EditError::NotRooted(50)),
+        "gave {err:?}, expected NotRooted(50)"
     );
     assert_eq!(ed.file(), &original);
     assert_eq!(ed.undo_len(), 0);
@@ -1803,17 +1804,18 @@ fn delete_turns_direct_reference_in_non_relationship_into_null() {
     assert!(!ed.file().contains(20));
     assert!(ed.file().contains(70));
     assert_eq!(ent(ed.file(), 70).arg(5), Some(&Value::Null));
-    assert_eq!(c.removed, vec![20]);
+    assert_eq!(c.removed, vec![10, 11, 12, 13, 14, 20]);
     assert_eq!(c.modified, vec![70]);
 }
 
 #[test]
-fn delete_keeps_placement_and_point_in_place() {
+fn delete_removes_placement_and_point_only_the_wall_used() {
+    // (v0.5.0) The wall's placement chain is used by the wall alone, so it goes with the wall.
     let mut ed = Editor::new(model(&one_wall()));
     ed.apply(&[EditOp::Delete { id: 20 }]).expect("delete");
-    assert!(ed.file().contains(14));
-    assert!(ed.file().contains(13));
-    assert!(ed.file().contains(10));
+    assert!(!ed.file().contains(14));
+    assert!(!ed.file().contains(13));
+    assert!(!ed.file().contains(10));
 }
 
 #[test]
@@ -1826,7 +1828,7 @@ fn delete_cascades_through_relationships_that_become_empty() {
         "aggregation emptied by the containment removal"
     );
     assert!(ed.file().contains(30));
-    assert_eq!(c.removed, vec![20, 31, 32]);
+    assert_eq!(c.removed, vec![10, 11, 12, 13, 14, 20, 31, 32]);
 }
 
 #[test]

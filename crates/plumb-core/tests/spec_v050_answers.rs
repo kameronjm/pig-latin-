@@ -260,7 +260,7 @@ fn an_empty_clash_set_says_why() {
     // The types of a clash set are element types only.
     assert_eq!(
         hints(types(&["IfcDuct"]), None),
-        ["No element is of type 'IfcDuct'. Types in this model: 'IfcBeam', 'IfcWall'."]
+        ["Set A: No element is of type 'IfcDuct'. Types in this model: 'IfcBeam', 'IfcWall'."]
     );
     // Nothing at all to check is not all clear.
     let report = open("").clash(&ClashSpec::default());
@@ -454,7 +454,11 @@ fn a_spatial_type_in_a_clash_set_is_not_blamed_when_another_filter_excludes_it()
         ..ClashSpec::default()
     });
     assert_eq!(report.set_a, 0);
-    assert!(report.hints.is_empty(), "{:?}", report.hints);
+    // The spatial type is not blamed; the name is (v0.5.0: name hints for a clash set).
+    assert_eq!(
+        report.hints,
+        ["Set A: No element has a name that contains 'zzz'."]
+    );
 }
 
 #[test]

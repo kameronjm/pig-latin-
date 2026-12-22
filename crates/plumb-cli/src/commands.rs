@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::output::{
     check_non_negative, describe_bounds, describe_element, describe_row, describe_value,
-    escape_text, parse_prop, print_json, split_types, stdout,
+    escape_text, file_goes_to, parse_prop, print_json, split_types, stdout,
 };
 
 /// Exit status of a successful command.
@@ -408,6 +408,7 @@ pub struct RenderArgs {
 /// `plumb render`: writes a PNG and prints its path. Refuses a Revit output before anything is
 /// opened or written (v0.4.1).
 pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
+    file_goes_to(output);
     plumb_core::check_write_target(output)?;
     let clash = match args.clash.len() {
         0 => None,
@@ -438,6 +439,7 @@ pub fn render(file: &Path, output: &Path, args: RenderArgs) -> Result<u8> {
 
 /// `plumb edit`: applies a JSON list of operations as one transaction and writes the result.
 pub fn edit(file: &Path, ops_path: &Path, output: &Path, json: bool) -> Result<u8> {
+    file_goes_to(output);
     let mut session = open(file)?;
     let bytes = fs::read(ops_path)
         .with_context(|| format!("cannot read ops file '{}'", ops_path.display()))?;
@@ -500,6 +502,7 @@ fn decode_ops(bytes: &[u8]) -> std::result::Result<String, &'static str> {
 /// `plumb convert` (v0.4): writes the model of a Revit or IFC file as IFC. Refuses a Revit target
 /// through `Session::save`, so nothing is written then.
 pub fn convert(file: &Path, output: &Path, json: bool) -> Result<u8> {
+    file_goes_to(output);
     let session = open(file)?;
     // (v0.4.2) The number of bytes written, as `Session::save` counts them.
     let bytes = session
@@ -583,6 +586,7 @@ fn gen_options(args: &GenArgs) -> Result<GenOptions> {
 
 /// `plumb gen`: writes a synthetic IFC4 building. Refuses a Revit output before writing (v0.4.1).
 pub fn gen(output: &Path, args: GenArgs, json: bool) -> Result<u8> {
+    file_goes_to(output);
     plumb_core::check_write_target(output)?;
     let opts = gen_options(&args)?;
     let (text, summary) = plumb_gen::generate(&opts);

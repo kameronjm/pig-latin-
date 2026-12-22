@@ -7,6 +7,7 @@ mod tables;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::sync::OnceLock;
 
 use plumb_step::{Entity, EntityId, StepFile, Value};
@@ -61,14 +62,20 @@ fn capitalize(s: &str) -> String {
 
 /// Canonical IFC CamelCase name for an upper-case type name, e.g. `IFCWALL` -> `IfcWall`.
 pub fn canonical_type_name(type_name: &str) -> String {
-    let up = upper(type_name);
-    if let Some(canonical) = canonical_map().get(&*up) {
-        return (*canonical).to_string();
+    if let Some(canonical) = known_type_name(type_name) {
+        return canonical.to_string();
     }
+    let up = upper(type_name);
     match up.strip_prefix("IFC") {
         Some(rest) => format!("Ifc{}", capitalize(rest)),
         None => capitalize(&up),
     }
+}
+
+/// (v0.5.0) The canonical name when plumb's table has the type, whatever its case; `None` for a
+/// type whose spelling plumb can only guess.
+pub fn known_type_name(type_name: &str) -> Option<&'static str> {
+    canonical_map().get(&*upper(type_name)).copied()
 }
 
 /// True for product types (spatial and opening types included).
@@ -470,6 +477,8 @@ struct Links {
     materials: FxHashMap<EntityId, EntityId>,
     /// Opening -> host element (first IfcRelVoidsElement wins).
     voids: FxHashMap<EntityId, EntityId>,
+    /// (v0.5.0) Host element -> its openings, in file order.
+    openings: FxHashMap<EntityId, Vec<EntityId>>,
     /// Filler -> host, for fillers of openings that have a host (first wins).
     fill_host: FxHashMap<EntityId, EntityId>,
     /// Object -> IfcRelDefinesByProperties ids, in file order.
@@ -993,7 +1002,10 @@ impl IfcIndex {
                 project = Some(e.id);
             } else if e.is("IFCRELVOIDSELEMENT") {
                 if let (Some(host), Some(opening)) = (e.ref_at(4), e.ref_at(5)) {
-                    links.voids.entry(opening).or_insert(host);
+                    if let Entry::Vacant(free) = links.voids.entry(opening) {
+                        free.insert(host);
+                        links.openings.entry(host).or_default().push(opening);
+                    }
                 }
             } else if e.is("IFCRELFILLSELEMENT") {
                 if let (Some(opening), Some(filler)) = (e.ref_at(4), e.ref_at(5)) {
@@ -1244,6 +1256,22 @@ impl IfcIndex {
     /// (v0.5.0) What `id` aggregates (IfcRelAggregates), in file order, without repeats.
     pub fn parts(&self, id: EntityId) -> &[EntityId] {
         self.links.parts.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// (v0.5.0) The openings that are to be cut out of `id`, in file order: its own, and then
+    /// those of the element it is a part of, because a wall drawn by its layers is voided as a
+    /// whole.
+    pub fn openings(&self, id: EntityId) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        let mut at = Some(id);
+        for _ in 0..MAX_STEPS {
+            let Some(element) = at else { break };
+            out.extend(self.links.openings.get(&element).into_iter().flatten());
+            at = self.links.aggregates.get(&element).copied();
+        }
+        let mut seen = FxHashSet::default();
+        out.retain(|opening| seen.insert(*opening));
+        out
     }
 
     /// (v0.5.0) The element whose opening `id` fills, such as the wall of a door: the host of its

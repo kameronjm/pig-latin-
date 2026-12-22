@@ -112,10 +112,13 @@ fn edit_delete_removes_the_element_from_the_output() {
         "--json",
     ]);
     assert_eq!(status_of(&out), 0, "stderr: {}", stderr_of(&out));
-    assert_eq!(
-        json_line(&out)["changeset"]["removed"],
-        serde_json::json!([id])
-    );
+    // (v0.5.0) What only the beam used, its placement and its shape, goes with it.
+    let removed = json_line(&out)["changeset"]["removed"].clone();
+    let removed = removed.as_array().expect("a list");
+    assert!(removed.contains(&serde_json::json!(id)), "{removed:?}");
+    let left = Session::open(&out_path).expect("reopen").file().len();
+    let before = Session::open(&model).expect("open").file().len();
+    assert_eq!(left, before - removed.len());
 
     let reopened = Session::open(&out_path).expect("reopen");
     assert!(reopened.row(id).is_none());

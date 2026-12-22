@@ -1,6 +1,7 @@
 //! Output and argument-parsing helpers shared by the subcommands.
 
-use std::io::{self, StdoutLock, Write};
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, Result};
@@ -9,13 +10,29 @@ use plumb_core::{Aabb, ElementRow, PropValue, PropertyFilter};
 /// Set once a write to stdout has failed with `BrokenPipe`, meaning the reader has gone away.
 static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
 
+/// Set when the command writes its file to stdout, so that what it says goes to stderr instead.
+static FILE_ON_STDOUT: AtomicBool = AtomicBool::new(false);
+
 /// Standard output as the subcommands write it. Every write error is passed on, and a
 /// `BrokenPipe` is also remembered so that `main` can end the command quietly.
-pub struct Stdout(StdoutLock<'static>);
+pub struct Stdout(Box<dyn Write>);
 
-/// Locks standard output for the duration of one write sequence.
+/// Locks standard output for the duration of one write sequence. It is standard error when the
+/// command writes its file to stdout (v0.5.0).
 pub fn stdout() -> Stdout {
-    Stdout(io::stdout().lock())
+    if FILE_ON_STDOUT.load(Ordering::SeqCst) {
+        Stdout(Box::new(io::stderr().lock()))
+    } else {
+        Stdout(Box::new(io::stdout().lock()))
+    }
+}
+
+/// Says where the command writes its file (v0.5.0). When that is stdout, as for `-o /dev/stdout`,
+/// the text or JSON about it goes to stderr, because it would spoil the file for its reader.
+pub fn file_goes_to(output: &Path) {
+    if plumb_core::is_stdout_path(output) {
+        FILE_ON_STDOUT.store(true, Ordering::SeqCst);
+    }
 }
 
 /// True when a stdout write has failed because the reader closed the pipe.

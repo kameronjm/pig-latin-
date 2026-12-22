@@ -20,13 +20,19 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// that leads to something other than a regular file (a FIFO, a device, a pipe) is written
 /// directly, and an existing regular file must be writable. Its permissions are kept. A file in a
 /// folder that forbids new files, or one that is a mount point of its own, is written in place,
-/// and gets its old contents back when that fails. Returns what `write` returns.
+/// and gets its old contents back when that fails. A path that names the program's standard
+/// output (v0.5.0) is written to that stream, as `write_stdout` says. Returns what `write` returns.
 pub fn write_file<T>(
     path: impl AsRef<Path>,
     write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
 ) -> Result<T, CoreError> {
     let path = path.as_ref();
+    // The Revit rules come first, also for the standard output (v0.5.0): a stream that is a Revit
+    // file by name or by its first bytes is refused here.
     let dest = crate::write_target(path)?;
+    if is_stdout_path(path) {
+        return write_stdout(write);
+    }
     // Rule 2: what `path` leads to, as the system resolves it, is written directly when it is not
     // a regular file (a pipe behind `/dev/stdout` has no file name that a new file could go to).
     let permissions = match std::fs::metadata(path) {
@@ -61,6 +67,39 @@ pub fn write_file<T>(
         let _ = std::fs::remove_file(&temp);
     }
     result.map_err(CoreError::from)
+}
+
+/// The names of the program's standard output, compared as text (v0.5.0, unix only: on other
+/// systems these names mean nothing special and are written like any other path).
+#[cfg(unix)]
+const STDOUT_NAMES: [&str; 3] = ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"];
+
+/// Whether `path` names the program's own standard output (v0.5.0): `/dev/stdout`, `/dev/fd/1` or
+/// `/proc/self/fd/1`, compared as text.
+#[cfg(unix)]
+pub fn is_stdout_path(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .to_str()
+        .is_some_and(|text| STDOUT_NAMES.contains(&text))
+}
+
+/// Whether `path` names the program's own standard output (v0.5.0): never on this system, where the
+/// names that unix has for it are ordinary paths.
+#[cfg(not(unix))]
+pub fn is_stdout_path(_path: impl AsRef<Path>) -> bool {
+    false
+}
+
+/// Writes the program's standard output (v0.5.0). The stream is written as it is: nothing is
+/// opened by name, so a `>>` redirect keeps what the file had, and no temporary file is made.
+/// A closed reader (EPIPE) or any other write error is returned as an error, not a panic.
+/// A standard output that the shell closed (`>&-`) is not detected: when the program starts, Rust
+/// opens /dev/null in place of a closed descriptor 1, so the write succeeds and writes nothing.
+/// That looks the same as `> /dev/null`, so the contract promises no error there (v0.5.0).
+fn write_stdout<T>(
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
+) -> Result<T, CoreError> {
+    Ok(write_through(std::io::stdout(), write)?)
 }
 
 /// True for the errors of creating a new file in a folder that does not allow it (rule 7).
@@ -141,12 +180,13 @@ fn write_direct<T>(
     Ok(write_through(file, write)?)
 }
 
-/// Runs `write` on a buffered writer over `file`, flushes it, and closes `file` when it returns.
-fn write_through<T>(
-    file: File,
+/// Runs `write` on a buffered writer over `inner` and flushes it. The writer is not closed here, so
+/// the standard output stays open for the rest of the program.
+fn write_through<T, W: Write>(
+    inner: W,
     write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let mut out = BufWriter::new(RetryWriter { inner: file });
+    let mut out = BufWriter::new(RetryWriter { inner });
     let value = write(&mut out)?;
     out.flush()?;
     Ok(value)

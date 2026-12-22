@@ -128,7 +128,7 @@ fn hints_are_lines_of_the_text_output() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[1], "clashes: 0 (showing 0)");
     assert!(
-        lines[2].starts_with("hint: No element is of type 'IfcDuctt'."),
+        lines[2].starts_with("hint: Set A: No element is of type 'IfcDuctt'."),
         "{text}"
     );
     assert_eq!(lines.len(), 3, "{text}");

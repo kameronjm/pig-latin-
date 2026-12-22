@@ -22,7 +22,7 @@ pub use plumb_render::{Image, View};
 pub use plumb_rvt::RevitSource;
 pub use session::Session;
 pub use tools::PlumbTools;
-pub use write::write_file;
+pub use write::{is_stdout_path, write_file};
 
 use plumb_step::EntityId;
 

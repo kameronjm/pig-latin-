@@ -4,7 +4,7 @@
 
 use plumb_ifc::{canonical_type_name, is_product_type, is_spatial_type};
 use plumb_step::{Entity, EntityId, StepFile, Value, MAX_ENTITY_ID};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 
 use crate::journal::{self, Tx};
@@ -427,7 +427,9 @@ impl<'a> Work<'a> {
         Ok(new_set)
     }
 
-    /// Deletes `id` and cleans up every reference to it, cascading through relationships.
+    /// Deletes `id` and cleans up every reference to it, cascading through relationships. Then
+    /// removes what only the deleted product used (v0.5.0): see [`orphans`]. Nothing is removed
+    /// from the file until the end, so the whole delete reaches the journal in one `remove_all`.
     fn delete(&mut self, id: EntityId) -> Result<(), EditError> {
         check_rooted(&*self.file, id)?;
         if self
@@ -440,23 +442,52 @@ impl<'a> Work<'a> {
                 "#{id} is the IfcProject, which every IFC file needs"
             )));
         }
-        let mut deleted: FxHashSet<EntityId> = FxHashSet::default();
-        let mut frontier = vec![id];
+        let holders = referrers(&*self.file);
+        let mut first = vec![id];
+        first.extend(openings_of(&*self.file, &holders, id));
+        let mut gone: FxHashSet<EntityId> = first.iter().copied().collect();
+        let mut seeds: Vec<EntityId> = first
+            .iter()
+            .flat_map(|&deleted| own_parts(&*self.file, deleted))
+            .collect();
+        self.cascade(&holders, &mut gone, first, &mut seeds)?;
+        let unused = orphans(&*self.file, &gone, &seeds);
+        gone.extend(unused.iter().copied());
+        self.cascade(&holders, &mut gone, unused, &mut Vec::new())?;
+        let mut ids: Vec<EntityId> = gone.into_iter().collect();
+        ids.sort_unstable();
+        self.tx.remove_all(&mut *self.file, &ids);
+        Ok(())
+    }
+
+    /// Removes the references to the ids in `gone` from their holders, one wave at a time.
+    /// `frontier` holds the ids that went in the last wave; they are in `gone` already. A holder
+    /// that must go too joins `gone` and the next wave. The file itself is not changed here, only
+    /// the holders; the caller removes `gone`. What the removed holders referred to and may now be
+    /// unused is added to `freed` (v0.5.0): see [`own_parts`].
+    fn cascade(
+        &mut self,
+        holders: &FxHashMap<EntityId, Vec<EntityId>>,
+        gone: &mut FxHashSet<EntityId>,
+        mut frontier: Vec<EntityId>,
+        freed: &mut Vec<EntityId>,
+    ) -> Result<(), EditError> {
         while !frontier.is_empty() {
-            deleted.extend(frontier.iter().copied());
-            let holders: Vec<EntityId> = self
-                .file
+            let mut touched: Vec<EntityId> = frontier
                 .iter()
-                .filter(|entity| {
-                    !deleted.contains(&entity.id)
-                        && entity_refers(entity, &|r: EntityId| deleted.contains(&r))
-                })
-                .map(|entity| entity.id)
+                .filter_map(|id| holders.get(id))
+                .flatten()
+                .copied()
+                .filter(|holder| !gone.contains(holder))
                 .collect();
-            self.tx.remove_all(&mut *self.file, &frontier);
+            touched.sort_unstable();
+            touched.dedup();
             let mut next = Vec::new();
-            for holder in holders {
-                if self.strip_references(holder, &deleted)? {
+            for holder in touched {
+                let parts = own_parts(&*self.file, holder);
+                if self.strip_references(holder, gone)? {
+                    freed.extend(parts);
+                    gone.insert(holder);
                     next.push(holder);
                 }
             }
@@ -465,9 +496,10 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Removes references to deleted ids from `holder`. Returns true if `holder` is a
-    /// relationship that must now be deleted too: it referred to a deleted id directly,
-    /// or a list it referred to became empty.
+    /// Removes references to deleted ids from `holder`. Returns true if `holder` must now be
+    /// deleted too: a relationship that referred to a deleted id directly or whose list became
+    /// empty, or (v0.5.0) a styled item whose item (argument 0) is gone, or a presentation layer
+    /// that has nothing left, since IFC does not allow an empty one.
     fn strip_references(
         &mut self,
         holder: EntityId,
@@ -475,6 +507,9 @@ impl<'a> Work<'a> {
     ) -> Result<bool, EditError> {
         let entity = self.file.get(holder).ok_or(EditError::NotFound(holder))?;
         let is_relationship = entity.type_name.starts_with("IFCREL");
+        let is_layer = is_layer(entity);
+        let item_gone =
+            entity.is("IFCSTYLEDITEM") && entity.arg(0).is_some_and(|item| is_dead_ref(item, dead));
         let mut args = entity.args.clone();
         let mut extra = entity.extra_parts.clone();
         let mut changed = false;
@@ -503,8 +538,248 @@ impl<'a> Work<'a> {
             entity.args = args;
             entity.extra_parts = extra;
         }
-        Ok(is_relationship && (direct || emptied))
+        Ok((is_relationship && (direct || emptied)) || (is_layer && emptied) || item_gone)
     }
+}
+
+/// What an entity refers to that is of no use without it, unless something else uses it too: the
+/// first candidates for removal when the entity goes (v0.5.0). For a product they are its
+/// placement (argument 5) and its representation (argument 6); for a relationship the property
+/// set, the use of a material, or the connection geometry that it gives to its elements; for a
+/// property set and for a styled item everything.
+fn own_parts(file: &StepFile, id: EntityId) -> Vec<EntityId> {
+    let Some(entity) = file.get(id) else {
+        return Vec::new();
+    };
+    if is_product_type(&entity.type_name) {
+        [entity.ref_at(5), entity.ref_at(6)]
+            .into_iter()
+            .flatten()
+            .collect()
+    } else if is_property_set(entity) || entity.is("IFCSTYLEDITEM") {
+        entity.refs()
+    } else if entity.type_name.starts_with("IFCREL") {
+        let mut parts = entity.refs();
+        parts.retain(|&part| {
+            file.get(part).is_some_and(|part| {
+                is_property_set(part)
+                    || is_material_usage(part)
+                    || part.type_name.starts_with("IFCCONNECTION")
+            })
+        });
+        parts
+    } else {
+        Vec::new()
+    }
+}
+
+/// The openings of a deleted element: IFC has no opening without the element that it voids
+/// (v0.5.0). An opening that another element is voided by as well stays.
+fn openings_of(
+    file: &StepFile,
+    holders: &FxHashMap<EntityId, Vec<EntityId>>,
+    id: EntityId,
+) -> Vec<EntityId> {
+    // The element (argument 4) and the opening (argument 5) of the relationships that hold `of`.
+    let voids = |of: EntityId| {
+        holders
+            .get(&of)
+            .into_iter()
+            .flatten()
+            .filter_map(|&holder| file.get(holder))
+            .filter(|entity| entity.is("IFCRELVOIDSELEMENT"))
+            .map(|entity| (entity.ref_at(4), entity.ref_at(5)))
+    };
+    let mut openings: Vec<EntityId> = voids(id)
+        .filter(|&(element, _)| element == Some(id))
+        .filter_map(|(_, opening)| opening)
+        .filter(|&opening| {
+            opening != id
+                && voids(opening).all(|(element, of)| of != Some(opening) || element == Some(id))
+        })
+        .collect();
+    openings.sort_unstable();
+    openings.dedup();
+    openings
+}
+
+/// Who refers to each id: the entities that refer to it, each listed once per id (v0.5.0).
+/// One pass over the file, used by every wave of a delete.
+fn referrers(file: &StepFile) -> FxHashMap<EntityId, Vec<EntityId>> {
+    let mut holders: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
+    for entity in file.iter() {
+        let mut targets = entity.refs();
+        targets.sort_unstable();
+        targets.dedup();
+        for target in targets {
+            holders.entry(target).or_default().push(entity.id);
+        }
+    }
+    holders
+}
+
+/// The entities that only a deleted product used (v0.5.0), sorted ascending.
+///
+/// `gone` are the entities that the delete removes; they are treated as absent. Candidates are
+/// the removable entities reachable from `seeds`. A candidate stays if an entity that is not a
+/// candidate refers to it, directly or through a candidate that stays; so a loop of unused
+/// entities goes, and a placement that another placement is relative to stays. Presentation
+/// layers keep nothing: their entries for removed entities are stripped by the cascade. A styled
+/// item is a candidate when its item is, and stays only through its item. One pass over the
+/// file builds the styled-item index and one more finds what stays.
+fn orphans(file: &StepFile, gone: &FxHashSet<EntityId>, seeds: &[EntityId]) -> Vec<EntityId> {
+    if seeds.is_empty() {
+        return Vec::new();
+    }
+    let styled = styled_items_by_item(file, gone);
+    let candidates = candidates(file, gone, seeds, &styled);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let kept = kept(file, gone, &candidates, &styled);
+    let mut unused: Vec<EntityId> = candidates
+        .into_iter()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    unused.sort_unstable();
+    unused
+}
+
+/// Styled items that are still in the file, by the id of their item (argument 0).
+fn styled_items_by_item(
+    file: &StepFile,
+    gone: &FxHashSet<EntityId>,
+) -> FxHashMap<EntityId, Vec<EntityId>> {
+    let mut map: FxHashMap<EntityId, Vec<EntityId>> = FxHashMap::default();
+    for entity in file
+        .iter()
+        .filter(|entity| entity.is("IFCSTYLEDITEM") && !gone.contains(&entity.id))
+    {
+        if let Some(item) = entity.ref_at(0) {
+            map.entry(item).or_default().push(entity.id);
+        }
+    }
+    map
+}
+
+/// The removable entities reachable from `seeds`, through references and through styled items.
+fn candidates(
+    file: &StepFile,
+    gone: &FxHashSet<EntityId>,
+    seeds: &[EntityId],
+    styled: &FxHashMap<EntityId, Vec<EntityId>>,
+) -> FxHashSet<EntityId> {
+    let mut found = FxHashSet::default();
+    let mut stack = seeds.to_vec();
+    while let Some(id) = stack.pop() {
+        let Some(entity) = file.get(id) else {
+            continue;
+        };
+        if gone.contains(&id) || is_protected(entity) || !found.insert(id) {
+            continue;
+        }
+        stack.extend(entity.refs());
+        if let Some(items) = styled.get(&id) {
+            stack.extend(items.iter().copied());
+        }
+    }
+    found
+}
+
+/// The candidates that something keeps: what an entity outside the candidates (and not gone)
+/// refers to, transitively. A candidate styled item is kept only through its item (a styled
+/// item keeps nothing by itself, its item keeps it).
+fn kept(
+    file: &StepFile,
+    gone: &FxHashSet<EntityId>,
+    candidates: &FxHashSet<EntityId>,
+    styled: &FxHashMap<EntityId, Vec<EntityId>>,
+) -> FxHashSet<EntityId> {
+    let mut kept = FxHashSet::default();
+    let mut stack = Vec::new();
+    for entity in file.iter().filter(|entity| {
+        !candidates.contains(&entity.id) && !gone.contains(&entity.id) && !is_layer(entity)
+    }) {
+        stack.extend(
+            entity
+                .refs()
+                .into_iter()
+                .filter(|id| candidates.contains(id)),
+        );
+    }
+    while let Some(id) = stack.pop() {
+        if !kept.insert(id) {
+            continue;
+        }
+        if let Some(entity) = file.get(id) {
+            stack.extend(entity.refs().into_iter().filter(|r| candidates.contains(r)));
+        }
+        if let Some(items) = styled.get(&id) {
+            stack.extend(items.iter().copied().filter(|s| candidates.contains(s)));
+        }
+    }
+    kept
+}
+
+/// Entities that orphan removal never touches (v0.5.0): an entity with a GlobalId that is no
+/// property set, the project's contexts, units and owner histories, and materials, which are the
+/// project's library.
+fn is_protected(entity: &Entity) -> bool {
+    const PROJECT_LEVEL: [&str; 5] = [
+        "IFCPROJECT",
+        "IFCUNITASSIGNMENT",
+        "IFCOWNERHISTORY",
+        "IFCGEOMETRICREPRESENTATIONCONTEXT",
+        "IFCGEOMETRICREPRESENTATIONSUBCONTEXT",
+    ];
+    PROJECT_LEVEL.iter().any(|name| entity.is(name))
+        || (entity.type_name.starts_with("IFCMATERIAL") && !is_material_usage(entity))
+        || (has_global_id(entity) && !is_property_set(entity))
+}
+
+/// Property sets and quantity sets: they have a GlobalId, but only describe what has them.
+fn is_property_set(entity: &Entity) -> bool {
+    entity.is("IFCPROPERTYSET") || entity.is("IFCELEMENTQUANTITY")
+}
+
+/// How one element uses a set of material layers or profiles. IFC allows no usage without one.
+fn is_material_usage(entity: &Entity) -> bool {
+    entity.is("IFCMATERIALLAYERSETUSAGE")
+        || entity.is("IFCMATERIALPROFILESETUSAGE")
+        || entity.is("IFCMATERIALPROFILESETUSAGETAPERING")
+}
+
+/// True if the entity is rooted: its type can have a GlobalId and argument 0 is one.
+fn has_global_id(entity: &Entity) -> bool {
+    !never_rooted(&entity.type_name)
+        && entity
+            .str_at(0)
+            .is_some_and(|text| plumb_ifc::global_id_to_u128(text).is_some())
+}
+
+/// Presentation layer assignments, which refer to items without keeping them (v0.5.0).
+fn is_layer(entity: &Entity) -> bool {
+    entity.is("IFCPRESENTATIONLAYERASSIGNMENT") || entity.is("IFCPRESENTATIONLAYERWITHSTYLE")
+}
+
+/// True for types that can never have a GlobalId (v0.5.0): their argument 0 is a text but
+/// they are not rooted. Property values, quantities and materials.
+fn never_rooted(type_name: &str) -> bool {
+    let up = type_name.to_ascii_uppercase();
+    up.starts_with("IFCQUANTITY")
+        || up.starts_with("IFCMATERIAL")
+        || up.starts_with("IFCPHYSICAL")
+        || matches!(
+            up.as_str(),
+            "IFCPROPERTYSINGLEVALUE"
+                | "IFCPROPERTYENUMERATEDVALUE"
+                | "IFCPROPERTYBOUNDEDVALUE"
+                | "IFCPROPERTYLISTVALUE"
+                | "IFCPROPERTYTABLEVALUE"
+                | "IFCPROPERTYREFERENCEVALUE"
+                | "IFCCOMPLEXPROPERTY"
+                | "IFCPROPERTYENUMERATION"
+        )
 }
 
 /// The parts of a product's placement that a move rewrites.
@@ -559,6 +834,10 @@ fn placement_chain(file: &StepFile, id: EntityId) -> Result<PlacementChain, Edit
 
 fn check_rooted(file: &StepFile, id: EntityId) -> Result<(), EditError> {
     let entity = file.get(id).ok_or(EditError::NotFound(id))?;
+    // (v0.5.0) A text in argument 0 does not make these types rooted: refused even at 22 characters.
+    if never_rooted(&entity.type_name) {
+        return Err(EditError::NotRooted(id));
+    }
     match entity.str_at(0) {
         // (v0.4.2) The length is counted in characters; an IFC GlobalId has 22.
         Some(global_id) => match global_id.chars().count() {

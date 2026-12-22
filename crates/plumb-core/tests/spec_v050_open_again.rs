@@ -1,4 +1,4 @@
-//! Acceptance tests for section D of the v0.5.0 contract: the rules of `open` on files that change,
+//! Acceptance tests for v0.5.0 (docs/ARCHITECTURE.md, "Loading"): the rules of `open` on files that change,
 //! disappear, are not models, or failed to load (docs/ARCHITECTURE.md, "Loading").
 
 use plumb_core::{CoreError, LoadingTools, Session};
@@ -448,6 +448,8 @@ fn ifc_text_one_byte_past_64_kib_is_refused_and_keeps_the_model() {
     assert_eq!(query_storeys(&mut tools), 1);
 }
 
+/// Windows has no FIFO in the file system.
+#[cfg(unix)]
 #[test]
 fn a_fifo_given_to_open_answers_at_once() {
     let p = scratch("fifo-at-once").join("pipe.ifc");

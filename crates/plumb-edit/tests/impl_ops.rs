@@ -646,7 +646,8 @@ fn delete_relationship_whose_direct_reference_goes_away() {
 fn delete_relationship_whose_list_becomes_empty() {
     let mut ed = Editor::new(model());
     let cs = one(&mut ed, EditOp::Delete { id: 12 }).unwrap();
-    // Relationship 35 only related door 12, so it goes; relationship 50 keeps 10 and 11.
+    // Relationship 35 only related door 12, so it goes, and (v0.5.0) its property set 34 with it;
+    // relationship 50 keeps 10 and 11.
     assert!(!ed.file().contains(35));
     assert_eq!(
         ed.file().get(50).unwrap().list_at(4).unwrap(),
@@ -657,7 +658,7 @@ fn delete_relationship_whose_list_becomes_empty() {
         Changeset {
             added: vec![],
             modified: vec![50],
-            removed: vec![12, 35]
+            removed: vec![12, 34, 35]
         }
     );
 }
@@ -684,13 +685,14 @@ fn delete_terminates_on_reference_cycles() {
 #[test]
 fn delete_relationship_and_unreferenced_entities() {
     let mut ed = Editor::new(model());
+    // (v0.5.0) The property set 32 and its property 30 are of no use without the relationship.
     let cs = one(&mut ed, EditOp::Delete { id: 33 }).unwrap();
     assert_eq!(
         cs,
         Changeset {
             added: vec![],
             modified: vec![],
-            removed: vec![33]
+            removed: vec![30, 32, 33]
         }
     );
     assert!(matches!(
